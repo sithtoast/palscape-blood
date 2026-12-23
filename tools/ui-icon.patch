@@ -1,0 +1,53 @@
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index f9b36dd..25820a8 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -330,6 +330,25 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
+     return a;
+ }
+ 
++// Gives the window the icon in lib/icon.argb beside the program: _NET_WM_ICON's own layout, a
++// width, a height and that many ARGB pixels for each size, as little-endian 32-bit words.
++static void x11_set_icon(LinuxShell *s, const char *exe_path) {
++    char path[PATH_MAX + 16];
++    const char *slash = strrchr(exe_path, '/');
++    if (!slash) return;
++    int len = snprintf(path, sizeof(path), "%.*s/lib/icon.argb", (int)(slash - exe_path), exe_path);
++    if (len <= 0 || (size_t)len >= sizeof(path)) return;
++    FILE *f = fopen(path, "rb");
++    if (!f) return;
++    static uint32_t words[60000]; // An X11 request holds at least 256 KB.
++    size_t n = fread(words, sizeof(words[0]), sizeof(words) / sizeof(words[0]), f);
++    bool whole = fgetc(f) == EOF;
++    fclose(f);
++    xcb_atom_t icon = intern(s->xcb, "_NET_WM_ICON");
++    if (n == 0u || !whole || icon == XCB_ATOM_NONE) return;
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, icon, XCB_ATOM_CARDINAL, 32u, (uint32_t)n, words);
++}
++
+ static void x11_set_identity(LinuxShell *s) {
+     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
+     char host[256];
+@@ -352,6 +371,7 @@ static void x11_set_identity(LinuxShell *s) {
+     ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1u);
+     if (n > 0) {
+         exe_path[n] = '\0';
++        x11_set_icon(s, exe_path);
+         const char *slash = strrchr(exe_path, '/');
+         const char *base = slash ? slash + 1 : exe_path;
+         if (base[0] != '\0') inst = base;
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index d1e0ae4..29221f4 100755
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -199,6 +199,10 @@ static BOOL CALLBACK win_global_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx
+     wc.style = CS_HREDRAW | CS_VREDRAW;
+     wc.lpfnWndProc = blood_win_wndproc;
+     wc.hInstance = GetModuleHandleW(NULL);
++    // The program's own icon 1, if it has one. Without it Windows shows a blank one.
++    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
++    wc.hIconSm = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
++                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
+     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
+     wc.lpszClassName = L"BloodUiWindowClass";

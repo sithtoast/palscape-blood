@@ -22,3 +22,7 @@ find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
 # Draws on the GPU under WSL, where Blood's `ui` only finds the CPU. It fits 0.0.20 only.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-gpu.patch; fi
+# `ui` has no way to set a window's icon.
+git apply tools/ui-icon.patch
+# On Windows `ui` draws on the lowest-power card, which wastes memory when the display is on another.
+git apply tools/ui-display-gpu.patch

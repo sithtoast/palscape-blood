@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetches the window's fonts and emoji pictures into lib/. Needs Pillow (with Raqm) and fonttools.
+"""Fetches the window's fonts and emoji pictures into lib/, and its icon. Needs Pillow (with Raqm) and fonttools.
 
     python3 tools/assets.py CACHE_DIR
 
@@ -11,6 +11,8 @@ window/widths.blood gets how wide Inter's letters are, so messages wrap without 
 
 lib/emoji.bin is one line per emoji ("EMOJI OFFSET LENGTH"), an empty line, then a zlib stream of
 64x64 RGBA for each. Emoji are keyed without variation selectors, and without skin tones.
+
+lib/icon.argb is icon/palscape-blood.ico as X11 wants it: a width, a height and ARGB pixels per size.
 """
 import os, sys, urllib.request, zlib
 from fontTools.ttLib import TTFont
@@ -91,3 +93,11 @@ for line in open(os.path.join(cache, "emoji-test.txt"), encoding="utf-8"):
 with open(os.path.join(lib, "emoji.bin"), "wb") as f:
     f.write("".join(index).encode() + b"\n" + data)
 print(f"{len(index)} emoji, {len(data) / 1e6:.1f} MB")
+
+ico = Image.open(os.path.join(root, "icon", "palscape-blood.ico"))
+with open(os.path.join(lib, "icon.argb"), "wb") as f:
+    for size in (16, 24, 32, 48, 64):
+        ico.size = (size, size)
+        px = ico.convert("RGBA").tobytes()
+        f.write(size.to_bytes(4, "little") * 2)
+        f.write(b"".join(bytes((px[i + 2], px[i + 1], px[i], px[i + 3])) for i in range(0, len(px), 4)))

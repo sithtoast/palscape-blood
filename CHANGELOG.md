@@ -11,6 +11,19 @@ release, rename **Unreleased** to the new version and date, and set the version 
 
 ## Unreleased
 
+## [0.3.2] - 2026-12-23
+
+### Added
+- **The Palscape icon, in red** (window). Windows shows it on the program, the title bar and the
+  taskbar, and Linux on X11 windows.
+
+### Changed
+- **The server logs say which client it is** (both), as "Palscape 0.3.2-blood". It was "Palscape Blood 0.3.1".
+
+### Fixed
+- **Less memory on PCs with two graphics cards** (window, Windows). It drew on the low-power card even
+  when the display was on the other, which cost each window about 35 MB more.
+
 ## [0.3.1] - 2026-12-23
 
 ### Changed

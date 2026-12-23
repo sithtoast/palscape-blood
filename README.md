@@ -36,7 +36,7 @@ python3 tools/assets.py /tmp/palscape-assets
 cp ~/.local/blood-ui/local/lib/libwgpu_native.so lib/
 ```
 
-`tools/assets.py CACHE_DIR` makes the fonts, the emoji and `window/widths.blood` again. It downloads
+`tools/assets.py CACHE_DIR` makes the fonts, the emoji, the Linux icon and `window/widths.blood` again. It downloads
 Inter, Nunito and Noto Color Emoji, and needs Python with fonttools and a Pillow built with Raqm.
 
 ### For Windows
@@ -51,7 +51,7 @@ This runs from WSL and leaves `palscape-window.exe` and its `lib` in `src/palsca
 Windows home folder, or in the folder you name. It uses Blood 0.0.21, the first release with a Windows
 compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.patch` fits. It needs
 Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
-downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, so it needs no patch.
+downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
 
 ## Try it locally
 
@@ -96,7 +96,7 @@ too. Closing an IM keeps its conversation, closing a room leaves it, and closing
 On Windows:
 
 - The terminal client. It waits on the keyboard and the socket together, which Blood can't do there yet.
-- An icon and an installer. A PC without Microsoft's Visual C++ runtime needs that first
+- An installer. A PC without Microsoft's Visual C++ runtime needs that first
   ([blood#1470](https://github.com/anomalyco/blood/issues/1470)).
 - Errors printed to a console, and `--help`: it's marked as a windowed program so that no console opens.
 - A quick start with `--host localhost` when the server only listens on IPv4: Windows takes 2 seconds to
@@ -104,6 +104,7 @@ On Windows:
 
 In the window, on Linux:
 
+- The icon shows on X11, WSL included. Wayland takes it from an installed `.desktop` file, which there isn't.
 - Chinese, Japanese and Korean show as empty boxes: [blood#2861](https://github.com/anomalyco/blood/issues/2861).
   Emoji do too, so the client draws its own pictures. A field you're typing in still shows boxes.
 - Inter stands in for Apple's San Francisco and Nunito for its rounded cut, which only Macs may use.
@@ -125,5 +126,5 @@ In the window, on Linux:
 
 The clients are under the [MIT License](LICENSE).
 
-`tools/ui-gpu.patch` changes code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
+The `tools/ui-*.patch` files change code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
 License, Copyright (c) 2026 Anomaly. `vendor.sh` puts the license's full text in `pkg`.

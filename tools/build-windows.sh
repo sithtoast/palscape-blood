@@ -39,6 +39,7 @@ fi
 # The source, with the packages that match this compiler.
 mkdir "$tmp/src"
 cp -r core terminal window workspace.blood vendor.sh "$tmp/src/"
+mkdir "$tmp/src/tools"; cp tools/ui-icon.patch tools/ui-display-gpu.patch tools/add-icon.ps1 icon/palscape-blood.ico "$tmp/src/tools/"
 BLOOD_VERSION=$BLOOD "$tmp/src/vendor.sh"
 # 0.0.21 refuses this flag even in a build that isn't for Linux.
 sed -i '/ffi: Ffi { linux: Link { ld_flags/d' "$tmp/src/window/package.blood"
@@ -49,6 +50,9 @@ rm -rf "$dir/src"; cp -r "$tmp/src" "$dir/src"
 
 export BLOOD_CC="$dir/tools/llvm/bin/clang.exe" WSLENV="${WSLENV:-}:BLOOD_CC/p"
 (cd "$dir/src" && ../tools/blood/bin/blood.exe test core terminal window && ../tools/blood/bin/blood.exe build palscape.window.main -o palscape-window.exe)
+
+(cd "$dir/src" && powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/add-icon.ps1 \
+    "$(wslpath -w palscape-window.exe)" "$(wslpath -w tools/palscape-blood.ico)")
 
 # Blood can only make console programs, and Windows opens a console beside those. The header's
 # subsystem field says which kind a program is: 3 is console, 2 is windowed.

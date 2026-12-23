@@ -1,0 +1,21 @@
+diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
+index 805dcce..b90e32b 100644
+--- a/pkg/ui/win/d3d12_win.c
++++ b/pkg/ui/win/d3d12_win.c
+@@ -321,12 +321,13 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
+ 
+     s->is_warp = false;
+     if (!prefer_warp) {
+-        // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
+-        // dGPUs are never woken by enumeration or device creation.
++        // Take Windows' own order: the primary display's adapter first, unless the user chose one for
++        // this app. On another adapter than the display's, each swapchain costs about 35 MB, 830
++        // handles and 24 threads. GetDesc1 comes first so skipped adapters aren't woken.
+         for (UINT idx = 0u;; idx++) {
+             IDXGIAdapter1 *adapter = NULL;
+             hr = IDXGIFactory6_EnumAdapterByGpuPreference(
+-                s->factory, idx, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
++                s->factory, idx, DXGI_GPU_PREFERENCE_UNSPECIFIED,
+                 &IID_IDXGIAdapter1, (void **)&adapter
+             );
+             if (hr == DXGI_ERROR_NOT_FOUND || FAILED(hr) || !adapter) break;
