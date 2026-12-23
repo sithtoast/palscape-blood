@@ -1,0 +1,64 @@
+namespace palscape.window
+
+/// Just enough of a book to cut text up: no pictures.
+pub fn small_book() -> Book {
+    let at: Map<str, (u64, u64)> = Map.new()
+    for e in ["👾", "🙂", "👨‍👩‍👧", "👨", "👍", "❤"] { at.insert(e.clone(), (0, 0)) }
+    Book { data: [], at }
+}
+
+test "a book is an index, an empty line, then pictures" {
+    let px: Vec<u8> = [7u8 for _ in 0..16384]
+    let packed: Vec<u8> = std.compress.deflate.deflate_zlib(px)
+    let file = std.bytes.Bytes.new()
+    file.push_str("👾 0 ${packed.len()}\n👻 0 99999999\n\n")
+    file.push_bytes(packed)
+    let b = Book.parse(std.bytes.Bytes.into_vec(move file))
+    assert b.at.len() == 1
+    assert (b.picture("👾") ?? []) == px
+    assert b.picture("👻") is .None
+}
+
+test "text is cut around emoji, joined ones whole" {
+    let b = small_book()
+    let p = pieces(b, "hi 👾 from 👨‍👩‍👧!👍🏽❤️")
+    assert p.len() == 7
+    assert p[0].text == "hi " && p[1].text == "👾" && p[2].text == " from " && p[3].text == "👨‍👩‍👧" && p[4].text == "!"
+    assert p[5].text == "👍🏽" && p[6].text == "❤️" && p[6].emoji
+    assert plain("👍🏽") == "👍" && plain("❤️") == "❤"
+}
+
+test "wrapping keeps every word, in order, inside the width" {
+    let b = small_book()
+    let t: str = "the quick brown fox 👾 jumps over the lazy dog and keeps going for a while"
+    let rows = wrap(b, t, 13.0, REGULAR, 120.0, 60.0)
+    assert rows.len() > 3
+    let words: Vec<str> = []
+    for r in rows {
+        assert r.w <= 120.0
+        let line: str = ""
+        for p in r.pieces { line.push(p.text) }
+        words.push(line)
+    }
+    assert std.text.join(words, " ") == t
+}
+
+test "a word wider than the row is cut, and line breaks are kept" {
+    let b = small_book()
+    let rows = wrap(b, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 13.0, REGULAR, 100.0, 0.0)
+    assert rows.len() > 2
+    let n: u64 = 0
+    for r in rows { assert r.w <= 100.0; n += r.pieces[0].text.len() }
+    assert n == 40
+    assert wrap(b, "one\ntwo", 13.0, REGULAR, 100.0, 0.0).len() == 2
+}
+
+test "emoticons turn into emoji only as whole words" {
+    assert smile("hi :) lol :P!") == "hi 🙂 lol 😛!"
+    assert smile("http://x.example/:)") == "http://x.example/:)"
+    assert smile("a/s/l? 👾") == "a/s/l? 👾" && smile("日本") == "日本" && smile("") == ""
+}
+
+test "times read like the Mac's" {
+    assert clock(0, 0) == "12:00 AM" && clock(63360000, 0) == "5:36 PM" && clock(0, -3600) == "11:00 PM"
+}

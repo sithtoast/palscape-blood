@@ -1,0 +1,476 @@
+/// What the client knows, and how frames and typed commands change it. Pure: requests to send go
+/// into `State.outbox`, which the event loop empties, so all of this is tested without a socket.
+namespace pal
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ChatKind { Im, Room }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum LineKind { Mine, Theirs, Auto, Note }
+
+pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64 }
+
+/// Someone in a room: where they stand, and what's in the balloon over their head.
+pub struct Person {
+    name: str,
+    avatar: str,
+    x: f64,
+    y: f64,
+    balloon: Balloon = .Say,
+    said: str = "",
+    said_at: u64 = 0,
+}
+
+pub struct Chat {
+    /// Never used again for another conversation, so a window can hold on to it.
+    id: u64,
+    kind: ChatKind,
+    title: str,
+    lines: Vec<ChatLine> = [],
+    unread: u64 = 0,
+    typing: bool = false,
+    people: Vec<Person> = [],
+    topic: str = "",
+    category: str = "",
+    scene: str = "",
+    /// How many messages others have sent here, ever.
+    heard: u64 = 0,
+}
+
+/// What a request was for, so its reply can be matched by `re`.
+pub enum Pending {
+    Im { chat: str, text: str },
+    Join { room: str },
+    Leave { room: str },
+    Say { room: str },
+    /// Fills `State.rooms` instead of listing them as notes.
+    Directory,
+    Quiet,
+}
+
+/// Lines kept per conversation.
+priv const MAX_LINES: u64 = 500
+priv const MAX_TEXT: u64 = 4000
+
+pub struct State {
+    online: bool = false,
+    me: str = "",
+    number: u64 = 0,
+    avatar: str = "",
+    server: str = "",
+    away: Option<str> = .None,
+    buddies: Vec<Presence> = [],
+    groups: Vec<Group> = [],
+    stats: Option<Stats> = .None,
+    rooms: Vec<RoomInfo> = [],
+    categories: Vec<str> = [],
+    /// Milliseconds since 1970, for notes and balloons. Kept current by whoever shows them.
+    now: u64 = 0,
+    /// The latest trouble that belongs to no conversation.
+    alert: str = "",
+    next_chat: u64 = 1,
+    /// `chats[0]` is always the console: notes, command replies and the message of the day.
+    chats: Vec<Chat> = [],
+    active: u64 = 0,
+    pending: Map<u64, Pending> = Map.new(),
+    next_id: u64 = 1,
+    outbox: Vec<str> = [],
+    /// Ids of offline messages already shown: they come again until they're acknowledged.
+    seen: Set<str> = Set.new(),
+    problem: str = "",
+    quit: bool = false,
+}
+
+pub fn State.new() -> State {
+    let s = State {}
+    s.chats.push(Chat { id: 0, kind: .Room, title: "Palscape" })
+    s
+}
+
+/// Screen names are compared without case or spaces, as AIM did.
+pub fn same_name(a: str, b: str) -> bool { name_key(a) == name_key(b) }
+priv fn name_key(n: str) -> str { std.text.lower(n.replace(" ", "")) }
+
+priv fn take_id(mut s: State) -> u64 { let id: u64 = s.next_id; s.next_id += 1; id }
+
+priv fn send(mut s: State, message: str, body: str, move why: Pending) {
+    let id: u64 = take_id(mut s)
+    s.pending.insert(id, move why)
+    s.outbox.push(request(id, message, body))
+}
+
+/// Queues the sign-on. It's the first request on a connection.
+pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str> = .None) {
+    let id: u64 = take_id(mut s)
+    s.pending.insert(id, .Quiet)
+    s.outbox.push(sign_on_line(id, name, password, avatar))
+}
+
+/// Adds a note to conversation `i`.
+priv fn note_in(mut s: State, i: u64, move text: str) {
+    add_line(mut s, i, ChatLine { kind: .Note, from: "", text, at: s.now })
+}
+
+/// Adds a note to whatever is on screen.
+pub fn State.note(mut s: State, move text: str) { let i: u64 = s.active; note_in(mut s, i, move text) }
+
+priv fn add_line(mut s: State, i: u64, move line: ChatLine) {
+    let counts: bool = line.kind is .Theirs | .Auto
+    if s.chats[i].lines.len() >= MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
+    s.chats[i].lines.push(move line)
+    if counts { s.chats[i].heard += 1 }
+    if counts && i != s.active { s.chats[i].unread += 1 }
+}
+
+pub fn State.find_chat(s: State, kind: ChatKind, title: str) -> Option<u64> {
+    for i in 1..s.chats.len() {
+        if s.chats[i].kind == kind && same_name(s.chats[i].title, title) { break .Some(i) }
+    } else { .None }
+}
+
+/// The conversation with that title, opened if it isn't yet.
+priv fn open_chat(mut s: State, kind: ChatKind, title: str) -> u64 {
+    if s.find_chat(kind, title) is .Some(i) { return i }
+    let id: u64 = s.next_chat
+    s.next_chat += 1
+    s.chats.push(Chat { id, kind, title: title.clone() })
+    s.chats.len() - 1
+}
+
+pub fn State.show(mut s: State, i: u64) {
+    if i >= s.chats.len() { return }
+    s.active = i
+    s.chats[i].unread = 0
+}
+
+/// Moves to the next (`forward`) or previous conversation, wrapping.
+pub fn State.cycle(mut s: State, forward: bool) {
+    let n: u64 = s.chats.len()
+    s.show(if forward { (s.active + 1) % n } else { (s.active + n - 1) % n })
+}
+
+priv fn close_chat(mut s: State, i: u64) {
+    if i == 0 || i >= s.chats.len() { return }
+    let _ = s.chats.try_remove(i)
+    let next: u64 = if s.active >= i { s.active - 1 } else { s.active }
+    s.show(next)
+}
+
+// ── frames ──────────────────────────────────────────────────────────────────────────────────
+
+/// Applies one frame from the server.
+pub fn State.apply(mut s: State, move f: Frame) {
+    let Frame { re, event } = f
+    let why: Pending = match re { .Some(id) => s.pending.remove(id) ?? Pending.Quiet, .None => .Quiet }
+    match move event {
+        .Welcome(w) => {
+            s.online = true
+            s.problem = ""
+            s.me = w.name.clone()
+            s.number = w.number
+            s.avatar = w.avatar.clone()
+            s.server = w.server.clone()
+            note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
+            if w.motd.len() > 0 { note_in(mut s, 0, w.motd.clone()) }
+            note_in(mut s, 0, "Type /help for commands.")
+        },
+        .SignOnFailed(r) => { s.online = false; s.problem = r.reason.clone() },
+        .Fault(e) => on_fault(mut s, e, why),
+        .Buddies(list) => { s.buddies = list; sort_buddies(mut s) },
+        .Presence(p) => on_presence(mut s, move p),
+        .Im(m) => on_im(mut s, m),
+        .OfflineMessages(list) => {
+            let ids: Vec<str> = []
+            for m in list {
+                ids.push(m.id.clone())
+                if s.seen.insert(m.id.clone()) { on_im(mut s, m) }
+            }
+            let body: str = std.json.encode(AckOffline { ids })
+            send(mut s, "ackOffline", body, .Quiet)
+        },
+        .Typing(t) => if s.find_chat(.Im, t.from) is .Some(i) { s.chats[i].typing = t.is_typing },
+        .Groups(list) => s.groups = list,
+        .Stats(st) => s.stats = .Some(st),
+        .Rooms(list, categories) => {
+            if why is .Directory { s.rooms = list; s.categories = categories; return }
+            if list.len() == 0 { s.note("No rooms are open.") }
+            for r in list { s.note("#${r.name} (${r.count}) ${r.topic}") }
+        },
+        .RoomState(st) => {
+            let i: u64 = open_chat(mut s, .Room, st.room.name)
+            s.chats[i].topic = st.room.topic.clone()
+            s.chats[i].category = st.room.category.clone()
+            s.chats[i].scene = st.room.scene.clone()
+            s.chats[i].people = [person(o) for o in st.occupants]
+            note_in(mut s, i, "You're in ${st.room.name} with ${st.occupants.len()} here.")
+            s.show(i)
+        },
+        .Said(m) => if s.find_chat(.Room, m.room) is .Some(i) {
+            let kind: LineKind = if same_name(m.from, s.me) { .Mine } else { .Theirs }
+            let (balloon, text) = parse_balloon(m.text)
+            for p in 0..s.chats[i].people.len() {
+                if same_name(s.chats[i].people[p].name, m.from) {
+                    s.chats[i].people[p].balloon = balloon
+                    s.chats[i].people[p].said = text.clone()
+                    s.chats[i].people[p].said_at = s.now
+                }
+            }
+            add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text, at: m.at })
+        },
+        .Moved(m) => if s.find_chat(.Room, m.room) is .Some(i) {
+            for p in 0..s.chats[i].people.len() {
+                if same_name(s.chats[i].people[p].name, m.name) { walk_to(mut s.chats[i].people[p], m.x, m.y) }
+            }
+        },
+        .Entered(e) => if s.find_chat(.Room, e.room) is .Some(i) {
+            leave_people(mut s.chats[i].people, e.occupant.name)
+            s.chats[i].people.push(person(e.occupant))
+            note_in(mut s, i, "${e.occupant.name} entered.")
+        },
+        .Left(l) => if s.find_chat(.Room, l.room) is .Some(i) {
+            leave_people(mut s.chats[i].people, l.name)
+            note_in(mut s, i, "${l.name} left.")
+        },
+        .Sent(r) => if why is .Im { chat, text } {
+            let i: u64 = open_chat(mut s, .Im, chat)
+            let me: str = s.me.clone()
+            add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+            if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
+        },
+        .Ok => if why is .Leave { room } {
+            if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
+        },
+        .Unknown(_) => (),
+    }
+}
+
+priv fn leave_people(mut people: Vec<Person>, name: str) {
+    for i in 0..people.len() {
+        if same_name(people[i].name, name) { let _ = people.try_remove(i); return }
+    }
+}
+
+priv fn person(o: Occupant) -> Person { Person { name: o.name.clone(), avatar: o.avatar.clone(), x: o.x, y: o.y } }
+
+/// Walking takes a sticky balloon down.
+priv fn walk_to(mut p: Person, x: f64, y: f64) {
+    p.x = x
+    p.y = y
+    if p.balloon is .Sticky { p.said = "" }
+}
+
+priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
+    if !s.online || e.code == "signedOnElsewhere" { s.problem = e.message.clone(); return }
+    match why {
+        .Im { chat, text } => {
+            let i: u64 = open_chat(mut s, .Im, chat)
+            note_in(mut s, i, "Not sent (\"$text\"): ${e.message}")
+        },
+        .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
+        _ => {
+            if s.active == 0 { s.alert = e.message.clone() }
+            s.note(e.message.clone())
+        },
+    }
+}
+
+priv fn on_im(mut s: State, m: Im) {
+    let i: u64 = open_chat(mut s, .Im, m.from)
+    s.chats[i].typing = false
+    let kind: LineKind = if m.auto_response == .Some(true) { .Auto } else { .Theirs }
+    add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at })
+}
+
+priv fn on_presence(mut s: State, move p: Presence) {
+    let at: Option<u64> = for i in 0..s.buddies.len() {
+        if same_name(s.buddies[i].name, p.name) { break .Some(i) }
+    } else { .None }
+    let was: str = match at { .Some(i) => s.buddies[i].status.clone(), .None => "" }
+    if s.find_chat(.Im, p.name) is .Some(c) {
+        if was == "offline" && p.status != "offline" { note_in(mut s, c, "${p.name} signed on.") }
+        if was.len() > 0 && was != "offline" && p.status == "offline" { note_in(mut s, c, "${p.name} signed off.") }
+    }
+    match at { .Some(i) => s.buddies[i] = move p, .None => s.buddies.push(move p) }
+    sort_buddies(mut s)
+}
+
+priv fn rank(p: Presence) -> u64 {
+    if p.status == "online" { 0 } else if p.status == "idle" { 1 } else if p.status == "away" { 2 } else { 3 }
+}
+
+priv fn sort_buddies(mut s: State) {
+    s.buddies.sort_by { a, b => if rank(a) != rank(b) { rank(a).cmp(rank(b)) } else { name_key(a.name).cmp(name_key(b.name)) } }
+}
+
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+
+/// Splits `/word rest` into its two parts.
+priv fn split_word(t: str) -> (str, str) {
+    let at: u64 = std.bytes.find_byte(t, 0, t.len(), ' ')
+    if at == t.len() { (t.clone(), "") } else { (t[0..at].clone(), t[at..].trim().clone()) }
+}
+
+/// What Enter does with the typed line: a `/command`, or a message to the conversation on screen.
+pub fn State.submit(mut s: State, typed: str) {
+    let t: str = typed.trim().clone()
+    if t.len() == 0 { return }
+    if t.starts_with("/") && !t.starts_with("//") { command(mut s, t); return }
+    if t.len() > MAX_TEXT { s.note("Messages can be at most $MAX_TEXT characters."); return }
+    let text: str = if t.starts_with("//") { t[1..].clone() } else { t }
+    if s.active == 0 { s.note("Open a conversation first: /im NAME or /join ROOM."); return }
+    let to: str = s.chats[s.active].title.clone()
+    match s.chats[s.active].kind {
+        .Im => send_im(mut s, to, text),
+        .Room => {
+            let body: str = std.json.encode(SendSay { room: to.clone(), text })
+            send(mut s, "say", body, .Say { room: to })
+        },
+    }
+}
+
+priv fn send_im(mut s: State, to: str, text: str) {
+    let body: str = std.json.encode(SendIm { to: to.clone(), text: text.clone() })
+    send(mut s, "im", body, .Im { chat: to.clone(), text: text.clone() })
+}
+
+/// Asks for the room directory (`rooms`, `categories`) and the server's counts.
+pub fn State.ask_rooms(mut s: State) { send(mut s, "listRooms", "{}", .Directory); s.ask_stats() }
+pub fn State.ask_stats(mut s: State) { send(mut s, "getStats", "{}", .Quiet) }
+
+/// Walks to a spot in conversation `i`'s scene. The others hear of it; we move right away.
+pub fn State.walk(mut s: State, i: u64, x: f64, y: f64) {
+    send(mut s, "move", std.json.encode(SendMove { room: s.chats[i].title.clone(), x, y }), .Quiet)
+    for p in 0..s.chats[i].people.len() {
+        if same_name(s.chats[i].people[p].name, s.me) { walk_to(mut s.chats[i].people[p], x, y) }
+    }
+}
+
+priv fn command(mut s: State, t: str) {
+    let (word, rest) = split_word(t)
+    if word == "/quit" || word == "/signoff" { send(mut s, "signOff", "{}", .Quiet); s.quit = true; return }
+    if word == "/help" {
+        for h in HELP { s.note(h.clone()) }
+        return
+    }
+    if word == "/rooms" { send(mut s, "listRooms", "{}", .Quiet); return }
+    if word == "/away" {
+        let message: str = if rest.len() > 0 { rest } else { "I'm away from my computer right now." }
+        s.away = .Some(message.clone())
+        s.note("You're away: $message")
+        send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet)
+        return
+    }
+    if word == "/back" {
+        s.away = .None
+        s.note("You're back.")
+        send(mut s, "setStatus", std.json.encode(SetStatus { status: "online" }), .Quiet)
+        return
+    }
+    if word == "/close" || word == "/leave" {
+        let i: u64 = s.active
+        if i == 0 { s.note("This one stays open."); return }
+        if s.chats[i].kind is .Im { close_chat(mut s, i); return }
+        let room: str = s.chats[i].title.clone()
+        send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
+        return
+    }
+    if !(word == "/im" || word == "/join" || word == "/add" || word == "/remove") {
+        s.note("There's no $word command. Try /help.")
+        return
+    }
+    if rest.len() == 0 { s.note("Who or where? For example: $word n00b"); return }
+    if word == "/im" { let i: u64 = open_chat(mut s, .Im, rest); s.show(i); return }
+    if word == "/join" { send(mut s, "join", std.json.encode(RoomRef { room: rest.clone() }), .Join { room: rest }); return }
+    if word == "/add" { send(mut s, "addBuddy", std.json.encode(NameRef { name: rest }), .Quiet); return }
+    s.buddies = [b.clone() for b in s.buddies if !same_name(b.name, rest)]
+    send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
+}
+
+priv const HELP: [str; 8] = [
+    "/im NAME       open an IM",
+    "/join ROOM     join a chat room, or make one",
+    "/rooms         list the rooms",
+    "/leave         leave this room or close this IM",
+    "/add NAME      add a buddy    /remove NAME  remove one",
+    "/away MESSAGE  go away        /back         come back",
+    "/quit          sign off",
+    "Tab (Ctrl-Tab in the window) switches conversations. Page Up and Page Down scroll.",
+]
+
+// ── shared by both apps ─────────────────────────────────────────────────────────────────────
+
+/// `HH:MM` in the zone `zone` seconds east of UTC.
+pub fn hhmm(at_ms: u64, zone: i64) -> str {
+    let secs: i64 = (at_ms / 1000).to_i64() + zone
+    let day: i64 = ((secs % 86400) + 86400) % 86400
+    let h: i64 = day / 3600
+    let m: i64 = (day % 3600) / 60
+    "${h / 10}${h % 10}:${m / 10}${m % 10}"
+}
+
+/// Applies every whole line in `rx`. False when the server sent something no client should accept.
+pub fn drain_lines(mut s: State, mut rx: std.bytes.Bytes) -> bool {
+    while take_line(mut rx) is .Some(line) {
+        if line.len() == 0 { continue }
+        // A line that isn't valid is skipped, like a message we don't know.
+        try { s.apply(decode(line)?) } catch { std.json.Bad { .. } => () }
+    }
+    rx.len() <= MAX_LINE
+}
+
+// ── conventions in the text ─────────────────────────────────────────────────────────────────
+
+/// How a room message floats over its speaker: said, stuck there, shouted or thought.
+@derive(Copy, std.Eq, std.Show)
+pub enum Balloon { Say, Sticky, Shout, Think }
+
+/// How long a balloon stays up, unless it's sticky.
+pub const BALLOON_MS: u64 = 8000
+
+pub fn Person.balloon_up(p: Person, now: u64) -> bool {
+    p.said.len() > 0 && (p.balloon is .Sticky || now < p.said_at + BALLOON_MS)
+}
+
+priv const EMOTICONS: [str; 35] = [
+    ":-)", ":)", ";-)", ";)", ":-(", ":(", ":'(", ":-D", ":D", "XD", "xD", ":-P", ":P", ":-p", ":p", ":-O", ":O", ":-o",
+    ":o", "B-)", "8-)", ":-/", ":-|", ":|", ":-*", ":*", "<3", "</3", ">:(", "O:-)", "O:)", "^_^", "-_-", "o_O", "O_o",
+]
+
+/// "^away" sticks, "!what" shouts and ":hmm" thinks; the prefix isn't shown. A message starting
+/// with an emoticon is only a message. The rules are Palscape's Tests/Fixtures/balloons.json.
+pub fn parse_balloon(text: str) -> (Balloon, str) {
+    let kind: Balloon = if text.starts_with("^") { .Sticky } else if text.starts_with("!") { .Shout } else if text.starts_with(":") { .Think } else { return (.Say, text.clone()) }
+    let end: u64 = std.bytes.find_byte(text, 0, text.len(), ' ')
+    while end > 1 && !emoticon(text[0..end]) && ends_a_sentence(text.byte(end - 1)) { end -= 1 }
+    let rest: str = text[1..].trim().clone()
+    if emoticon(text[0..end]) || rest.len() == 0 { return (.Say, text.clone()) }
+    (kind, rest)
+}
+
+/// Whether a byte is one of . , ! ?
+pub fn ends_a_sentence(c: u8) -> bool { c == '.' || c == ',' || c == '!' || c == '?' }
+
+priv fn emoticon(word: str) -> bool {
+    for e in EMOTICONS { if e == word { return true } }
+    false
+}
+
+/// "/me waves" is an action, shown as "* n00b waves".
+pub fn action_in(text: str) -> Option<str> {
+    if text.starts_with("/me ") && text.len() > 4 { .Some(text[4..].clone()) } else { .None }
+}
+
+/// What a buddy's second line says about them, if anything.
+pub fn Presence.doing(p: Presence, now: u64) -> str {
+    if p.pending == .Some(true) { return "Waiting for them to accept" }
+    if p.status == "offline" { return "" }
+    if p.status == "away" { return if p.away_message is .Some(m) { m.clone() } else { "" } }
+    if p.custom is .Some(c) { return if c.emoji is .Some(e) { "$e ${c.text}" } else { c.text.clone() } }
+    if p.status != "idle" { return "" }
+    let since: u64 = p.idle_since ?? now
+    let m: u64 = if now > since { (now - since) / 60000 } else { 0 }
+    if m == 0 { "Idle" } else if m < 60 { "Idle ${m}m" } else { "Idle ${m / 60}h ${m % 60}m" }
+}
+
+/// Names in the order buddy lists show them.
+pub fn name_order(a: str, b: str) -> std.Ordering { name_key(a).cmp(name_key(b)) }

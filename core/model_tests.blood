@@ -1,0 +1,156 @@
+namespace pal
+
+priv fn feed(mut s: State, line: str) fails { std.json.Bad } { s.apply(decode(line)?) }
+
+priv fn signed_on() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"motd\":\"Be excellent.\",\"protocolVersion\":2}}")?
+    feed(mut s, "{\"buddies\":{\"list\":[{\"name\":\"zed\",\"status\":\"offline\",\"avatar\":\"x\"},{\"name\":\"Bob\",\"status\":\"away\",\"awayMessage\":\"at the mall\",\"avatar\":\"y\"},{\"name\":\"amy\",\"status\":\"online\",\"avatar\":\"z\"}]}}")?
+    s.outbox.clear()
+    s
+}
+
+test "signing on fills the buddy list, online first" {
+    let s = signed_on()?
+    assert s.online && s.me == "n00b" && s.number == 10002
+    assert s.buddies[0].name == "amy" && s.buddies[1].name == "Bob" && s.buddies[2].name == "zed"
+}
+
+test "a refused sign-on says why" {
+    let s = State.new()
+    s.sign_on("n00b", "wrong")
+    feed(mut s, "{\"re\":1,\"signOnFailed\":{\"reason\":\"Wrong password.\",\"code\":\"badCredentials\"}}")?
+    assert !s.online && s.problem == "Wrong password."
+}
+
+test "an IM shows once the server says it was sent" {
+    let s = signed_on()?
+    s.submit("/im Bob")
+    s.submit("a/s/l?")
+    assert s.outbox.len() == 1
+    assert s.outbox[0] == "{\"id\":2,\"im\":{\"to\":\"Bob\",\"text\":\"a/s/l?\"}}\n"
+    assert s.chats[s.active].lines.len() == 0
+    feed(mut s, "{\"re\":2,\"sent\":{\"id\":\"e\",\"at\":1790383181505}}")?
+    assert s.chats[s.active].lines.len() == 1
+    assert s.chats[s.active].lines[0].text == "a/s/l?" && s.chats[s.active].lines[0].kind is .Mine
+}
+
+test "a refused IM keeps its text" {
+    let s = signed_on()?
+    s.submit("/im ghost")
+    s.submit("hello?")
+    feed(mut s, "{\"error\":{\"code\":\"noSuchUser\",\"message\":\"No one is called ghost.\"},\"re\":2}")?
+    let l = s.chats[s.active].lines[0]
+    assert l.kind is .Note && l.text.contains("hello?") && l.text.contains("No one is called ghost.")
+}
+
+test "incoming IMs open one conversation, whatever the name's case or spacing" {
+    let s = signed_on()?
+    feed(mut s, "{\"im\":{\"from\":\"Bob\",\"text\":\"hi\",\"id\":\"1\",\"at\":1}}")?
+    feed(mut s, "{\"im\":{\"from\":\"b ob\",\"text\":\"you there\",\"id\":\"2\",\"at\":2}}")?
+    assert s.chats.len() == 2 && s.chats[1].unread == 2
+    s.cycle(true)
+    assert s.active == 1 && s.chats[1].unread == 0
+}
+
+test "offline messages show once and are always acknowledged" {
+    let s = signed_on()?
+    let batch: str = "{\"offlineMessages\":{\"list\":[{\"from\":\"amy\",\"text\":\"call me\",\"id\":\"m1\",\"at\":5}]}}"
+    feed(mut s, batch)?
+    feed(mut s, batch)?
+    assert s.chats[1].lines.len() == 1
+    assert s.outbox.len() == 2
+    assert s.outbox[0].contains("\"ackOffline\":{\"ids\":[\"m1\"]}")
+}
+
+test "rooms: join, talk, people come and go, leave" {
+    let s = signed_on()?
+    s.submit("/join Arcade")
+    feed(mut s, "{\"re\":2,\"roomState\":{\"room\":{\"name\":\"Arcade\",\"category\":\"Games\",\"topic\":\"Insert coin\",\"scene\":\"arcade\",\"count\":1},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"x\",\"x\":0.5,\"y\":0.6}]}}")?
+    assert s.chats[s.active].title == "Arcade" && s.chats[s.active].people.len() == 1
+    feed(mut s, "{\"entered\":{\"room\":\"Arcade\",\"occupant\":{\"name\":\"amy\",\"avatar\":\"z\",\"x\":0.1,\"y\":0.1}}}")?
+    assert s.chats[s.active].people.len() == 2
+    s.submit("hey")
+    assert s.outbox[1] == "{\"id\":3,\"say\":{\"room\":\"Arcade\",\"text\":\"hey\"}}\n"
+    feed(mut s, "{\"left\":{\"room\":\"Arcade\",\"name\":\"amy\"}}")?
+    assert s.chats[s.active].people.len() == 1
+    s.submit("/leave")
+    feed(mut s, "{\"re\":4,\"ok\":{}}")?
+    assert s.chats.len() == 1 && s.active == 0
+}
+
+test "two slashes send one" {
+    let s = signed_on()?
+    s.submit("/im Bob")
+    s.submit("//shrug")
+    assert s.outbox[0].contains("\"text\":\"/shrug\"")
+}
+
+test "a long conversation keeps its newest lines" {
+    let s = signed_on()?
+    for i in 0..600 { feed(mut s, "{\"im\":{\"from\":\"Bob\",\"text\":\"line $i\",\"id\":\"$i\",\"at\":$i}}")? }
+    let n: u64 = s.chats[1].lines.len()
+    assert n == 500 && s.chats[1].lines[n - 1].text == "line 599"
+}
+
+test "balloons follow Palscape's rules" {
+    let typed: [str; 16] = ["hi all", "^away", "^ back in 5", "!WHAT", "!!!", ":hmm", ": maybe later", ":pizza time", ":)", ":P lol", ":D!", "^_^ yay", "^", "!", ":   ", "/me waves"]
+    let kinds: [Balloon; 16] = [.Say, .Sticky, .Sticky, .Shout, .Shout, .Think, .Think, .Think, .Say, .Say, .Say, .Say, .Say, .Say, .Say, .Say]
+    let texts: [str; 16] = ["hi all", "away", "back in 5", "WHAT", "!!", "hmm", "maybe later", "pizza time", ":)", ":P lol", ":D!", "^_^ yay", "^", "!", ":   ", "/me waves"]
+    for i in 0..16 {
+        let (kind, text) = parse_balloon(typed[i])
+        assert kind == kinds[i] && text == texts[i]
+    }
+}
+
+test "balloons cope with text that isn't ASCII" {
+    let (kind, text) = parse_balloon(":👾")
+    assert kind is .Think && text == "👾"
+    let (shout, loud) = parse_balloon("!日本 語")
+    assert shout is .Shout && loud == "日本 語"
+}
+
+test "people in a room stand, walk and talk" {
+    let s = signed_on()?
+    s.now = 1000
+    s.submit("/join Arcade")
+    feed(mut s, "{\"re\":2,\"roomState\":{\"room\":{\"name\":\"Arcade\",\"category\":\"Games\",\"topic\":\"\",\"scene\":\"arcade\",\"count\":2},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"x\",\"x\":0.5,\"y\":0.6},{\"name\":\"amy\",\"avatar\":\"z\",\"x\":0.25,\"y\":1}]}}")?
+    assert s.chats[1].scene == "arcade" && s.chats[1].category == "Games"
+    feed(mut s, "{\"said\":{\"room\":\"Arcade\",\"from\":\"amy\",\"text\":\"^brb\",\"id\":\"1\",\"at\":1}}")?
+    assert s.chats[1].people[1].said == "brb" && s.chats[1].people[1].balloon_up(99999)
+    assert s.chats[1].lines[1].text == "brb" && s.chats[1].heard == 1
+    feed(mut s, "{\"moved\":{\"room\":\"Arcade\",\"name\":\"amy\",\"x\":0.75,\"y\":0.5}}")?
+    assert s.chats[1].people[1].x == 0.75 && !s.chats[1].people[1].balloon_up(1000)
+    s.outbox.clear()
+    s.walk(1, 0.125, 0.5)
+    assert s.outbox[0] == "{\"id\":3,\"move\":{\"room\":\"Arcade\",\"x\":0.125,\"y\":0.5}}\n"
+    assert s.chats[1].people[0].x == 0.125
+    feed(mut s, "{\"said\":{\"room\":\"Arcade\",\"from\":\"n00b\",\"text\":\"hi\",\"id\":\"2\",\"at\":1}}")?
+    assert s.chats[1].people[0].balloon_up(8999) && !s.chats[1].people[0].balloon_up(9000)
+}
+
+test "the directory fills quietly, and typed /rooms still lists them" {
+    let s = signed_on()?
+    s.ask_rooms()
+    let rooms: str = "\"rooms\":{\"list\":[{\"name\":\"Arcade\",\"category\":\"Games\",\"topic\":\"Insert coin\",\"scene\":\"arcade\",\"count\":8}],\"categories\":[\"Games\"]}}"
+    let before: u64 = s.chats[0].lines.len()
+    feed(mut s, "{\"re\":2,$rooms")?
+    assert s.rooms.len() == 1 && s.categories[0] == "Games" && s.chats[0].lines.len() == before
+    feed(mut s, "{\"re\":3,\"stats\":{\"current\":{\"online\":42,\"away\":1,\"rooms\":5,\"chatting\":23}}}")?
+    assert (s.stats ?? Stats {}).online == 42
+    s.submit("/rooms")
+    feed(mut s, "{\"re\":4,$rooms")?
+    assert s.chats[0].lines.len() == before + 1
+}
+
+test "a buddy's second line" {
+    let p = Presence { name: "amy", status: "idle", idle_since: .Some(0) }
+    assert p.doing(30000) == "Idle" && p.doing(720000) == "Idle 12m" && p.doing(4020000) == "Idle 1h 7m"
+    p.status = "online"
+    p.custom = .Some(CustomStatus { text: "Gaming", emoji: .Some("🎮") })
+    assert p.doing(0) == "🎮 Gaming"
+    p.status = "away"
+    p.away_message = .Some("at the mall")
+    assert p.doing(0) == "at the mall"
+}

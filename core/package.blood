@@ -1,0 +1,8 @@
+/// `pal`: the Palscape protocol, what the client knows, and its connection.
+Package {
+    name: "pal"
+    deps: [
+        Dep { name: "tls", caps: [.Fs] }
+        Dep { name: "tls.io", caps: [.Fs, .Net] }
+    ]
+}

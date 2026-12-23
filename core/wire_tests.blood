@@ -1,0 +1,46 @@
+namespace pal
+
+test "sign-on is one tagged line" {
+    let line = sign_on_line(1, "n00b", "hunter\"22", .None)
+    assert line.ends_with("}\n")
+    assert line.contains("\"id\":1,\"signOn\":{")
+    assert line.contains("\"password\":\"hunter\\\"22\"")
+    assert line.contains("\"version\":2")
+    assert !line.contains("avatar")
+    assert sign_on_line(1, "n00b", "x", .Some("👾")).contains("\"avatar\":\"👾\"")
+}
+
+test "welcome ignores fields it doesn't know" {
+    let f = decode("{\"re\":1,\"welcome\":{\"avatar\":\"x\",\"capabilities\":[\"im\"],\"motd\":\"hi\",\"name\":\"n00b\",\"number\":10002,\"protocolVersion\":2,\"server\":\"palscaped\"}}")?
+    assert f.re == .Some(1)
+    let .Welcome(w) = f.event else { assert false; return }
+    assert w.name == "n00b" && w.number == 10002 && w.protocol_version == 2
+}
+
+test "key order doesn't matter" {
+    let f = decode("{\"error\":{\"code\":\"noSuchUser\",\"message\":\"nope\"},\"re\":3}")?
+    assert f.re == .Some(3)
+    let .Fault(e) = f.event else { assert false; return }
+    assert e.code == "noSuchUser" && e.message == "nope"
+}
+
+test "an unknown message is skipped, not an error" {
+    let f = decode("{\"frobnicate\":{\"deep\":[1,{\"a\":null}]}}")?
+    assert f.event is .Unknown(_)
+}
+
+test "lines split wherever the network cuts them" (seed: u64, mut random: std.Tape) {
+    let whole: str = "{\"ok\":{}}\n\n{\"pong\":{}}\n"
+    let rx = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let lines: Vec<str> = []
+    while at < whole.len() {
+        let n: u64 = std.num.min(1 + random.pick(9), whole.len() - at)
+        rx.push_str(whole[at..at + n])
+        at += n
+        while take_line(mut rx) is .Some(l) { lines.push(std.text.from_utf8_lossy(l)) }
+    }
+    assert lines.len() == 3
+    assert lines[0] == "{\"ok\":{}}" && lines[1] == "" && lines[2] == "{\"pong\":{}}"
+    assert rx.len() == 0
+}

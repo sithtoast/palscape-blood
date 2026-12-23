@@ -1,0 +1,195 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 94da3a0..5e33bd1 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -680,7 +680,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+     } else {
+         const char *wl = getenv("WAYLAND_DISPLAY");
+         const char *x = getenv("DISPLAY");
+-        ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
++        ok = (x && x[0] && ui_linux_prefer_x11() && open_x11(s)) || (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
+         if (!ok) fprintf(stderr, "ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on\n");
+     }
+     if (!ok) {
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 8bded55..d60e463 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -200,6 +200,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
+ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
+ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
+ 
++// True when only X11 windows can draw on the GPU: under WSL.
++bool     ui_linux_prefer_x11(void);
+ UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+ void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+ // Every slice is copied inside the call; answers the encode and submit time in microseconds.
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index 77088bc..f95ba4e 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -35,6 +35,8 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include <time.h>
+ #include <webgpu/webgpu.h>
+ #include <webgpu/wgpu.h>
++#include <dlfcn.h>
++#include <unistd.h>
+ 
+ // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
+ #include "shaders_wgsl.h"
+@@ -447,7 +449,77 @@ static bool make_resources(UiGpu *g) {
+     return g->frame_bg && g->quads && g->glyphs && g->clips && g->imgs;
+ }
+ 
+-UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
++// Under WSL the only Vulkan device wgpu takes is Mesa's software one, but Mesa's OpenGL reaches the
++// real GPU through Direct3D. So OpenGL is tried first there, and Vulkan is used if that fails.
++// Only for X11 windows: each Wayland window has a display connection of its own, so OpenGL gives each
++// its own Direct3D setup, and the driver loses its device after a few. See ui_linux_prefer_x11.
++// BLOOD_UI_GPU=0 skips the GPU, and BLOOD_UI_GPU=show says what each window draws with.
++static bool gpu_env(const char *want) {
++    const char *v = getenv("BLOOD_UI_GPU");
++    return v && strcmp(v, want) == 0;
++}
++
++static bool gpu_named; // the user chose the card
++
++static bool wsl_gpu(void) {
++    static int found = -1;
++    if (found < 0) {
++        found = !gpu_env("0") && access("/dev/dxg", R_OK | W_OK) == 0;
++        if (found) {
++            // Mesa picks its software OpenGL here unless it's told, and Intel's graphics over a card.
++            setenv("GALLIUM_DRIVER", "d3d12", 0);
++            gpu_named = getenv("MESA_D3D12_DEFAULT_ADAPTER_NAME") != NULL;
++            if (!gpu_named) setenv("MESA_D3D12_DEFAULT_ADAPTER_NAME", "AMD", 0);
++        }
++    }
++    return found == 1;
++}
++
++bool ui_linux_prefer_x11(void) { return wsl_gpu(); }
++
++// wgpu's OpenGL doesn't take an XCB connection, so X11 windows share a second, Xlib one. It stays
++// open: EGL keeps pointing at it.
++static void *xlib_display(void) {
++    static void *display;
++    if (!display) {
++        void *lib = dlopen("libX11.so.6", RTLD_NOW);
++        void *(*open)(const char *) = lib ? (void *(*)(const char *))dlsym(lib, "XOpenDisplay") : NULL;
++        if (open) display = open(NULL);
++    }
++    return display;
++}
++
++// Whether OpenGL starts at all on this display. wgpu ends the program when it doesn't.
++static bool gl_starts(void *display) {
++    static void *lib;
++    if (!lib) lib = dlopen("libEGL.so.1", RTLD_NOW);
++    if (!lib || !display) return false;
++    void *(*proc)(const char *) = (void *(*)(const char *))dlsym(lib, "eglGetProcAddress");
++    unsigned (*init)(void *, int *, int *) = (unsigned (*)(void *, int *, int *))dlsym(lib, "eglInitialize");
++    void *(*get)(unsigned, void *, const int *) = proc ? (void *(*)(unsigned, void *, const int *))proc("eglGetPlatformDisplayEXT") : NULL;
++    if (!get || !init) return false;
++    // EGL_PLATFORM_X11_EXT. The display stays initialized for wgpu.
++    void *egl = get(0x31D5u, display, NULL);
++    return egl && init(egl, NULL, NULL);
++}
++
++// Software OpenGL is no better than software Vulkan, which this renderer was written for. Intel's
++// driver loses its Direct3D device when a second window opens (Mesa 25.3.6, driver 32.0.101.8331),
++// which ends the program, so it's only used by name.
++static bool adapter_wanted(WGPUAdapter adapter, bool gl) {
++    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
++    if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success) return !gl;
++    char name[128];
++    snprintf(name, sizeof name, "%.*s", (int)info.device.length, info.device.data ? info.device.data : "");
++    bool wanted = !gl || (info.adapterType != WGPUAdapterType_CPU && (gpu_named || !strstr(name, "Intel")));
++    if (gpu_env("show")) {
++        fprintf(stderr, "ui wgpu: %s %s with %s\n", wanted ? "drawing on" : "not using", name, gl ? "OpenGL" : "Vulkan");
++    }
++    wgpuAdapterInfoFreeMembers(info);
++    return wanted;
++}
++
++static UiGpu *gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale, bool gl) {
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+     g->width_pt = width_pt > 0 ? width_pt : 1u;
+@@ -458,16 +530,33 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
+ 
+     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
++    // OpenGL has to know the window's display from the start; Vulkan learns it from the surface.
++    WGPUInstanceExtras extras = {0};
++    void *xlib = NULL;
++    if (gl) {
++        extras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
++        extras.backends = WGPUInstanceBackend_GL;
++        xlib = xlib_display();
++        if (!gl_starts(xlib)) { free(g); return NULL; }
++        extras.displayHandle.type = WGPUNativeDisplayHandleType_Xlib;
++        extras.displayHandle.data.xlib.display = xlib;
++        idesc.nextInChain = &extras.chain;
++    }
+     g->instance = wgpuCreateInstance(&idesc);
+     if (!g->instance) { free(g); return NULL; }
+     if (!g->headless) {
+         WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
+         WGPUSurfaceSourceWaylandSurface wl = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
++        WGPUSurfaceSourceXlibWindow xw = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
+         WGPUSurfaceSourceXCBWindow xcb = WGPU_SURFACE_SOURCE_XCB_WINDOW_INIT;
+         if (surf->kind == UI_SURFACE_WAYLAND && surf->display && surf->wl_surface) {
+             wl.display = surf->display;
+             wl.surface = surf->wl_surface;
+             sd.nextInChain = &wl.chain;
++        } else if (xlib && surf->xcb_window != 0u) {
++            xw.display = xlib;
++            xw.window = surf->xcb_window;
++            sd.nextInChain = &xw.chain;
+         } else if (surf->kind == UI_SURFACE_XCB && surf->display && surf->xcb_window != 0u) {
+             xcb.connection = surf->display;
+             xcb.window = surf->xcb_window;
+@@ -486,7 +575,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     }
+ 
+     WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+-    aopts.backendType = WGPUBackendType_Vulkan;
++    aopts.backendType = gl ? WGPUBackendType_OpenGL : WGPUBackendType_Vulkan;
+     aopts.compatibleSurface = g->surface;
+     AdapterWait *aw = calloc(1, sizeof(*aw));
+     if (!aw) { ui_gpu_destroy(g); return NULL; }
+@@ -510,6 +599,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     }
+     adapter_wait_release(aw);
+     if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
++    if (!adapter_wanted(g->adapter, gl)) { ui_gpu_destroy(g); return NULL; }
+ 
+     WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+     ddesc.uncapturedErrorCallbackInfo.callback = on_error;
+@@ -1474,6 +1564,16 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+     return ok;
+ }
+ 
++UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
++    static bool gl_failed;
++    if (!gl_failed && surf && surf->kind == UI_SURFACE_XCB && wsl_gpu()) {
++        UiGpu *g = gpu_create(surf, width_pt, height_pt, scale, true);
++        if (g) return g;
++        gl_failed = true;
++    }
++    return gpu_create(surf, width_pt, height_pt, scale, false);
++}
++
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
+     // Let every submitted frame finish before its buffers and textures go away.
+@@ -1519,6 +1619,8 @@ void ui_gpu_destroy(UiGpu *g) {
+ #include <errno.h>
+ #include <stdio.h>
+ 
++bool ui_linux_prefer_x11(void) { return false; }
++
+ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
+     (void)surf; (void)width_pt; (void)height_pt; (void)scale;
+     fprintf(stderr, "ui linux: built without webgpu headers; wgpu renderer unavailable\n");

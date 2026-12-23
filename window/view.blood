@@ -1,0 +1,458 @@
+/// The Mac app's look, and its sign-on and buddy list window (Sources/PalscapeClient/BuddyViews.swift
+/// and StatusViews.swift). Drawing is pure, so tests draw without a window.
+namespace palscape.window
+
+pub const ACCENT: u32 = 0x5C2190
+pub const ACCENT2: u32 = 0x8C40BF
+pub const GOLD: u32 = 0xFFCC33
+pub const WHITE: u32 = 0xFFFFFF
+pub const EMOTE: u32 = 0x8C33B2
+priv const ORANGE: u32 = 0xF28C28
+priv const RED: u32 = 0xE5372E
+priv const BLUE: u32 = 0x0A7AFF
+
+/// The colors AppKit gives the Mac app, which its default colorway leaves alone.
+@derive(Copy)
+pub struct Look {
+    ink: u32, muted: u32, faint: u32, off: u32,
+    window: u32, page: u32, side: u32, line: u32, hover: u32,
+    control: u32, control_line: u32, link: u32,
+    mine: u32, theirs: u32,
+}
+
+pub fn Look.of(dark: bool) -> Look {
+    if dark {
+        Look {
+            ink: 0xDFDFDF, muted: 0x9A9A9A, faint: 0x7A7A7A, off: 0x9C9C9C, window: 0x323232, page: 0x1E1E1E, side: 0x2A2A2C, line: 0x454545, hover: 0x3D3D40
+            control: 0x5E5E60, control_line: 0x6C6C6E, link: 0x419CFF, mine: 0xFF6B6B, theirs: 0x7D95FF
+        }
+    } else {
+        Look {
+            ink: 0x262626, muted: 0x7A7A7A, faint: 0xB0B0B0, off: 0xB0B0B0, window: 0xECECEC, page: 0xFFFFFF, side: 0xF0F0F0, line: 0xDDDDDD, hover: 0xDEDEE2
+            control: 0xFFFFFF, control_line: 0xD0D0D0, link: 0x0A60D8, mine: 0xC41A1A, theirs: 0x1A33C4
+        }
+    }
+}
+
+/// What every drawing function needs: which window, and its colors.
+@derive(Copy)
+pub struct Pen { win: Win, look: Look }
+
+pub fn hue(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+pub fn sheer(c: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(c, alpha) }
+pub fn type_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
+
+// ── ids: where focus goes, and what layout is asked about ───────────────────────────────────
+
+pub fn name_id() -> ui.Id { ui.key("root").child("page").child("form").child("name-row").child("name") }
+pub fn password_id() -> ui.Id { ui.key("root").child("page").child("form").child("password-row").child("password") }
+pub fn answer_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("answer") }
+
+/// Draws one window.
+pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
+    let p = Pen { win, look: Look.of(a.dark) }
+    let root = v.style(ui.Style { bg: .Some(hue(p.look.window)), color: .Some(hue(p.look.ink)), font: ui.Font.sized(13.0, REGULAR) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        match win {
+            .Main => if a.s.online { buddy_list(a, p, mut v) } else { sign_on(a, p, mut v) },
+            .Rooms => rooms(a, p, mut v),
+            .Chat(id) => if a.chat_ix(id) is .Some(c) && a.talk_ix(id) is .Some(t) { conversation(a, p, c, t, mut v) },
+        }
+    }
+}
+
+// ── pieces every window uses ────────────────────────────────────────────────────────────────
+
+/// An emoji's picture, or the space for one.
+pub fn emoji(a: App, p: Pen, mut v: ui.View<Msg>, key: str, which: str, side: f32) {
+    let id = a.picture(p.win, which)
+    if id.is_none() { v.spacer(key, .Fixed(side), .Fixed(side)) } else { v.image(key, ui.Size { w: side, h: side }, id) }
+}
+
+/// One line of text with emoji in it.
+pub fn line_of(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let look = v.style(type_style(size, face, color))
+    let parts: Vec<Piece> = pieces(a.book, text)
+    if parts.len() == 0 || (parts.len() == 1 && !parts[0].emoji) { v.text(key, text, look); return }
+    v.row(key, ui.Box { w: .Hug, align: .Center }) { mut v => put_pieces(a, p, mut v, parts, size, look) }
+}
+
+/// A row's pieces side by side. Spaces beside an emoji are kept as gaps, since text drops them.
+pub fn put_pieces(a: App, p: Pen, mut v: ui.View<Msg>, parts: Vec<Piece>, size: f32, look: ui.StyleId) {
+    let space: f32 = size * 0.28
+    for i in 0..parts.len() {
+        if parts[i].emoji { v.stack_at("e", i, ui.Box.hug()) { mut v => emoji(a, p, mut v, "i", parts[i].text, emoji_side(size)) }; continue }
+        let t: str = parts[i].text
+        if t.starts_with(" ") { v.stack_at("a", i, ui.Box { w: .Fixed(space), h: .Fixed(1.0) }) { mut v => v.space() } }
+        if t.trim().len() == 0 { continue }
+        v.stack_at("t", i, ui.Box.hug()) { mut v => v.text("t", t.trim(), look) }
+        if t.ends_with(" ") { v.stack_at("b", i, ui.Box { w: .Fixed(space), h: .Fixed(1.0) }) { mut v => v.space() } }
+    }
+}
+
+/// White text with a hard shadow, as on the title strips.
+pub fn shadowed(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, alpha: f32) {
+    v.stack(key, ui.Box.hug()) { mut v =>
+        v.row("under", ui.Box { w: .Hug, pad: ui.Insets { left: 1.0, top: 1.0 } }) { mut v => line_of(a, p, mut v, "t", text, size, face, sheer(0, 0.4)) }
+        line_of(a, p, mut v, "over", text, size, face, sheer(WHITE, alpha))
+    }
+}
+
+pub fn strip_style() -> ui.Style {
+    ui.Style { clip_children: true, gradient: .Some(ui.Gradient { from: hue(ACCENT), to: hue(ACCENT2), vertical: true }) }
+}
+
+/// The glossy purple title strip, very 2002.
+pub fn header(a: App, p: Pen, mut v: ui.View<Msg>, title: str, under: str) {
+    let bar = v.style(strip_style())
+    v.col("strip", ui.Box { h: .Fixed(if under.len() > 0 { 42.0 } else { 28.0 }), justify: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+        shadowed(a, p, mut v, "title", title, 13.0, TITLE, 1.0)
+        if under.len() > 0 { shadowed(a, p, mut v, "under", under, 10.0, REGULAR, 0.85) }
+    }
+}
+
+pub fn rule(p: Pen, mut v: ui.View<Msg>, key: str) {
+    let look = v.style(ui.Style { bg: .Some(hue(p.look.line)) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: look })
+}
+
+/// A push button. A disabled one sends nothing.
+pub fn push_button(p: Pen, mut v: ui.View<Msg>, key: str, label: str, enabled: bool, main: bool, move msg: Msg) {
+    let blue: bool = main && enabled
+    let look = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, REGULAR, .Center)
+        color: .Some(hue(if blue { WHITE } else if enabled { p.look.ink } else { p.look.off }))
+        bg: .Some(hue(if blue { BLUE } else { p.look.control }))
+        hover_bg: .Some(hue(if blue { 0x2B8BFF } else if enabled { p.look.hover } else { p.look.control }))
+        border: .Some(hue(if blue { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 6.0
+        shadow_blur: 1.5, shadow_dy: 0.5, shadow_alpha: 0.12
+    })
+    let w: ui.Sizing = .Fixed(width_of(label, 13.0, REGULAR) + 22.0)
+    v.button_box(key, label, w, .Fixed(22.0), look, if enabled { move msg } else { Msg.Never })
+}
+
+/// An empty field shows its label as a hint, in a quieter color.
+pub fn field_spec(p: Pen, mut v: ui.View<Msg>, f: ui.TextField, boxed: bool) -> ui.FieldSpec {
+    let base = ui.Style {
+        font: ui.Font.sized(13.0, REGULAR), color: .Some(hue(if f.value.len() == 0 { p.look.faint } else { p.look.ink }))
+        caret_ink: .Some(hue(p.look.ink)), pad: ui.Insets.xy(if boxed { 5.0 } else { 0.0 }, 2.0)
+    }
+    let look = if boxed { ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 2.0, ..base } } else { ui.Style { bg: .Some(ui.Color.clear()), ..base } }
+    ui.FieldSpec { h: .Fixed(22.0), style: v.style(look) }
+}
+
+/// What the password field shows: a star per byte, so positions in it match the real text.
+pub fn masked(f: ui.TextField) -> ui.TextField { ui.TextField { value: "*".repeat(f.value.len()), rev: f.rev, selection: f.selection } }
+
+// ── signing on ──────────────────────────────────────────────────────────────────────────────
+
+priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let busy: bool = !(a.stage is .SignedOff)
+    let ready: bool = !busy && a.name.value.trim().len() > 0 && a.password.value.len() > 0
+    let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
+    let warning = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(ORANGE)) })
+    let trouble = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(RED)) })
+    v.col("page", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        header(a, p, mut v, "Palscape", "sign on")
+        v.space()
+        emoji(a, p, mut v, "me", AVATARS[a.picked ?? 0], 64.0)
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        v.row("picker", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+            for i in 0..AVATARS.len() {
+                // Until one is picked, the server keeps the one you have.
+                let on: bool = a.picked == .Some(i)
+                let look = v.style(ui.Style { radius: 4.0, bg: if on { .Some(sheer(GOLD, 0.6)) } else { .None }, hover_bg: .Some(sheer(GOLD, if on { 0.6 } else { 0.25 })) })
+                v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: look }) { mut v =>
+                    v.on_click(.Pick(i))
+                    emoji(a, p, mut v, "e", AVATARS[i], 17.0)
+                }
+            }
+        }
+        v.spacer("gap2", .Fill, .Fixed(16.0))
+        v.col("form", ui.Box { gap: 9.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.row("name-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(p, mut v, "Name or #")
+                v.text_field("name", "", a.name, field_spec(p, mut v, a.name, true), |move c| Msg.NameEdit(move c))
+            }
+            v.row("password-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(p, mut v, "Password")
+                v.text_field("password", "", masked(a.password), field_spec(p, mut v, a.password, true), |move c| Msg.PasswordEdit(move c))
+            }
+            v.row("server-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(p, mut v, "Server")
+                v.text_field("server", "", a.server, field_spec(p, mut v, a.server, true), |move c| Msg.ServerEdit(move c))
+            }
+            v.row("encrypt-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(p, mut v, "")
+                checkbox(p, mut v, "Encrypt connection", a.encrypt)
+            }
+        }
+        v.col("notes", ui.Box { pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0 }, gap: 4.0 }) { mut v =>
+            if !a.encrypt { v.text_box("open", "Your password will be sent unencrypted.", .Fill, .Hug, warning) }
+            if a.s.problem.len() > 0 { v.text_box("problem", a.s.problem, .Fill, .Hug, trouble) }
+        }
+        v.spacer("gap3", .Fill, .Fixed(12.0))
+        push_button(p, mut v, "go", if busy { "Connecting…" } else { "Sign On" }, ready, true, .SignOn)
+        v.space()
+        v.text("version", "Blood 0.2.0", caption)
+        v.spacer("gap4", .Fill, .Fixed(6.0))
+    }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .SignOn)
+}
+
+priv fn label(p: Pen, mut v: ui.View<Msg>, text: str) {
+    let look = v.style(ui.Style { text_align: .Some(.Right), ..type_style(13.0, REGULAR, hue(p.look.ink)) })
+    v.text_box("is", text, .Fixed(68.0), .Hug, look)
+}
+
+priv fn checkbox(p: Pen, mut v: ui.View<Msg>, text: str, on: bool) {
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let square = v.style(ui.Style {
+        radius: 3.5, border_w: 1.0, border: .Some(hue(if on { BLUE } else { p.look.control_line })), bg: .Some(hue(if on { BLUE } else { p.look.control }))
+    })
+    v.row("check", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.on_click(.Encrypt(!on))
+        v.stack("box", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: square }) { mut v =>
+            if on { v.canvas_static("tick", ui.Size { w: 14.0, h: 14.0 }) { mut c =>
+                let st = ui.canvas.StrokeStyle { width: 1.8, ink: hue(WHITE), caps: 1u32 }
+                c.line(at(3.5, 7.4), at(6.0, 10.0), st)
+                c.line(at(6.0, 10.0), at(10.6, 4.2), st)
+            } }
+        }
+        v.text("text", text, ink)
+    }
+}
+
+// ── the buddy list ──────────────────────────────────────────────────────────────────────────
+
+priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(hue(p.look.side)) })
+    let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        my_header(a, p, mut v)
+        if a.s.alert.len() > 0 { alert(a, p, mut v) }
+        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
+            let all = sections(a.s)
+            for i in 0..all.len() {
+                let shut: bool = a.folded.contains(all[i].name)
+                section_head(p, mut v, i, all[i], shut)
+                if !shut { for b in all[i].rows { buddy_row(a, p, mut v, b) } }
+            }
+        }
+        if a.s.stats is .Some(st) {
+            v.row("stats", ui.Box { pad: ui.Insets.xy(0.0, 4.0), justify: .Center }) { mut v => v.text("t", "${st.online} online · ${st.chatting} chatting", caption) }
+        }
+        rule(p, mut v, "rule")
+        v.row("tools", ui.Box { pad: ui.Insets.xy(10.0, 8.0), gap: 12.0, align: .Center }) { mut v =>
+            tool(p, mut v, "add", .AddBuddy, "Add Buddy", .Ask(.AddBuddy))
+            tool(p, mut v, "rooms", .Rooms, "Chat Rooms", .Rooms(true))
+            v.space()
+            icon(p, mut v, "lock", if a.encrypt { .Lock } else { .Unlocked }, hue(if a.encrypt { p.look.muted } else { ORANGE }))
+            tool(p, mut v, "off", .Power, "Sign Off", .Command("/signoff"))
+        }
+    }
+    if a.menu { status_menu(a, p, mut v) }
+    if a.ask is .Some(what) { sheet(a, p, mut v, what) }
+}
+
+priv fn my_header(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let bar = v.style(strip_style())
+    let status: str = if a.s.away is .Some(m) { "Away: $m" } else { "Available" }
+    v.row("strip", ui.Box { h: .Fixed(42.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+        emoji(a, p, mut v, "me", a.s.avatar, 28.0)
+        v.col("who", ui.Box { gap: 1.0 }) { mut v =>
+            shadowed(a, p, mut v, "name", "${a.s.me}  #${a.s.number}", 13.0, TITLE, 1.0)
+            v.row("status", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.on_click(.Menu(true))
+                shadowed(a, p, mut v, "is", status, 10.0, REGULAR, 0.9)
+                v.canvas_static("open", ui.Size { w: 7.0, h: 5.0 }) { mut c =>
+                    let st = ui.canvas.StrokeStyle { width: 1.3, ink: hue(WHITE), caps: 1u32 }
+                    c.line(at(1.0, 1.0), at(3.5, 3.6), st)
+                    c.line(at(3.5, 3.6), at(6.0, 1.0), st)
+                }
+            }
+        }
+    }
+}
+
+priv fn alert(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style { bg: .Some(sheer(ORANGE, 0.14)) })
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
+    let shut = v.style(ui.Style { font: ui.Font.aligned(12.0, REGULAR, .Center), color: .Some(hue(p.look.muted)), bg: .Some(ui.Color.clear()), hover_bg: .Some(hue(p.look.hover)), radius: 4.0, pad: ui.Insets.zero() })
+    v.row("alert", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.text_box("text", a.s.alert, .Fill, .Hug, ink)
+        v.button_box("shut", "×", .Fixed(16.0), .Fixed(16.0), shut, .Hush)
+    }
+}
+
+priv fn section_head(p: Pen, mut v: ui.View<Msg>, i: u64, s: Section, shut: bool) {
+    let ink = v.style(type_style(11.0, BOLD, hue(p.look.faint)))
+    v.row_at("head", i, ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0 } }) { mut v =>
+        v.on_click(.Fold(s.name.clone()))
+        v.text("title", s.title, ink)
+        v.space()
+        v.canvas_static("fold", ui.Size { w: 8.0, h: 8.0 }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 1.4, ink: hue(p.look.faint), caps: 1u32 }
+            if shut { c.line(at(2.5, 1.0), at(5.5, 4.0), st); c.line(at(5.5, 4.0), at(2.5, 7.0), st) }
+            else { c.line(at(1.0, 2.5), at(4.0, 5.5), st); c.line(at(4.0, 5.5), at(7.0, 2.5), st) }
+        }
+    }
+}
+
+priv fn buddy_row(a: App, p: Pen, mut v: ui.View<Msg>, i: u64) {
+    let b = a.s.buddies[i]
+    let waiting: bool = b.pending == .Some(true)
+    let off: bool = b.status == "offline"
+    let away: bool = b.status == "away"
+    let quiet: bool = off || b.status == "idle"
+    let doing: str = b.doing(a.s.now)
+    let look = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)), clip_children: true })
+    let name = v.style(type_style(13.0, if off { REGULAR } else if away { SEMIBOLD_ITALIC } else { SEMIBOLD }, hue(if quiet { p.look.muted } else { p.look.ink })))
+    v.row_at("buddy", i, ui.Box { h: .Fixed(if doing.len() > 0 { 37.0 } else { 28.0 }), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.on_click(.OpenIm(b.name.clone()))
+        emoji(a, p, mut v, "face", if waiting { WAITING } else if off { ASLEEP } else { b.avatar.clone() }, 18.0)
+        v.col("who", ui.Box {}) { mut v =>
+            v.text("name", b.name, name)
+            if doing.len() > 0 { line_of(a, p, mut v, "doing", doing, 10.0, REGULAR, hue(p.look.muted)) }
+        }
+        if away { icon(p, mut v, "note", .Note, hue(ORANGE)) }
+        else if !off && b.custom is .Some(c) && c.busy == .Some(true) { icon(p, mut v, "busy", .Busy, hue(RED)) }
+    }
+}
+
+// ── the menu and the sheets ─────────────────────────────────────────────────────────────────
+
+priv fn status_menu(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(5.0)
+        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3
+    })
+    v.stack("menu", ui.Box { h: .Fill, style: over }) { mut v =>
+        // An overlay only hears keys bound inside it.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("away", ui.Box.fill()) { mut v => v.on_click(.Menu(false)); v.space() }
+        v.col("at", ui.Box { w: .Hug, pad: ui.Insets { left: 44.0, top: 38.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(160.0), style: card }) { mut v =>
+                if a.s.away is .Some(_) { choice(p, mut v, "back", "I'm Back", .Command("/back")) }
+                else { choice(p, mut v, "away", "Away…", .Ask(.Away)) }
+                v.col("gap", ui.Box { pad: ui.Insets.xy(8.0, 5.0) }) { mut v => rule(p, mut v, "r") }
+                choice(p, mut v, "dark", if a.dark { "Light Mode" } else { "Dark Mode" }, .Dark(!a.dark))
+                choice(p, mut v, "off", "Sign Off", .Command("/signoff"))
+            }
+        }
+    }
+}
+
+priv fn choice(p: Pen, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let look = v.style(ui.Style {
+        font: ui.Font.sized(13.0, REGULAR), color: .Some(hue(p.look.ink)), hover_color: .Some(hue(WHITE)), bg: .Some(ui.Color.clear()), hover_bg: .Some(hue(BLUE))
+        radius: 4.0, pad: ui.Insets.xy(8.0, 2.0)
+    })
+    v.button_box(key, text, .Fill, .Fixed(22.0), look, move msg)
+}
+
+priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
+    let (title, hint, does): (str, str, str) = match what {
+        .Away => ("Set Away Message", "Away message", "I'm Away"),
+        .AddBuddy => ("Add Buddy", "Screen name or #", "Add"),
+    }
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(ui.KeyIn.Enter, ui.Mods {}, .Answer)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("card", ui.Box { w: .Fixed(240.0), gap: 12.0, pad: ui.Insets.all(16.0), style: card }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, bold)
+            v.text_field("answer", hint, a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+            v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                push_button(p, mut v, "no", "Cancel", true, false, .Menu(false))
+                push_button(p, mut v, "yes", does, a.answer.value.trim().len() > 0, true, .Answer)
+            }
+        }
+    }
+}
+
+// ── icons, drawn here because SF Symbols only exist on Apple's systems ──────────────────────
+
+@derive(Copy)
+pub enum Icon { AddBuddy, Rooms, Lock, Unlocked, Power, Note, Busy, People }
+
+/// An icon that does something when it's clicked.
+priv fn tool(p: Pen, mut v: ui.View<Msg>, key: str, which: Icon, _help: str, move msg: Msg) {
+    let look = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)) })
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        icon(p, mut v, "i", which, hue(p.look.muted))
+    }
+}
+
+pub fn icon(p: Pen, mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
+    let _ = p
+    v.canvas_static(key, ui.Size { w: 18.0, h: 16.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: 1u32 }
+        match which {
+            .AddBuddy => {
+                c.arc(at(7.0, 5.0), 2.8, 0.0, TURN, st)
+                c.arc(at(7.0, 15.0), 5.2, PI, TURN, st)
+                c.line(at(1.8, 15.0), at(12.2, 15.0), st)
+                c.line(at(15.0, 4.0), at(15.0, 9.0), st)
+                c.line(at(12.5, 6.5), at(17.5, 6.5), st)
+            },
+            .Rooms => {
+                bubble(mut c, 1.0, 1.5, 10.5, 7.5, st)
+                bubble(mut c, 7.5, 6.5, 9.5, 6.8, st)
+            },
+            .Lock | .Unlocked => {
+                let up: f32 = if which is .Lock { 0.0 } else { 1.8 }
+                for y in 0..5 { c.line(at(5.8, 8.6 + y.to_f32() * 1.2), at(12.2, 8.6 + y.to_f32() * 1.2), ui.canvas.StrokeStyle { width: 1.8, ..st }) }
+                c.arc(at(9.0, 5.8 - up), 2.4, PI, TURN, st)
+                c.line(at(6.6, 5.8 - up), at(6.6, 8.0), st)
+                if which is .Lock { c.line(at(11.4, 5.8), at(11.4, 8.0), st) }
+            },
+            .Power => {
+                c.arc(at(9.0, 8.6), 5.6, -PI * 0.28, PI * 1.28, st)
+                c.line(at(9.0, 1.8), at(9.0, 7.6), st)
+            },
+            .Note => {
+                round_box(mut c, 3.5, 2.5, 11.0, 11.0, st)
+                for y in 0..3 { c.line(at(6.0, 5.6 + y.to_f32() * 2.4), at(if y == 2 { 9.5 } else { 12.0 }, 5.6 + y.to_f32() * 2.4), ui.canvas.StrokeStyle { width: 1.1, ..st }) }
+            },
+            .Busy => {
+                c.arc(at(9.0, 8.0), 2.4, 0.0, TURN, ui.canvas.StrokeStyle { width: 4.8, ..st })
+                c.line(at(6.4, 8.0), at(11.6, 8.0), ui.canvas.StrokeStyle { width: 1.5, ink: hue(WHITE), caps: 1u32 })
+            },
+            .People => for x in 0..2 {
+                let cx: f32 = 5.5 + x.to_f32() * 6.8
+                c.line(at(cx, 5.2), at(cx, 5.6), ui.canvas.StrokeStyle { width: 4.4, ..st })
+                c.line(at(cx - 1.5, 11.2), at(cx + 1.5, 11.2), ui.canvas.StrokeStyle { width: 3.0, ..st })
+            },
+        }
+    }
+}
+
+priv const PI: f32 = 3.1415927
+priv const TURN: f32 = 6.2831855
+
+priv fn round_box(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    let r: f32 = 2.2
+    c.line(at(x + r, y), at(x + w - r, y), st)
+    c.quad_bezier(at(x + w - r, y), at(x + w, y), at(x + w, y + r), st)
+    c.line(at(x + w, y + r), at(x + w, y + h - r), st)
+    c.quad_bezier(at(x + w, y + h - r), at(x + w, y + h), at(x + w - r, y + h), st)
+    c.line(at(x + w - r, y + h), at(x + r, y + h), st)
+    c.quad_bezier(at(x + r, y + h), at(x, y + h), at(x, y + h - r), st)
+    c.line(at(x, y + h - r), at(x, y + r), st)
+    c.quad_bezier(at(x, y + r), at(x, y), at(x + r, y), st)
+}
+
+priv fn bubble(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    round_box(mut c, x, y, w, h, st)
+    c.line(at(x + 2.6, y + h), at(x + 2.2, y + h + 2.2), st)
+    c.line(at(x + 2.2, y + h + 2.2), at(x + 5.0, y + h), st)
+}
+
+priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }

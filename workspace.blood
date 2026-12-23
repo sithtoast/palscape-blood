@@ -1,0 +1,5 @@
+/// `core` is the client, `terminal` and `window` draw it. `pkg` holds copies of Blood's own
+/// packages (see vendor.sh).
+Workspace {
+    members: ["core", "terminal", "window", "pkg/**"]
+}

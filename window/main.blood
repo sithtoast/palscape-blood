@@ -1,0 +1,339 @@
+/// `palscape-window`: Palscape in native windows, one for the buddy list and one per conversation,
+/// like the Mac app.
+namespace palscape.window
+
+@derive(cli.Command)
+pub struct Cli {
+    @cli.Command(last_wins: true, default: "localhost", value_name: "HOST", help: "the server") host: str,
+    @cli.Command(last_wins: true, default: "5190", value_name: "PORT", help: "its port") port: u16,
+    @cli.Command(last_wins: true, default: "", value_name: "NAME", help: "screen name or Pal # to fill in") name: str,
+    @cli.Command(last_wins: true, default: "", value_name: "PEM", help: "trust this certificate instead of the system's") cert: str,
+    @cli.Command(help: "no encryption, for a local server started with --insecure") insecure: bool,
+    @cli.Command(help: "start in dark mode") dark: bool,
+}
+
+/// How often to look for something from the server, in milliseconds.
+priv const CHECK_MS: u64 = 20
+
+/// How often the server is asked how many people are on, in milliseconds.
+priv const STATS_MS: u64 = 60000
+
+/// What a click, a key or a typed character does. Pure: the main loop does the talking.
+pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    a.touched = true
+    match move m {
+        .NameEdit(c) => { let _ = a.name.apply_change(c) },
+        .PasswordEdit(c) => { let _ = a.password.apply_change(c) },
+        .ServerEdit(c) => { let _ = a.server.apply_change(c) },
+        .Encrypt(want) => a.encrypt = want,
+        .Pick(i) => a.picked = .Some(i),
+        .SignOn => {
+            if !(a.stage is .SignedOff) { return }
+            if a.name.value.trim().len() == 0 { cmds.focus(name_id()); return }
+            if a.password.value.len() == 0 { cmds.focus(password_id()); return }
+            a.s.problem = ""
+            a.stage = .Asked
+        },
+        .Edit(id, c) => if a.talk_ix(id) is .Some(t) { let _ = a.talks[t].input.apply_change(c) },
+        .Submit(id) => submit(mut a, id),
+        .Scroll(id, dy) => if a.talk_ix(id) is .Some(t) {
+            a.talks[t].scroll = std.num.min(std.num.max(a.talks[t].scroll + dy, 0.0), a.talks[t].most())
+        },
+        .Walk(id, x, y) => {
+            if a.chat_ix(id) is .Some(c) { a.s.walk(c, std.num.min(std.num.max(x, 0.0), 1.0), std.num.min(std.num.max(y, 0.0), 1.0)) }
+            cmds.focus(input_id())
+        },
+        // An IM's window can close and come back; a room's window is the room.
+        .Shut(id) => if a.chat_ix(id) is .Some(c) {
+            if a.s.chats[c].kind is .Room { type_in(mut a, id, "/leave") }
+            else if a.talk_ix(id) is .Some(t) { a.talks[t].open = false }
+        },
+        .Leave(id) => type_in(mut a, id, "/leave"),
+        .OpenIm(name) => {
+            a.s.submit("/im $name")
+            let id: u64 = a.s.chats[a.s.active].id
+            a.settle()
+            if a.talk_ix(id) is .Some(t) { a.talks[t].open = true }
+            a.s.show(0)
+        },
+        .Fold(name) => {
+            if a.folded.contains(name) { a.folded = [f.clone() for f in a.folded if f != name] } else { a.folded.push(name) }
+        },
+        .Menu(up) => { a.menu = up; a.ask = .None },
+        .Command(c) => { a.menu = false; a.s.show(0); a.s.submit(c) },
+        .Dark(want) => { a.dark = want; a.menu = false },
+        .Hush => a.s.alert = "",
+        .Ask(what) => {
+            a.menu = false
+            a.ask = .Some(what)
+            a.answer.set(if what is .Away { "brb, microwaving a hot pocket" } else { "" })
+            cmds.focus(answer_id())
+        },
+        .AnswerEdit(c) => { let _ = a.answer.apply_change(c) },
+        .Answer => {
+            let said: str = a.answer.value.trim().clone()
+            let .Some(what) = a.ask else { return }
+            if said.len() == 0 { return }
+            a.ask = .None
+            a.s.show(0)
+            a.s.submit(if what is .Away { "/away $said" } else { "/add $said" })
+        },
+        .Never => (),
+        .Rooms(open) => { a.rooms_open = open; if open { a.s.ask_rooms() } },
+        .Refresh => a.s.ask_rooms(),
+        .RoomEdit(c) => { let _ = a.room.apply_change(c) },
+        .Enter(room) => enter(mut a, room),
+        .EnterTyped => { let room: str = a.room.value.trim().clone(); a.room.set(""); if room.len() > 0 { enter(mut a, room) } },
+        .Focus(win) => match win {
+            .Main => if !a.s.online { cmds.focus(if a.name.value.len() == 0 { name_id() } else { password_id() }) },
+            .Rooms => cmds.focus(room_id()),
+            .Chat(_) => cmds.focus(input_id()),
+        },
+        .Quit => cmds.quit(),
+    }
+}
+
+/// Sends what's typed in a conversation's window. Commands work there as they do in the terminal.
+priv fn submit(mut a: App, id: u64) {
+    let .Some(t) = a.talk_ix(id) else { return }
+    let typed: str = a.talks[t].input.value.clone()
+    a.talks[t].input.set("")
+    a.talks[t].scroll = 0.0
+    // These two open windows here rather than printing or switching.
+    if typed.trim() == "/rooms" { a.rooms_open = true; a.s.ask_rooms(); return }
+    type_in(mut a, id, typed)
+}
+
+priv fn type_in(mut a: App, id: u64, text: str) {
+    let .Some(c) = a.chat_ix(id) else { return }
+    let before: u64 = a.s.chats.len()
+    a.s.show(c)
+    a.s.submit(text)
+    // "/im someone" opened or picked another conversation: show its window.
+    let now: u64 = a.s.chats[a.s.active].id
+    if a.s.active > 0 && (now != id || a.s.chats.len() > before) {
+        a.settle()
+        if a.talk_ix(now) is .Some(t) { a.talks[t].open = true }
+    } else if a.s.chats.len() < before { a.settle() }
+    a.s.show(0)
+}
+
+priv fn enter(mut a: App, room: str) {
+    if a.s.find_chat(.Room, room) is .Some(_) { return }
+    a.s.show(0)
+    a.s.submit("/join $room")
+}
+
+/// Learns how tall a conversation came out. True when it changed, so its window has to be drawn
+/// again to sit at the newest line.
+priv fn measure(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: u64) -> bool {
+    let .Some(ix) = r.find_slot(.Chat(a.talks[t].id)) else { return false }
+    let .Some(c) = a.chat_ix(a.talks[t].id) else { return false }
+    let leased = r.take_slot(ix)
+    let n: u64 = std.num.min(a.s.chats[c].lines.len(), SHOWN)
+    let lines_h: f32 = 0.0
+    let log_h: f32 = a.talks[t].log_h
+    if move leased is .Some(slot) {
+        if slot.session.scene.rect_of(log_id()) is .Some(log) { log_h = log.h }
+        if n > 0 && slot.session.scene.rect_of(row_id(0)) is .Some(top) && slot.session.scene.rect_of(row_id(n - 1)) is .Some(end) {
+            lines_h = end.y + end.h - top.y
+        }
+        r.restore_slot(ix, move slot)
+    }
+    let changed: bool = (lines_h - a.talks[t].lines_h).abs() > 0.5 || (log_h - a.talks[t].log_h).abs() > 0.5
+    a.talks[t].lines_h = lines_h
+    a.talks[t].log_h = log_h
+    a.talks[t].scroll = std.num.min(a.talks[t].scroll, a.talks[t].most())
+    changed
+}
+
+/// Hands every window's renderer the emoji it's about to need. True when any went up.
+priv fn upload(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost } {
+    let news: bool = false
+    for win in a.windows() {
+        let handle: u64 = r.window_handle(win)
+        if handle == 0 { continue }
+        let at: u64 = for i in 0..a.art.len() { if a.art[i].win == win { break i } } else { a.art.len() }
+        if at == a.art.len() { a.art.push(Art { win, handle, held: Map.new() }); a.touched = true }
+        if a.art[at].handle != handle { a.art[at] = Art { win, handle, held: Map.new() }; a.touched = true }
+        if !a.touched { continue }
+        let .Some(ix) = r.find_slot(win) else { continue }
+        let leased = r.take_slot(ix)
+        if move leased is .Some(slot) {
+            for e in a.wanted(win) {
+                let key: str = plain(e)
+                if a.art[at].held.contains(key) { continue }
+                let id: ui.ImageId = if a.book.picture(key) is .Some(px) { news = true; slot.sh.upload_image(px, 64, 64) } else { ui.ImageId.none() }
+                a.art[at].held.insert(key, id)
+            }
+            r.restore_slot(ix, move slot)
+        }
+    }
+    a.touched = false
+    news
+}
+
+/// Puts focus where typing should go, once, in each window that just opened. True when there was one.
+priv fn focus_new(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut met: Vec<Win>) -> bool needs { ui.WindowHost } {
+    let up: Vec<Win> = [w for w in a.windows() if r.is_open(w)]
+    let any: bool = false
+    for w in up { if !met.contains(w) { any = true; let _ = r.send(mut a, w, .Focus(w), on) } }
+    met = up
+    any
+}
+
+/// Whether someone's balloon came down since `was`.
+priv fn balloon_fell(a: App, was: u64) -> bool {
+    for c in a.s.chats { for p in c.people { if p.balloon_up(was) && !p.balloon_up(a.s.now) { return true } } }
+    false
+}
+
+/// Sends what's queued and applies what has arrived. Answers the connection while it lasts, and
+/// whether there's anything new to draw. It leaves the reason in `a.s.problem` when it ends.
+priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock } {
+    let c: pal.Conn = conn
+    let ended: str = ""
+    let news: bool = false
+    let queued: Vec<str> = std.mem.take(mut a.s.outbox)
+    for line in queued {
+        let (next, sent) = c.send(line)
+        c = next
+        if sent is .Closed(why) { ended = why; break }
+    }
+    if c.wants_flush() { c = c.flush() }
+    if ended.len() == 0 && !a.s.quit {
+        let (next, got) = c.read(mut a.rx)
+        c = next
+        if !pal.drain_lines(mut a.s, mut a.rx) { ended = "The server sent a line that's too long." }
+        news = !(got is .Idle)
+        if news { a.settle(); a.s.show(0); a.touched = true }
+        if got is .Closed(why) { ended = why }
+    }
+    if a.s.problem.len() == 0 { a.s.problem = ended }
+    if !a.s.quit && a.s.problem.len() == 0 { return (.Some(c), news) }
+    c.close()
+    // The next try starts clean but says why this one ended.
+    let why: str = a.s.problem.clone()
+    a.s = pal.State.new()
+    a.s.problem = why
+    a.password = ui.TextField {}
+    a.stage = .SignedOff
+    a.talks = []
+    a.rooms_open = false
+    a.menu = false
+    a.ask = .None
+    (.None, true)
+}
+
+/// Connects and queues the sign-on. This holds the windows up until it's done or fails.
+priv fn dial(mut a: App, cert: str) -> (Option<pal.Conn>, bool)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+{
+    let (host, port) = split_server(a.server.value)
+    let target = pal.Target { host, port, tls: a.encrypt, cert: if cert.len() > 0 { .Some(cert.clone()) } else { .None } }
+    let c: pal.Conn = try { pal.connect(target)? } catch {
+        pal.NetError { why } => { a.s.problem = why; a.stage = .SignedOff; return (.None, true) },
+    }
+    let now: u64 = a.s.now
+    a.s = pal.State.new()
+    a.s.now = now
+    a.s.sign_on(a.name.value.trim(), a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None })
+    a.rx = std.bytes.Bytes.new()
+    a.stage = .Connected
+    exchange(mut a, move c)
+}
+
+/// The folder of fonts and emoji beside the program.
+priv fn lib_dir() -> str needs { std.sys.Process } {
+    try { std.path.join(std.path.parent(std.sys.Process.self_path()?)?, "lib") } catch { _ => "lib" }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        std.sys.Process.ignore_sigpipe()
+        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", "0.2.0", std.os.args())? } catch { u => return cli.report(u) }
+        let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
+        let lib: str = lib_dir()
+        // Without lib's files the text is the system's and emoji are gaps.
+        let book: Book = Book.parse(try { std.sys.Fs.read("$lib/emoji.bin")? } catch { std.sys.IoError { .. } => [] })
+        let a = App.new(c.name, if c.port == 5190 { c.host.clone() } else { "${c.host}:${c.port}" }, !c.insecure, c.dark, zone, move book)
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let faces: [(u8, str); 7] = [
+            (REGULAR, "ui-regular"), (MEDIUM, "ui-medium"), (SEMIBOLD, "ui-semibold"), (BOLD, "ui-bold"),
+            (ITALIC, "ui-italic"), (SEMIBOLD_ITALIC, "ui-semibold-italic"), (TITLE, "title"),
+        ]
+        for (slot, file) in faces { r.font(slot, "$lib/fonts/$file.ttf") }
+        a.s.now = now_ms()
+        if !r.next(mut a, declare, draw, on) || !r.is_open(.Main) {
+            std.sys.Stdio.eprintln("palscape-window: couldn't open a window")
+            return 2
+        }
+        let met: Vec<Win> = []
+        let counted: u64 = 0
+        // Something still has to be drawn, so the next turn shouldn't wait long.
+        let soon: bool = true
+        // `ui` can't watch a socket on Linux yet, so while there's one the loop looks in this often.
+        loop (conn: Option<pal.Conn> = .None) {
+            r.set_idle_wait_ms(if soon || conn is .Some(_) { CHECK_MS } else { 1000 })
+            if !r.next(mut a, declare, draw, on) {
+                if move conn is .Some(c) { c.close() }
+                break 0
+            }
+            soon = focus_new(mut r, mut a, mut met)
+            let was: u64 = a.s.now
+            a.s.now = now_ms()
+            let online: bool = a.s.online
+            let redraw: bool = a.stage is .Asked | .Connecting || balloon_fell(a, was) || a.s.now / 60000 != was / 60000
+            if online && a.s.now >= counted + STATS_MS { counted = a.s.now; a.s.ask_stats() }
+            // One turn draws "Connecting…" and the next connects.
+            let (next, news): (Option<pal.Conn>, bool) = match move conn {
+                .Some(c) => exchange(mut a, move c),
+                .None => if a.stage is .Connecting { dial(mut a, c.cert) } else { (.None, false) },
+            }
+            if news { redraw = true }
+            if a.stage is .Asked { a.stage = .Connecting }
+            if online != a.s.online || (redraw && a.stage is .SignedOff) {
+                // The buddy list and the sign-on screen share a window: focus the new one's field.
+                redraw = true
+                counted = 0
+                met = [w for w in met if !(w is .Main)]
+            }
+            for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }
+            if upload(mut r, mut a) { redraw = true }
+            if redraw { soon = true; r.invalidate_all(); r.wake_now() }
+            continue(next)
+        }
+    }
+}
+
+/// The windows that should be open.
+pub fn App.windows(a: App) -> Vec<Win> {
+    let out: Vec<Win> = [.Main]
+    if !a.s.online { return out }
+    if a.rooms_open { out.push(.Rooms) }
+    for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(_) { out.push(.Chat(t.id)) } }
+    out
+}
+
+/// Titles and sizes are the Mac app's.
+priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
+    for win in a.windows() {
+        let (title, w, h): (str, f32, f32) = match win {
+            .Main => ("Palscape", 280.0, 560.0),
+            .Rooms => ("Chat Rooms", 420.0, 440.0),
+            .Chat(id) => {
+                let .Some(c) = a.chat_ix(id) else { continue }
+                if a.s.chats[c].kind is .Im { ("${a.s.chats[c].title} — Instant Message", 420.0, 360.0) }
+                else { ("${a.s.chats[c].title} — ${a.s.chats[c].category}", 860.0, 640.0) }
+            },
+        }
+        let min: ui.app.Size = if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else { ui.app.Size.new(260.0, 300.0) }
+        sh.window_with(win, title, ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min) }, theme: if a.dark { .Dark } else { .Light }
+        })
+        sh.on_close(match win { .Main => .Quit, .Rooms => .Rooms(false), .Chat(id) => .Shut(id) })
+    }
+}

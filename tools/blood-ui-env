@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs a command with ~/.local/blood-ui/local layered over /usr/local, in a private mount
+# namespace: Blood's `ui` wants Clang 19+ and wgpu-native there. The real /usr/local is untouched.
+export BLOOD_UI_D="$HOME/.local/blood-ui"
+export PATH="$HOME/.local/blood:$PATH" BLOOD_CC=/usr/local/bin/clang LD_LIBRARY_PATH=/usr/local/lib64
+exec unshare --user --map-root-user --mount sh -c \
+    'mount -t overlay overlay -o "lowerdir=$BLOOD_UI_D/local:/usr/local" /usr/local && exec "$@"' sh "$@"

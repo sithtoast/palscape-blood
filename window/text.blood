@@ -1,0 +1,217 @@
+/// Text with emoji in it. Blood's `ui` can't draw color emoji on Linux (blood#2861), so they're
+/// pictures between stretches of text, and messages are wrapped here rather than by the toolkit.
+namespace palscape.window
+
+/// The faces lib/fonts fills in; without it they're all the system's regular one.
+pub const REGULAR: u8 = 16u8
+pub const MEDIUM: u8 = 17u8
+pub const SEMIBOLD: u8 = 18u8
+pub const BOLD: u8 = 19u8
+pub const ITALIC: u8 = 20u8
+pub const SEMIBOLD_ITALIC: u8 = 21u8
+pub const TITLE: u8 = 22u8
+
+/// Where each emoji's picture is in lib/emoji.bin.
+pub struct Book { data: Vec<u8>, at: Map<str, (u64, u64)> }
+
+/// The length in bytes of a picture's 64 by 64 RGBA.
+priv const PIXELS: u64 = 16384
+
+/// Reads what tools/assets.py wrote: a line per emoji, an empty line, then the pictures.
+pub fn Book.parse(move data: Vec<u8>) -> Book {
+    let at: Map<str, (u64, u64)> = Map.new()
+    let i: u64 = 0
+    while i < data.len() {
+        let end: u64 = std.bytes.find_byte(data, i, data.len(), '\n')
+        if end == i { i += 1; break }
+        let parts: Vec<str> = std.text.from_utf8_lossy(data[i..end]).split(" ")
+        i = end + 1
+        if parts.len() != 3 { continue }
+        try { at.insert(parts[0].clone(), (std.num.parse_u64(parts[1])?, std.num.parse_u64(parts[2])?)) } catch { _ => () }
+    }
+    // Offsets count from where the pictures start.
+    let base: u64 = i
+    let whole: Map<str, (u64, u64)> = Map.new()
+    for k in at.keys_view() {
+        if at.lookup(k) is .Some((off, len)) && base + off + len <= data.len() { whole.insert(k.clone(), (base + off, len)) }
+    }
+    Book { data: move data, at: move whole }
+}
+
+/// An emoji's pixels, straight RGBA.
+pub fn Book.picture(b: Book, emoji: str) -> Option<Vec<u8>> {
+    let .Some((off, len)) = b.at.lookup(plain(emoji)) else { return .None }
+    let options = std.compress.deflate.Options { max_out: PIXELS, size_hint: PIXELS }
+    let px: Vec<u8> = try { std.compress.deflate.inflate_zlib(b.data[off..off + len], options)? } catch { _ => return .None }
+    if px.len() == PIXELS { .Some(px) } else { .None }
+}
+
+/// Variation selectors and skin tones, which pictures are kept without.
+priv fn modifier(c: u32) -> bool { c == 0xFE0F || (c >= 0x1F3FB && c <= 0x1F3FF) }
+
+/// How `emoji` is spelled in the book.
+pub fn plain(emoji: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < emoji.len() {
+        let d = std.text.decode_char(emoji, i)
+        if !modifier(d.c) { out.push(emoji[i..i + d.len]) }
+        i += d.len
+    }
+    out
+}
+
+@derive(std.Eq, std.Show)
+pub struct Piece { emoji: bool, text: str }
+
+/// The longest emoji in the book starting at `i`, in bytes, or 0.
+priv fn emoji_len(b: Book, t: str, i: u64) -> u64 {
+    if t.byte(i) < 0xE2 { return 0 }
+    let key: str = ""
+    let best: u64 = 0
+    let j: u64 = i
+    for _ in 0..10 {
+        if j >= t.len() { break }
+        let d = std.text.decode_char(t, j)
+        j += d.len
+        if modifier(d.c) {
+            if best > 0 && best + d.len == j - i { best = j - i }
+            continue
+        }
+        key.push(t[j - d.len..j])
+        if b.at.contains(key) { best = j - i }
+    }
+    best
+}
+
+/// Cuts text into plain stretches and single emoji.
+pub fn pieces(b: Book, t: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let n: u64 = emoji_len(b, t, i)
+        if n == 0 { i += std.text.decode_char(t, i).len; continue }
+        if i > from { out.push(Piece { emoji: false, text: t[from..i].clone() }) }
+        out.push(Piece { emoji: true, text: t[i..i + n].clone() })
+        i += n
+        from = i
+    }
+    if from < t.len() { out.push(Piece { emoji: false, text: t[from..].clone() }) }
+    out
+}
+
+/// About how wide `t` comes out on one line. Kerning is left out, so it errs on the wide side.
+pub fn width_of(t: str, size: f32, face: u8) -> f32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        i += d.len
+        let ix: u64 = if d.c >= 0x20 && d.c < 0x180 { (d.c - 0x20).to_u64() } else { 352 }
+        sum += if ix == 352 { if d.c >= 0x1100 && !(d.c >= 0x2000 && d.c < 0x2E80) { 1000 } else { 620 } }
+            else if face == BOLD || face == SEMIBOLD { BOLD_WIDTHS[ix] }
+            else if face == ITALIC || face == SEMIBOLD_ITALIC { ITALIC_WIDTHS[ix] }
+            else { REGULAR_WIDTHS[ix] }
+    }
+    sum.to_f32() * size / 1000.0
+}
+
+/// How large an emoji is drawn beside text of `size`.
+pub fn emoji_side(size: f32) -> f32 { size * 1.25 }
+
+pub struct Row { pieces: Vec<Piece>, w: f32 }
+
+/// Wraps text into rows no wider than `wide`, the first starting `indent` in, after a name.
+/// Words stay whole unless one is wider than a row.
+pub fn wrap(b: Book, t: str, size: f32, face: u8, wide: f32, indent: f32) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let row: Vec<Piece> = []
+    let used: f32 = indent
+    let space: f32 = width_of(" ", size, face)
+    let gap: bool = false
+    let first: bool = true
+    for para in t.split("\n") {
+        if !first { rows.push(Row { pieces: std.mem.take(mut row), w: used }); used = 0.0; gap = false }
+        first = false
+        for word in para.split(" ") {
+            if word.len() == 0 { if row.len() > 0 { gap = true }; continue }
+            let parts: Vec<Piece> = pieces(b, word)
+            let w: f32 = 0.0
+            for p in parts { w += piece_width(p, size, face) }
+            let lead: f32 = if gap { space } else { 0.0 }
+            if used + lead + w > wide && (row.len() > 0 || used > 0.0) {
+                rows.push(Row { pieces: std.mem.take(mut row), w: used })
+                used = 0.0
+                gap = false
+            }
+            if gap { join(mut row, Piece { emoji: false, text: " " }); used += space }
+            for p in parts {
+                if p.emoji || used + piece_width(p, size, face) <= wide {
+                    used += piece_width(p, size, face)
+                    join(mut row, p.clone())
+                    continue
+                }
+                // One long word: cut it wherever the row ends.
+                let from: u64 = 0
+                let i: u64 = 0
+                while i < p.text.len() {
+                    let n: u64 = std.text.decode_char(p.text, i).len
+                    let cw: f32 = width_of(p.text[i..i + n], size, face)
+                    if used + cw > wide && i > from {
+                        join(mut row, Piece { emoji: false, text: p.text[from..i].clone() })
+                        rows.push(Row { pieces: std.mem.take(mut row), w: used })
+                        used = 0.0
+                        from = i
+                    }
+                    used += cw
+                    i += n
+                }
+                join(mut row, Piece { emoji: false, text: p.text[from..].clone() })
+            }
+            gap = true
+        }
+    }
+    rows.push(Row { pieces: row, w: used })
+    rows
+}
+
+priv fn piece_width(p: Piece, size: f32, face: u8) -> f32 { if p.emoji { emoji_side(size) } else { width_of(p.text, size, face) } }
+
+/// Adds a piece to a row, growing its last stretch of text when it can.
+priv fn join(mut row: Vec<Piece>, move p: Piece) {
+    let n: u64 = row.len()
+    if n > 0 && !p.emoji && !row[n - 1].emoji { row[n - 1].text.push(p.text); return }
+    row.push(move p)
+}
+
+priv const FACES: [(str, str); 33] = [
+    (":-)", "🙂"), (":)", "🙂"), (";-)", "😉"), (";)", "😉"), (":-(", "🙁"), (":(", "🙁"), (":'(", "😢"), (":-D", "😄"), (":D", "😄"),
+    ("XD", "😆"), ("xD", "😆"), (":-P", "😛"), (":P", "😛"), (":-p", "😛"), (":p", "😛"), (":-O", "😮"), (":O", "😮"), (":-o", "😮"),
+    (":o", "😮"), ("B-)", "😎"), ("8-)", "😎"), (":-/", "😕"), (":-|", "😐"), (":|", "😐"), (":-*", "😘"), (":*", "😘"), ("<3", "❤️"),
+    ("</3", "💔"), (">:(", "😠"), ("O:-)", "😇"), ("O:)", "😇"), ("^_^", "😊"), ("-_-", "😑"),
+]
+
+/// ":)" becomes 🙂, for display only and only as a whole word, though a trailing . , ! or ? is fine.
+pub fn smile(t: str) -> str {
+    let words: Vec<str> = []
+    for word in t.split(" ") {
+        let end: u64 = word.len()
+        while end > 1 && face_for(word[0..end]) is .None && pal.ends_a_sentence(word.byte(end - 1)) { end -= 1 }
+        words.push(if face_for(word[0..end]) is .Some(f) { "$f${word[end..]}" } else { word.clone() })
+    }
+    std.text.join(words, " ")
+}
+
+priv fn face_for(word: str) -> Option<str> {
+    for (typed, face) in FACES { if typed == word { return .Some(face.clone()) } }
+    .None
+}
+
+/// "5:36 PM", in the zone `zone` seconds east of UTC.
+pub fn clock(at_ms: u64, zone: i64) -> str {
+    let day: i64 = (((at_ms / 1000).to_i64() + zone) % 86400 + 86400) % 86400
+    let h: i64 = day / 3600
+    let m: i64 = (day % 3600) / 60
+    "${if h % 12 == 0 { 12 } else { h % 12 }}:${m / 10}${m % 10} ${if h < 12 { "AM" } else { "PM" }}"
+}

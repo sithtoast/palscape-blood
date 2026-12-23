@@ -1,0 +1,13 @@
+/// `palscape`: a proof-of-concept Palscape client for the terminal.
+Package {
+    name: "palscape"
+    version: "0.1.0"
+    entry: "palscape.main"
+    deps: [
+        Dep { name: "pal", caps: [.Fs, .Net] }
+        Dep { name: "ui.tokens" }
+        Dep { name: "terminal", caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", caps: [.Env], allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

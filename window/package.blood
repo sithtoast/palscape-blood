@@ -1,0 +1,13 @@
+/// `palscape.window`: the Palscape client in a native window.
+Package {
+    name: "palscape.window"
+    version: "0.1.0"
+    entry: "palscape.window.main"
+    deps: [
+        Dep { name: "pal", caps: [.Fs, .Net] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+    // wgpu-native isn't a system library here: look beside the program too.
+    ffi: Ffi { linux: Link { ld_flags: ["-Wl,-rpath,$$ORIGIN/lib"] } }
+}

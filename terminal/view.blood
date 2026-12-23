@@ -1,0 +1,273 @@
+/// Everything on screen: the sign-on card, the buddy list and the conversation. The colors are
+/// Palscape's own default dark colorway (Sources/PalscapeProtocol/Colorway.swift). Drawing is
+/// pure, so tests draw into a headless screen.
+namespace palscape
+
+priv const ACCENT: u32 = 0x5C2190
+priv const ACCENT2: u32 = 0x8C40BF
+priv const HIGHLIGHT: u32 = 0xFFCC33
+priv const STRIP_INK: u32 = 0xFFFFFF
+priv const INK: u32 = 0xEEE9F5
+priv const PAPER: u32 = 0x17141C
+priv const CARD: u32 = 0x221E29
+priv const LINE: u32 = 0x36303F
+priv const MUTED: u32 = 0xA79FB3
+priv const MINE: u32 = 0xFF6B6B
+priv const THEIRS: u32 = 0x7D95FF
+priv const ONLINE: u32 = 0x2FA84F
+priv const AWAY: u32 = 0xE08A00
+
+priv const SIDE_COLS: u16 = 28
+
+/// What a click asks for.
+pub enum Msg { OpenIm(str), Show(u64) }
+
+/// The sign-on card's fields. `field` 0 is the screen name, 1 the password.
+pub struct Form {
+    name: tui.TextInputState,
+    password: tui.TextInputState,
+    field: u64 = 0,
+    busy: bool = false,
+}
+
+pub struct App {
+    s: pal.State,
+    form: Form,
+    input: tui.TextInputState,
+    /// Rows scrolled up from the newest line.
+    scroll: u64 = 0,
+    /// Where the client connects, for the title strip: `localhost:5190 (TLS)`.
+    place: str = "",
+    /// Seconds east of UTC, for message times.
+    zone: i64 = 0,
+}
+
+pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
+    let form = Form {
+        name: tui.TextInputState.single_line().with_text(name.clone()),
+        password: tui.TextInputState.single_line().with_text(password.clone()),
+        field: if name.len() > 0 { 1 } else { 0 },
+    }
+    App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), place: place.clone(), zone }
+}
+
+/// Untrusted text on one line, with control characters and escape sequences taken out.
+pub fn clean(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    terminal.push_sanitized(mut out, s, false)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// One row of the conversation, already wrapped.
+pub struct Row { kind: pal.LineKind, time: str, from: str, text: str }
+
+/// Wraps a conversation to `cols` cells. Only a message's first row carries its time and sender.
+pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for l in c.lines {
+        let body: str = terminal.sanitize(l.text)
+        let from: str = clean(l.from)
+        let time: str = if l.at > 0 { pal.hhmm(l.at, zone) } else { "" }
+        // "12:34 name: " before the first row; later rows start at the edge.
+        let lead: u64 = if l.kind is .Note { 2 } else { time.len() + 1 + from.str_width() + 2 + (if l.kind is .Auto { 7 } else { 0 }) }
+        let at: u64 = 0
+        let first: bool = true
+        while at <= body.len() {
+            let width: u64 = if first && cols > lead + 8 { cols - lead } else { cols }
+            let t = ui.tokens.next_wrapped_line_with(body, width, mut at, ui.tokens.WidthMethod.Unicode)
+            let text: str = body[t.start..t.end].clone()
+            rows.push(if first {
+                Row { kind: l.kind, time: time.clone(), from: from.clone(), text }
+            } else {
+                Row { kind: l.kind, time: "", from: "", text }
+            })
+            first = false
+        }
+    }
+    rows
+}
+
+priv fn hue(c: u32) -> tui.Color { tui.Color.hex(c) }
+
+pub fn draw(mut v: tui.View<Msg>, a: App) {
+    let h: u16 = v.height()
+    let w: u16 = v.width()
+    v.col(width: .Fill, height: .Fill, background: hue(PAPER)) { v =>
+        title_strip(mut v, a)
+        if a.s.online {
+            v.row(width: .Fill, height: .Fill) { v =>
+                if w >= 64 { side(mut v, a) }
+                conversation(mut v, a, w, h)
+            }
+        } else {
+            sign_on_card(mut v, a)
+        }
+    }
+}
+
+priv fn title_strip(mut v: tui.View<Msg>, a: App) {
+    v.row(width: .Fill, height: .fixed(1), background: hue(ACCENT), padding: .x(1), gap: 2) { v =>
+        v.text("Palscape", foreground: hue(HIGHLIGHT), background: hue(ACCENT), bold: true)
+        if a.s.online {
+            v.text("${clean(a.s.me)}  Pal #${a.s.number}", foreground: hue(STRIP_INK), background: hue(ACCENT), bold: true)
+        }
+        v.spacer(.Fill, .fixed(1))
+        if a.s.away is .Some(_) { v.text("away", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
+        v.text(a.place, foreground: hue(STRIP_INK), background: hue(ACCENT))
+    }
+}
+
+// ── signing on ──────────────────────────────────────────────────────────────────────────────
+
+priv fn sign_on_card(mut v: tui.View<Msg>, a: App) {
+    v.col(width: .Fill, height: .Fill, align: .Center, justify: .Center) { v =>
+        v.col(width: .fixed(46), background: hue(CARD), border: .Rounded, border_color: hue(ACCENT2), padding: .xy(2, 1)) { v =>
+            v.text("Sign On", foreground: hue(HIGHLIGHT), bold: true)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Screen name or Pal #", foreground: hue(MUTED))
+            edit_line(mut v, a.form.name.text(), a.form.name.caret(), a.form.field == 0, 40)
+            v.spacer(.Fill, .fixed(1))
+            v.text("Password", foreground: hue(MUTED))
+            let secret: str = ""
+            for _ in 0..a.form.password.text().char_count() { secret.push("•") }
+            // The caret always sits at the end: bullets don't line up with the bytes they hide.
+            edit_line(mut v, secret, secret.len(), a.form.field == 1, 40)
+            v.spacer(.Fill, .fixed(1))
+            if a.form.busy {
+                v.text("Signing on…", foreground: hue(INK))
+            } else if a.s.problem.len() > 0 {
+                v.text(clean(a.s.problem), foreground: hue(MINE), width: .Fill, wrap: true)
+            } else {
+                v.text("Enter signs on. Tab changes field. Ctrl-C quits.", foreground: hue(MUTED), width: .Fill, wrap: true)
+            }
+        }
+    }
+}
+
+/// One line being typed, with its own caret, showing the end of anything too long to fit.
+priv fn edit_line(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64) {
+    let bg: tui.Color = hue(if focused { LINE } else { PAPER })
+    let start: u64 = loop (from: u64 = 0) {
+        if from >= caret || text[from..caret].str_width() + 1 <= cols { break from }
+        continue(next_char(text, from))
+    }
+    let after: u64 = if caret < text.len() { next_char(text, caret) } else { caret }
+    v.rich(width: .Fill, background: bg, foreground: hue(INK)) { v =>
+        v.span(text[start..caret], tui.Style { foreground: hue(INK), background: bg })
+        if focused {
+            let under: str = if caret < text.len() { text[caret..after].clone() } else { " " }
+            v.span(under, tui.Style { foreground: hue(PAPER), background: hue(HIGHLIGHT) })
+        } else if caret < text.len() {
+            v.span(text[caret..after], tui.Style { foreground: hue(INK), background: bg })
+        }
+        v.span(if after < text.len() { text[after..] } else { " " }, tui.Style { foreground: hue(INK), background: bg })
+    }
+}
+
+priv fn next_char(s: str, at: u64) -> u64 {
+    loop (i: u64 = at + 1) {
+        if i >= s.len() || s.is_char_boundary(i) { break std.num.min(i, s.len()) }
+        continue(i + 1)
+    }
+}
+
+// ── the buddy list ──────────────────────────────────────────────────────────────────────────
+
+priv fn dot_of(status: str) -> (str, u32) {
+    if status == "online" { ("●", ONLINE) }
+    else if status == "away" { ("●", AWAY) }
+    else if status == "idle" { ("◐", ONLINE) }
+    else { ("○", MUTED) }
+}
+
+priv fn side(mut v: tui.View<Msg>, a: App) {
+    let here: u64 = 0
+    for b in a.s.buddies { if b.status != "offline" { here += 1 } }
+    v.col(width: .fixed(SIDE_COLS), height: .Fill, background: hue(CARD), padding: .x(1), clip: true) { v =>
+        v.text("Buddies ($here/${a.s.buddies.len()})", foreground: hue(HIGHLIGHT), bold: true)
+        if a.s.buddies.len() == 0 { v.text("/add NAME to add one", foreground: hue(MUTED)) }
+        for i in 0..a.s.buddies.len() {
+            let b = a.s.buddies[i]
+            let (dot, color) = dot_of(b.status)
+            let on: bool = b.status != "offline"
+            let extra: str = if b.pending == .Some(true) { " (asked)" } else if b.away_message is .Some(m) { "  ${clean(m)}" } else { "" }
+            v.row_keyed("buddy$i", width: .Fill, height: .fixed(1), gap: 1, hover_background: hue(LINE)) { v =>
+                v.text(dot, foreground: hue(color))
+                v.rich(width: .Fill) { v =>
+                    v.span(clean(b.name), tui.Style { foreground: hue(if on { INK } else { MUTED }), bold: on })
+                    v.span(extra, tui.Style { foreground: hue(MUTED), italic: true })
+                }
+            }
+            v.on_click(.OpenIm(b.name.clone()))
+        }
+        v.spacer(.Fill, .fixed(1))
+        v.text("Conversations", foreground: hue(HIGHLIGHT), bold: true)
+        for i in 0..a.s.chats.len() {
+            let c = a.s.chats[i]
+            let active: bool = i == a.s.active
+            let label: str = if i > 0 && c.kind is .Room { "#${clean(c.title)}" } else { clean(c.title) }
+            v.row_keyed("chat$i", width: .Fill, height: .fixed(1), gap: 1, background: hue(if active { ACCENT } else { CARD }), hover_background: hue(LINE)) { v =>
+                v.text(label, foreground: hue(if active { STRIP_INK } else { INK }), width: .Fill, bold: c.unread > 0)
+                if c.unread > 0 { v.text("${c.unread}", foreground: hue(HIGHLIGHT), bold: true) }
+            }
+            v.on_click(.Show(i))
+        }
+    }
+}
+
+// ── the conversation ────────────────────────────────────────────────────────────────────────
+
+/// Rows the conversation's log has on a screen `h` high: all but the strip, header, typing line,
+/// input and its two borders.
+pub fn log_rows(h: u16) -> u64 { if h > 7 { h.to_u64() - 6 } else { 1 } }
+priv fn log_cols(w: u16) -> u64 {
+    let used: u64 = if w >= 64 { SIDE_COLS.to_u64() + 2 } else { 2 }
+    if w.to_u64() > used + 8 { w.to_u64() - used } else { 8 }
+}
+
+/// The furthest the conversation on screen scrolls.
+pub fn App.max_scroll(a: App, w: u16, h: u16) -> u64 {
+    let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone).len()
+    if n > log_rows(h) { n - log_rows(h) } else { 0 }
+}
+
+priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
+    let c = a.s.chats[a.s.active]
+    let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone)
+    let fit: u64 = log_rows(h)
+    let most: u64 = if rows.len() > fit { rows.len() - fit } else { 0 }
+    let first: u64 = most - std.num.min(a.scroll, most)
+    let last: u64 = std.num.min(first + fit, rows.len())
+    v.col(width: .Fill, height: .Fill) { v =>
+        v.row(width: .Fill, height: .fixed(1), gap: 2, padding: .x(1), background: hue(ACCENT2)) { v =>
+            v.text(clean(c.title), foreground: hue(STRIP_INK), background: hue(ACCENT2), bold: true)
+            if c.kind is .Room && a.s.active > 0 {
+                v.text("${c.people.len()} here", foreground: hue(STRIP_INK), background: hue(ACCENT2))
+                v.text(clean(c.topic), foreground: hue(STRIP_INK), background: hue(ACCENT2), width: .Fill, italic: true)
+            }
+        }
+        v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>
+            for i in first..last { chat_row(mut v, rows[i]) }
+        }
+        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if c.typing { "${clean(c.title)} is typing…" } else { "" }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
+        v.row(width: .Fill, height: .fixed(3), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
+            edit_line(mut v, a.input.text(), a.input.caret(), true, if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 })
+        }
+    }
+}
+
+priv fn chat_row(mut v: tui.View<Msg>, r: Row) {
+    v.rich(width: .Fill) { v =>
+        if r.kind is .Note {
+            v.span("${r.text}", tui.Style { foreground: hue(MUTED), italic: true })
+        } else {
+            if r.from.len() > 0 {
+                v.span("${r.time} ", tui.Style { foreground: hue(MUTED) })
+                v.span("${r.from}: ", tui.Style { foreground: hue(if r.kind is .Mine { MINE } else { THEIRS }), bold: true })
+                if r.kind is .Auto { v.span("(away) ", tui.Style { foreground: hue(AWAY), italic: true }) }
+            }
+            v.span(r.text, tui.Style { foreground: hue(INK) })
+        }
+    }
+}

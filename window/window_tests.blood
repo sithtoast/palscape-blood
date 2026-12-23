@@ -1,0 +1,154 @@
+/// The windows with no window: `on` is called directly and `draw` goes to `ui`'s stand-in GPU.
+namespace palscape.window
+
+priv fn typed(f: ui.TextField, text: str) -> ui.FieldChange {
+    ui.FieldChange { operation: .Type, selection: f.selection, text: text.clone() }
+}
+
+priv fn signed_off(name: str) -> App { App.new(name, "localhost", true, false, 0, Book.parse([])) }
+
+priv fn online() -> App {
+    let a = signed_off("n00b")
+    a.stage = .Connected
+    a.s.online = true
+    a.s.me = "n00b"
+    a
+}
+
+priv fn buddy(name: str, status: str) -> pal.Presence { pal.Presence { name: name.clone(), status: status.clone(), avatar: "👾" } }
+
+priv fn drawn(win: Win, a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 860.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(win, a, mut v) })
+    w
+}
+
+/// Opens a conversation from the buddy list and gives its id.
+priv fn im(mut a: App, name: str) -> u64 {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .OpenIm(name.clone()), mut cmds)
+    a.talks[a.talks.len() - 1].id
+}
+
+test "the password shows as stars and edits reach the real one" {
+    let a = signed_off("n00b")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .PasswordEdit(typed(a.password, "hunter22")), mut cmds)
+    assert a.password.value == "hunter22"
+    assert masked(a.password).value == "********"
+    on(mut a, .PasswordEdit(ui.FieldChange { operation: .Backspace, selection: masked(a.password).selection }), mut cmds)
+    assert a.password.value == "hunter2"
+}
+
+test "signing on needs both fields and happens once" {
+    let a = signed_off("")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .SignOn, mut cmds)
+    assert a.stage == .SignedOff
+    a.name.set("n00b")
+    on(mut a, .SignOn, mut cmds)
+    assert a.stage == .SignedOff
+    a.password.set("hunter22")
+    on(mut a, .SignOn, mut cmds)
+    assert a.stage == .Asked
+    a.stage = .Connecting
+    on(mut a, .SignOn, mut cmds)
+    assert a.stage == .Connecting
+}
+
+test "the server field takes a port" {
+    assert split_server("palscape.chat") == ("palscape.chat", 5190u16)
+    assert split_server(" localhost:15190 ") == ("localhost", 15190u16)
+    assert split_server("host:99999") == ("host:99999", 5190u16)
+}
+
+test "buddies sit in their groups, and everyone who's off goes last" {
+    let a = online()
+    a.s.buddies = [buddy("zed", "online"), buddy("gh0st", "offline"), buddy("Al Pha", "away"), buddy("loner", "idle")]
+    a.s.groups = [pal.Group { name: "Buddies", members: ["zed"] }, pal.Group { name: "Work", members: ["alpha", "gh0st"] }]
+    let all = sections(a.s)
+    assert all.len() == 3
+    assert all[0].title == "Buddies (2/2)" && all[0].rows == [3, 0]
+    assert all[1].title == "Work (1/2)" && all[1].rows == [2]
+    assert all[2].title == "Offline (1)" && all[2].rows == [1]
+    a.s.groups = []
+    assert sections(a.s)[0].title == "Buddies (3/4)"
+}
+
+test "a new message opens its window, and closing an IM keeps the conversation" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let id: u64 = im(mut a, "sk8rgrrl")
+    assert a.windows() == [Win.Main, Win.Chat(id)]
+    on(mut a, .Shut(id), mut cmds)
+    a.settle()
+    assert a.windows() == [Win.Main]
+    assert a.s.find_chat(.Im, "sk8rgrrl") is .Some(_)
+    a.s.chats[1].heard += 1
+    a.settle()
+    assert a.windows() == [Win.Main, Win.Chat(id)]
+}
+
+test "each window sends its own line, empties its field and goes to the newest line" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let one: u64 = im(mut a, "sk8rgrrl")
+    let two: u64 = im(mut a, "DialUpDave")
+    a.talks[0].input.set("lol")
+    a.talks[0].scroll = 50.0
+    a.talks[1].input.set("still typing")
+    on(mut a, .Submit(one), mut cmds)
+    assert a.talks[0].input.value == "" && a.talks[0].scroll == 0.0
+    assert a.talks[1].id == two && a.talks[1].input.value == "still typing"
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"to\":\"sk8rgrrl\"") && a.s.outbox[0].contains("\"text\":\"lol\"")
+    assert a.s.active == 0
+}
+
+test "typed commands open windows" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.talks[0].input.set("/rooms")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.windows().contains(Win.Rooms)
+    a.talks[0].input.set("/im DialUpDave")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.talks.len() == 2 && a.talks[1].open
+}
+
+test "scrolling stays inside the conversation" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.talks[0].lines_h = 500.0
+    a.talks[0].log_h = 300.0
+    on(mut a, .Scroll(id, 9999.0), mut cmds)
+    assert a.talks[0].scroll == 200.0
+    on(mut a, .Scroll(id, -9999.0), mut cmds)
+    assert a.talks[0].scroll == 0.0
+}
+
+test "the away sheet sets the message and closes" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Ask(.Away), mut cmds)
+    assert a.answer.value.len() > 0 && drawn(.Main, a).rect_of(answer_id()) is .Some(_)
+    a.answer.set("brb")
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .None && a.s.outbox.len() == 1 && a.s.outbox[0].contains("brb")
+}
+
+test "the ids that focus and measuring rely on exist in what's drawn" {
+    let off = drawn(.Main, signed_off(""))
+    assert off.rect_of(name_id()) is .Some(_) && off.rect_of(password_id()) is .Some(_)
+    let a = online()
+    assert drawn(.Rooms, a).rect_of(room_id()) is .Some(_)
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.s.show(1)
+    a.s.note("one")
+    a.s.note("two")
+    let w = drawn(.Chat(id), a)
+    assert w.rect_of(input_id()) is .Some(_) && w.rect_of(log_id()) is .Some(_)
+    assert w.rect_of(row_id(0)) is .Some(_) && w.rect_of(row_id(1)) is .Some(_)
+}

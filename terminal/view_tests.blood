@@ -1,0 +1,93 @@
+namespace palscape
+
+priv fn app() -> App fails { std.json.Bad } {
+    let a = App.new("n00b", "", "localhost:5190", 0)
+    a.s.sign_on("n00b", "hunter22")
+    a.s.apply(pal.decode("{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"motd\":\"Be excellent.\",\"protocolVersion\":2}}")?)
+    a.s.apply(pal.decode("{\"buddies\":{\"list\":[{\"name\":\"Bob\",\"status\":\"away\",\"awayMessage\":\"at the mall\",\"avatar\":\"y\"},{\"name\":\"amy\",\"status\":\"online\",\"avatar\":\"z\"}]}}")?)
+    a
+}
+
+test "the main window shows who you are, your buddies and the conversation" {
+    let a = app()?
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"amy\",\"text\":\"a/s/l?\",\"id\":\"1\",\"at\":1790383181505}}")?)
+    a.s.show(1)
+    let t = tui.TestApp.new<Msg>(90, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("n00b  Pal #10002")
+    assert t.contains("Buddies (2/2)")
+    assert t.contains("at the mall")
+    assert t.contains("00:39 amy: a/s/l?")
+}
+
+test "the password never reaches the screen" {
+    let a = App.new("n00b", "hunter22", "localhost:5190", 0)
+    let t = tui.TestApp.new<Msg>(80, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("Sign On") && t.contains("n00b")
+    assert t.contains("••••••••")
+    assert !t.contains("hunter22")
+}
+
+test "a message can't send the terminal escape sequences" {
+    let a = app()?
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"evil\\u001b]0;pwn\\u0007\",\"text\":\"\\u001b[2Jgone \\u202eabc\",\"id\":\"1\",\"at\":1}}")?)
+    a.s.show(1)
+    let t = tui.TestApp.new<Msg>(90, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert !t.ansi_str().contains("]0;pwn")
+    assert !t.ansi_str().contains("[2Jgone")
+    assert t.contains("gone")
+}
+
+test "nothing breaks at any size, and the caret line is always there" {
+    let a = app()?
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"amy\",\"text\":\"日本語 and a long line that has to wrap 👾👾👾 somewhere\\nnew line\",\"id\":\"1\",\"at\":1}}")?)
+    a.s.show(1)
+    let _ = a.input.insert("half typed")
+    for w in [1u16, 2, 9, 20, 40, 63, 64, 65, 80, 133] {
+        for h in [1u16, 2, 5, 7, 8, 24, 60] {
+            let t = tui.TestApp.new<Msg>(w, h)
+            let _ = t.draw { v => draw(mut v, a) }
+            if w >= 40 && h >= 8 { assert t.contains("half typed") && t.contains("new line") }
+        }
+    }
+}
+
+priv fn press(mut a: App, code: u32) -> Act {
+    a.on_event(terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", 80, 24)
+}
+
+test "typing, Tab and Enter work the sign-on card" {
+    let a = App.new("", "", "localhost:5190", 0)
+    let name: [u32; 3] = ['b', 'o', 'b']
+    for c in name { assert press(mut a, c) is .Stay }
+    // Enter without a password moves to it rather than signing on.
+    assert press(mut a, terminal.KEY_ENTER) is .Stay
+    assert a.form.name.text() == "bob" && a.form.field == 1
+    let secret: [u32; 2] = ['p', 'w']
+    for c in secret { let _ = press(mut a, c) }
+    assert press(mut a, terminal.KEY_ENTER) is .Connect
+    assert a.form.password.text() == "pw"
+}
+
+test "Ctrl-C quits" {
+    let a = app()?
+    assert a.on_event(terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, "", 80, 24) is .Quit
+}
+
+test "times are in the local zone" {
+    assert pal.hhmm(0, 0) == "00:00"
+    assert pal.hhmm(1790383181505, 0) == "00:39"
+    assert pal.hhmm(0, -18000) == "19:00"
+}
+
+test "wrapping loses no words" (seed: u64, mut random: std.Tape) {
+    let words: Vec<str> = []
+    for _ in 0..random.pick(30) { words.push("abcdefghij"[0..1 + random.pick(9)].clone()) }
+    let text: str = std.text.join(words, " ")
+    let c = pal.Chat { id: 1, kind: .Im, title: "amy" }
+    c.lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: text.clone(), at: 1 })
+    let back: Vec<str> = [r.text.trim().clone() for r in wrap_chat(c, 24 + random.pick(40), 0)]
+    assert std.text.join(back, " ").trim() == text
+}

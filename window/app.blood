@@ -1,0 +1,218 @@
+/// What the windows show, and how the buddy list is laid out. No drawing and no I/O.
+namespace palscape.window
+
+/// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
+@derive(Copy, std.Eq, std.Show)
+pub enum Win { Main, Rooms, Chat(u64) }
+
+pub enum Msg {
+    NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), Encrypt(bool),
+    Pick(u64), SignOn,
+    Edit(u64, ui.FieldChange), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
+    OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush,
+    Ask(Ask), AnswerEdit(ui.FieldChange), Answer, Never,
+    Rooms(bool), Refresh, RoomEdit(ui.FieldChange), Enter(str), EnterTyped,
+    Focus(Win), Quit,
+}
+
+/// Where the program is with its connection.
+@derive(Copy, std.Eq, std.Show)
+pub enum Stage { SignedOff, Asked, Connecting, Connected }
+
+/// The two small sheets over the buddy list.
+@derive(Copy, std.Eq, std.Show)
+pub enum Ask { Away, AddBuddy }
+
+/// One conversation's window.
+pub struct Talk {
+    /// The conversation's `pal.Chat.id`.
+    id: u64,
+    open: bool = false,
+    /// `Chat.heard` when it was last looked at: more than that opens the window.
+    heard: u64 = 0,
+    input: ui.TextField,
+    /// Points scrolled up from the newest line, and the sizes layout gave last time.
+    scroll: f32 = 0.0,
+    lines_h: f32 = 0.0,
+    log_h: f32 = 0.0,
+}
+
+/// How far up it can scroll.
+pub fn Talk.most(t: Talk) -> f32 { ui.nonneg_f32(t.lines_h - t.log_h) }
+
+/// The emoji a window's renderer holds. A window opened again has a new renderer.
+pub struct Art { win: Win, handle: u64, held: Map<str, ui.ImageId> }
+
+pub struct App {
+    s: pal.State,
+    name: ui.TextField,
+    password: ui.TextField,
+    server: ui.TextField,
+    encrypt: bool = true,
+    /// The emoji picked on the sign-on screen, an index into `AVATARS`.
+    picked: Option<u64> = .None,
+    stage: Stage = .SignedOff,
+    talks: Vec<Talk> = [],
+    rooms_open: bool = false,
+    room: ui.TextField,
+    menu: bool = false,
+    ask: Option<Ask> = .None,
+    answer: ui.TextField,
+    /// Sections of the buddy list folded shut.
+    folded: Vec<str> = [],
+    dark: bool = false,
+    /// Seconds east of UTC, for message times.
+    zone: i64 = 0,
+    /// Bytes from the server that aren't a whole line yet.
+    rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    book: Book,
+    art: Vec<Art> = [],
+    /// Set by anything that could change which emoji are on screen.
+    touched: bool = true,
+}
+
+pub const AVATARS: [str; 10] = ["😎", "👾", "🐸", "🦊", "🤖", "👻", "🐱", "🌵", "🍕", "💾"]
+pub const ASLEEP: str = "💤"
+pub const WAITING: str = "⏳"
+pub const OFFLINE: str = "Offline"
+
+pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
+    let a = App {
+        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}
+        encrypt, dark, zone, book: move book
+    }
+    a.name.set(name)
+    a.server.set(server)
+    a
+}
+
+/// The conversation with that id, as an index into `s.chats`.
+pub fn App.chat_ix(a: App, id: u64) -> Option<u64> {
+    for i in 1..a.s.chats.len() { if a.s.chats[i].id == id { break .Some(i) } } else { .None }
+}
+pub fn App.talk_ix(a: App, id: u64) -> Option<u64> {
+    for i in 0..a.talks.len() { if a.talks[i].id == id { break .Some(i) } } else { .None }
+}
+
+/// Gives every conversation a window's state, opens the ones with something new, and forgets the
+/// ones that ended.
+pub fn App.settle(mut a: App) {
+    let i: u64 = 0
+    while i < a.talks.len() {
+        if a.chat_ix(a.talks[i].id) is .None { let _ = a.talks.try_remove(i) } else { i += 1 }
+    }
+    for c in 1..a.s.chats.len() {
+        let id: u64 = a.s.chats[c].id
+        let heard: u64 = a.s.chats[c].heard
+        let room: bool = a.s.chats[c].kind is .Room
+        if a.talk_ix(id) is .Some(t) {
+            if heard > a.talks[t].heard { a.talks[t].open = true; a.talks[t].heard = heard }
+        } else {
+            a.talks.push(Talk { id, input: ui.TextField {}, open: room || heard > 0 || c == a.s.active, heard })
+        }
+    }
+}
+
+/// "palscape.chat", "localhost:15190" or "[::1]:5190", as the Server field takes it.
+pub fn split_server(typed: str) -> (str, u16) {
+    let t: str = typed.trim().clone()
+    let at: u64 = t.len()
+    for i in 0..t.len() { if t.byte(i) == ':' { at = i } }
+    if at < t.len() {
+        let port: u64 = try { std.num.parse_u64(t[at + 1..])? } catch { _ => 0 }
+        if port > 0 && port < 65536 { return (t[0..at].clone(), port.to_u16()) }
+    }
+    (t, 5190)
+}
+
+// ── the buddy list ──────────────────────────────────────────────────────────────────────────
+
+/// One heading of the buddy list and who's under it, as indexes into `s.buddies`.
+@derive(std.Eq, std.Show)
+pub struct Section { name: str, title: str, rows: Vec<u64> }
+
+/// Your groups with who's on in each, by name, then everyone who's off.
+pub fn sections(s: pal.State) -> Vec<Section> {
+    let names: Vec<str> = [g.name.clone() for g in s.groups]
+    if names.len() == 0 { names.push("Buddies") }
+    let rows: Vec<Vec<u64>> = [[] for _ in names]
+    let totals: Vec<u64> = [0 for _ in names]
+    let off: Vec<u64> = []
+    for i in 0..s.buddies.len() {
+        let g: u64 = group_of(s, s.buddies[i].name)
+        totals[g] += 1
+        if s.buddies[i].status == "offline" { off.push(i) } else { rows[g].push(i) }
+    }
+    let out: Vec<Section> = []
+    for g in 0..names.len() {
+        let on: Vec<u64> = rows[g].clone()
+        on.sort_by { a, b => pal.name_order(s.buddies[a].name, s.buddies[b].name) }
+        out.push(Section { name: names[g].clone(), title: "${names[g]} (${on.len()}/${totals[g]})", rows: on })
+    }
+    if off.len() > 0 { out.push(Section { name: OFFLINE, title: "Offline (${off.len()})", rows: off }) }
+    out
+}
+
+/// The group a buddy is in; the first one takes whoever isn't in any.
+priv fn group_of(s: pal.State, name: str) -> u64 {
+    for g in 0..s.groups.len() {
+        for m in s.groups[g].members { if pal.same_name(m, name) { return g } }
+    }
+    0
+}
+
+/// The directory's headings in the server's order, then the rest, and the rooms under each.
+pub fn directory(s: pal.State) -> Vec<Section> {
+    let names: Vec<str> = []
+    for c in s.categories { if s.rooms.view_of().any(|r| r.category == c) { names.push(c.clone()) } }
+    for r in s.rooms { if !names.contains(r.category) { names.push(r.category.clone()) } }
+    [Section { name: n.clone(), title: n.clone(), rows: [i for i in 0..s.rooms.len() if s.rooms[i].category == n] } for n in names]
+}
+
+/// The buddy with that name.
+pub fn App.buddy(a: App, name: str) -> Option<u64> {
+    for i in 0..a.s.buddies.len() { if pal.same_name(a.s.buddies[i].name, name) { break .Some(i) } } else { .None }
+}
+
+/// What goes under a name at the top of its IM window.
+pub fn standing(p: pal.Presence, now: u64) -> str {
+    if p.pending == .Some(true) { return "Waiting for them to accept your buddy request" }
+    if p.status == "offline" { return "Offline · messages will be delivered when they sign on" }
+    let doing: str = p.doing(now)
+    if p.status == "away" { return "Away: $doing" }
+    if doing.len() == 0 { return "Online" }
+    let busy: bool = if p.custom is .Some(c) { c.busy == .Some(true) } else { false }
+    if busy { "$doing (busy)" } else { doing }
+}
+
+/// Every emoji `win` may draw now, some of them more than once.
+pub fn App.wanted(a: App, win: Win) -> Vec<str> {
+    let out: Vec<str> = []
+    match win {
+        .Main => {
+            if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
+            for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
+            if a.s.away is .Some(m) { collect(a.book, m, mut out) }
+            for b in a.s.buddies {
+                out.push(b.avatar.clone())
+                collect(a.book, b.doing(a.s.now), mut out)
+            }
+        },
+        .Rooms => for r in a.s.rooms { collect(a.book, r.name, mut out); collect(a.book, r.topic, mut out) },
+        .Chat(id) => {
+            let .Some(c) = a.chat_ix(id) else { return out }
+            for p in a.s.chats[c].people { out.push(p.avatar.clone()) }
+            for l in a.s.chats[c].lines { collect(a.book, if l.kind is .Note { l.text.clone() } else { smile(l.text) }, mut out) }
+            if a.buddy(a.s.chats[c].title) is .Some(b) { collect(a.book, a.s.buddies[b].doing(a.s.now), mut out) }
+        },
+    }
+    out
+}
+
+priv fn collect(b: Book, t: str, mut out: Vec<str>) { for p in pieces(b, t) { if p.emoji { out.push(p.text.clone()) } } }
+
+/// The picture of `emoji` in `win`, or none until it's uploaded.
+pub fn App.picture(a: App, win: Win, emoji: str) -> ui.ImageId {
+    for art in a.art { if art.win == win { return art.held.lookup(plain(emoji)) ?? ui.ImageId.none() } }
+    ui.ImageId.none()
+}

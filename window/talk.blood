@@ -1,0 +1,291 @@
+/// IM and room windows, the scene people stand in, and the room directory
+/// (Sources/PalscapeClient/BuddyViews.swift and RoomViews.swift).
+namespace palscape.window
+
+pub fn input_id() -> ui.Id { ui.key("root").child("page").child("main").child("foot").child("input") }
+pub fn log_id() -> ui.Id { ui.key("root").child("page").child("main").child("log").child("lines") }
+pub fn row_id(i: u64) -> ui.Id { log_id().index(i) }
+pub fn room_id() -> ui.Id { ui.key("root").child("page").child("foot").child("room") }
+
+/// How wide the list of who's in a room is.
+priv const PEOPLE_W: f32 = 240.0
+
+/// Lines a window draws. The conversation keeps more; the terminal client shows them all.
+pub const SHOWN: u64 = 200
+
+pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
+    let chat = a.s.chats[c]
+    let talk = a.talks[t]
+    let room: bool = chat.kind is .Room
+    let wide: f32 = v.width() - if room { PEOPLE_W + 1.0 } else { 0.0 }
+    let tall: f32 = v.height()
+    let white = v.style(ui.Style { bg: .Some(hue(p.look.page)), clip_children: true })
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let edge = v.style(ui.Style { bg: .Some(hue(p.look.line)) })
+    v.row("page", ui.Box { h: .Fill }) { mut v =>
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            if room {
+                // A short window keeps room for the words.
+                let scene_h: f32 = (tall * 0.46).round()
+                scene(a, p, chat, wide, scene_h, mut v)
+                rule(p, mut v, "under-scene")
+            } else {
+                im_header(a, p, chat, mut v)
+            }
+            v.col("log", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 6.0), style: white }) { mut v =>
+                let n: u64 = chat.lines.len()
+                let from: u64 = if n > SHOWN { n - SHOWN } else { 0 }
+                let over: f32 = talk.most()
+                let at = ui.ListAt { first: 0, end: n - from, anchor: 0, top: if talk.scroll < over { talk.scroll - over } else { 0.0 }, sticky: .None, count: n - from }
+                v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
+                    for i in from..n { said(a, p, chat.lines[i], i - from, wide, mut v) }
+                }
+            }
+            v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(talk.id, -dy)), _ => .Pass } }
+            if chat.typing {
+                v.row("typing", ui.Box { pad: ui.Insets.xy(8.0, 2.0), style: white }) { mut v => v.text("t", "${chat.title} is typing…", caption) }
+            }
+            rule(p, mut v, "rule")
+            v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
+                v.text_field("input", if room { "Chat…" } else { "Say something…" }, talk.input, field_spec(p, mut v, talk.input, false), |move c| Msg.Edit(talk.id, move c))
+                push_button(p, mut v, "send", "Send", talk.input.value.trim().len() > 0, false, .Submit(talk.id))
+            }
+        }
+        if room {
+            v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+            people(a, p, chat, mut v)
+        }
+    }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit(talk.id))
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, .Scroll(talk.id, talk.log_h * 0.9))
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, .Scroll(talk.id, -talk.log_h * 0.9))
+}
+
+priv fn im_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
+    let .Some(b) = a.buddy(chat.title) else { header(a, p, mut v, chat.title, "Not on your buddy list"); return }
+    let who = a.s.buddies[b]
+    header(a, p, mut v, if who.number is .Some(n) { "${who.name}  #$n" } else { who.name.clone() }, standing(who, a.s.now))
+}
+
+/// "5:36 PM n00b: a/s/l?", the time in a column of its own and the rest wrapped beside it.
+priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<Msg>) {
+    let time: str = if l.at > 0 { clock(l.at, a.zone) } else { "" }
+    let time_w: f32 = 50.0
+    let note: bool = l.kind is .Note
+    let does: Option<str> = if note { .None } else { pal.action_in(l.text) }
+    let (size, face, color): (f32, u8, u32) = if note { (11.0, ITALIC, p.look.muted) } else if does is .Some(_) { (13.0, ITALIC, EMOTE) } else { (13.0, REGULAR, p.look.ink) }
+    let name: str = if note || does is .Some(_) { "" } else if l.kind is .Auto { l.from.clone() } else { "${l.from}:" }
+    let text: str = if note { l.text.clone() } else if does is .Some(d) { "* ${l.from} ${smile(d)}" } else { smile(l.text) }
+    let auto: str = if l.kind is .Auto { "<AUTO-RESPONSE>:" } else { "" }
+    let lead: f32 = width_of(name, 13.0, BOLD) + if name.len() > 0 { 4.0 } else { 0.0 } + if auto.len() > 0 { width_of(auto, 10.0, BOLD) + 4.0 } else { 0.0 }
+    let rows: Vec<Row> = wrap(a.book, text, size, face, std.num.max(wide - time_w - 22.0, 80.0), lead)
+    let stamp = v.style(type_style(10.0, REGULAR, hue(p.look.faint)))
+    let from = v.style(type_style(13.0, BOLD, hue(if l.kind is .Mine { p.look.mine } else { p.look.theirs })))
+    let robot = v.style(type_style(10.0, BOLD, hue(p.look.muted)))
+    let words = v.style(type_style(size, face, hue(color)))
+    let h: f32 = if note { 15.0 } else { 17.0 }
+    v.row_ix(i, ui.Box { pad: ui.Insets.xy(8.0, 1.5) }) { mut v =>
+        v.row("when", ui.Box { w: .Fixed(time_w), h: .Fixed(h), align: .Center }) { mut v => v.text("t", time, stamp) }
+        v.col("what", ui.Box {}) { mut v =>
+            for r in 0..rows.len() {
+                v.row_ix(r, ui.Box { h: .Fixed(h), align: .Center }) { mut v =>
+                    if r == 0 && name.len() > 0 {
+                        v.text("from", name, from)
+                        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+                        if auto.len() > 0 { v.text("auto", auto, robot); v.spacer("gap2", .Fixed(4.0), .Fixed(1.0)) }
+                    }
+                    put_pieces(a, p, mut v, rows[r].pieces, size, words)
+                }
+            }
+        }
+    }
+}
+
+// ── who's here ──────────────────────────────────────────────────────────────────────────────
+
+priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
+    let white = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let hover = v.style(ui.Style { hover_bg: .Some(hue(p.look.hover)), radius: 5.0, clip_children: true })
+    let order: Vec<u64> = [i for i in 0..chat.people.len()]
+    order.sort_by { x, y => pal.name_order(chat.people[x].name, chat.people[y].name) }
+    let id: u64 = chat.id
+    v.col("people", ui.Box { w: .Fixed(PEOPLE_W), h: .Fill, style: white }) { mut v =>
+        header(a, p, mut v, "In room (${chat.people.len()})", "")
+        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            for n in 0..order.len() {
+                let who = chat.people[order[n]]
+                if n > 0 { v.col_at("line", n, ui.Box { pad: ui.Insets.xy(6.0, 0.0) }) { mut v => rule(p, mut v, "r") } }
+                v.row_at("who", n, ui.Box { h: .Fixed(24.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
+                    if !pal.same_name(who.name, a.s.me) { v.on_click(.OpenIm(who.name.clone())) }
+                    emoji(a, p, mut v, "face", who.avatar, 17.0)
+                    v.text("name", who.name, ink)
+                }
+            }
+        }
+        v.row("leave", ui.Box { pad: ui.Insets.all(8.0), justify: .Center }) { mut v => push_button(p, mut v, "go", "Leave Room", true, false, .Leave(id)) }
+    }
+}
+
+// ── the scene ───────────────────────────────────────────────────────────────────────────────
+
+/// How far a person's name and picture reach from the middle of them.
+priv const HALF_H: f32 = 30.0
+
+/// The backdrop, everyone where they stand, and their balloons over all of them. Click to walk.
+priv fn scene(a: App, p: Pen, chat: pal.Chat, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let id: u64 = chat.id
+    v.stack("scene", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+        backdrop(chat.scene, w, h, mut v)
+        for i in 0..chat.people.len() {
+            let who = chat.people[i]
+            let (x, y) = spot(who, w, h)
+            let half: f32 = std.num.min(60.0, std.num.min(x, w - x))
+            v.col_at("person", i, ui.Box { w: .Fixed(x + half), h: .Fixed(y + HALF_H), pad: ui.Insets { left: x - half, top: y - HALF_H } }) { mut v => person(a, p, who, mut v) }
+        }
+        for i in 0..chat.people.len() {
+            let who = chat.people[i]
+            if !who.balloon_up(a.s.now) { continue }
+            let (x, y) = spot(who, w, h)
+            let half: f32 = std.num.min(100.0, std.num.max(std.num.min(x, w - x), 60.0))
+            let mid: f32 = std.num.min(std.num.max(x, half), w - half)
+            v.col_at("balloon", i, ui.Box { w: .Fixed(mid + half), h: .Fixed(std.num.max(y - HALF_H, 24.0)), justify: .End, align: .Center, pad: ui.Insets { left: mid - half } }) { mut v =>
+                balloon(a, p, who, half * 2.0, mut v)
+            }
+        }
+    }
+    v.on_input() { move e =>
+        match e.kind { .Down { .. } => .Send(.Walk(id, (e.x / w).to_f64(), (e.y / h).to_f64())), _ => .Pass }
+    }
+}
+
+/// The middle of someone, kept far enough in to see them.
+priv fn spot(who: pal.Person, w: f32, h: f32) -> (f32, f32) {
+    let x: f32 = who.x.to_f32() * w
+    let y: f32 = who.y.to_f32() * h
+    (std.num.min(std.num.max(x, 24.0), w - 24.0), std.num.min(std.num.max(y, HALF_H), h - HALF_H))
+}
+
+priv fn person(a: App, p: Pen, who: pal.Person, mut v: ui.View<Msg>) {
+    let glow = v.style(ui.Style { bg: if pal.same_name(who.name, a.s.me) { .Some(sheer(GOLD, 0.45)) } else { .None }, corners: .Capsule })
+    let tag = v.style(ui.Style { bg: .Some(sheer(0, 0.55)), corners: .Capsule })
+    let name = v.style(type_style(10.0, BOLD, hue(WHITE)))
+    v.col("all", ui.Box { h: .Fill, align: .Center, gap: 1.0 }) { mut v =>
+        v.row("face", ui.Box { w: .Hug, pad: ui.Insets.all(2.0), style: glow }) { mut v => emoji(a, p, mut v, "e", who.avatar, 38.0) }
+        v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: tag }) { mut v => v.text("name", who.name, name) }
+    }
+}
+
+/// Up to four rows of what someone said. A shout is heavy and a thought trails two bubbles.
+priv fn balloon(a: App, p: Pen, who: pal.Person, most: f32, mut v: ui.View<Msg>) {
+    let shout: bool = who.balloon is .Shout
+    let face: u8 = if shout { BOLD } else { REGULAR }
+    let text: str = if pal.action_in(who.said) is .Some(d) { "_${d}_" } else { who.said.clone() }
+    let rows: Vec<Row> = wrap(a.book, smile(text), 12.0, face, most - 20.0, 0.0)
+    let widest: f32 = 0.0
+    for r in rows { widest = std.num.max(widest, r.w) }
+    let radius: f32 = if who.balloon is .Sticky { 2.0 } else if who.balloon is .Think { 14.0 } else { 10.0 }
+    let look = v.style(ui.Style { bg: .Some(hue(if who.balloon is .Sticky { 0xFFF299 } else { WHITE })), border: .Some(hue(0)), border_w: if shout { 2.0 } else { 1.0 }, radius })
+    let ink = v.style(type_style(12.0, face, hue(0)))
+    v.col("balloon", ui.Box { w: .Fixed(widest + 18.0), pad: ui.Insets.xy(8.0, 5.0), style: look }) { mut v =>
+        for r in 0..std.num.min(rows.len(), 4) {
+            v.row_ix(r, ui.Box { h: .Fixed(15.0), align: .Center }) { mut v => put_pieces(a, p, mut v, rows[r].pieces, 12.0, ink) }
+        }
+    }
+    if who.balloon is .Think {
+        let dot = v.style(ui.Style { bg: .Some(hue(WHITE)), border: .Some(hue(0)), border_w: 1.0, corners: .Capsule })
+        v.spacer("g", .Fill, .Fixed(1.0))
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+        v.rect("dot2", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: dot })
+    }
+}
+
+/// The rooms' drawn backdrops. One an owner uploaded isn't fetched; the server names a drawn one too.
+priv fn backdrop(name: str, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let (top, bottom, floor, floor_h): (u32, u32, u32, f32) = match name {
+        "rooftop" => (0x000000, 0x1A1A59, 0x333333, 90.0),
+        "terminal" => (0x000000, 0x000000, 0, 0.0),
+        "lounge" => (0x660D4D, 0x1A0033, 0, 0.0),
+        "arcade" => (0x0D0026, 0x0D0026, 0, 0.0),
+        _ => (0x8CBFF2, 0xD9EBFF, 0x8C664D, 110.0),
+    }
+    let sky = v.style(ui.Style { gradient: .Some(ui.Gradient { from: hue(top), to: hue(bottom), vertical: true }) })
+    v.rect("sky", ui.Box { w: .Fill, h: .Fill, style: sky })
+    if name == "rooftop" || name == "arcade" || name == "terminal" {
+        let which: str = name
+        v.canvas_static("drawn", ui.Size { w, h }) { mut c =>
+            if which == "rooftop" {
+                let seed: u64 = 7
+                for _ in 0..80 {
+                    seed = (seed * 1103515245 + 12345) % 2147483648
+                    let x: f32 = (seed % 1000).to_f32() / 1000.0 * w
+                    seed = (seed * 1103515245 + 12345) % 2147483648
+                    let y: f32 = (seed % 1000).to_f32() / 1000.0 * h * 0.6
+                    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 1.0, y), ui.canvas.StrokeStyle { width: 2.0, ink: sheer(WHITE, 0.8) })
+                }
+            } else if which == "arcade" {
+                let x: f32 = 0.0
+                while x <= w {
+                    c.line(ui.canvas.Pt.new(w / 2.0, h * 0.45), ui.canvas.Pt.new(x * 3.0 - w, h), ui.canvas.StrokeStyle { width: 1.0, ink: sheer(0xFF2D70, 0.5) })
+                    x += 40.0
+                }
+            } else {
+                let y: f32 = 12.0
+                while y < h {
+                    let st = ui.canvas.StrokeStyle { width: 1.2, ink: sheer(0x30D158, 0.25) }
+                    c.line(ui.canvas.Pt.new(20.0, y - 3.0), ui.canvas.Pt.new(25.0, y), st)
+                    c.line(ui.canvas.Pt.new(25.0, y), ui.canvas.Pt.new(20.0, y + 3.0), st)
+                    c.line(ui.canvas.Pt.new(31.0, y + 4.0), ui.canvas.Pt.new(37.0, y + 4.0), st)
+                    y += 16.0
+                }
+            }
+        }
+    }
+    // Over the drawing, so a short scene has no stars on its floor.
+    if floor_h > 0.0 {
+        let ground = v.style(ui.Style { bg: .Some(hue(floor)) })
+        v.col("land", ui.Box.fill()) { mut v => v.space(); v.rect("ground", ui.Box { h: .Fixed(floor_h), style: ground }) }
+    }
+}
+
+// ── the directory ───────────────────────────────────────────────────────────────────────────
+
+pub fn rooms(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let white = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let head = v.style(type_style(11.0, BOLD, hue(p.look.muted)))
+    let name = v.style(type_style(13.0, MEDIUM, hue(p.look.ink)))
+    let count = v.style(type_style(13.0, REGULAR, hue(p.look.muted)))
+    let hover = v.style(ui.Style { hover_bg: .Some(hue(p.look.hover)), radius: 5.0, clip_children: true })
+    let under: str = if a.s.stats is .Some(st) {
+        "${st.chatting} ${if st.chatting == 1 { "person" } else { "people" }} chatting in ${st.rooms} ${if st.rooms == 1 { "room" } else { "rooms" }}"
+    } else { "Pick a room. Any room." }
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Chat Rooms", under)
+        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 12.0 }, style: white }) { mut v =>
+            let all = directory(a.s)
+            for i in 0..all.len() {
+                v.row_at("head", i, ui.Box { h: .Fixed(if i == 0 { 22.0 } else { 36.0 }), align: .End, pad: ui.Insets { left: 6.0, bottom: 5.0 } }) { mut v => v.text("t", all[i].title, head) }
+                for r in all[i].rows {
+                    let room = a.s.rooms[r]
+                    v.col_at("line", r, ui.Box { pad: ui.Insets.xy(6.0, 0.0) }) { mut v => rule(p, mut v, "r") }
+                    v.row_at("room", r, ui.Box { h: .Fixed(37.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
+                        v.on_click(.Enter(room.name.clone()))
+                        v.col("is", ui.Box { gap: 1.0 }) { mut v =>
+                            v.text("name", room.name, name)
+                            if room.topic.len() > 0 { line_of(a, p, mut v, "topic", room.topic, 10.0, REGULAR, hue(p.look.muted)) }
+                        }
+                        v.text("count", "${room.count}", count)
+                        icon(p, mut v, "people", .People, hue(p.look.muted))
+                    }
+                }
+            }
+        }
+        rule(p, mut v, "rule")
+        v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_field("room", "Pop into a room by name…", a.room, field_spec(p, mut v, a.room, true), |move c| Msg.RoomEdit(move c))
+            push_button(p, mut v, "refresh", "Refresh", true, false, .Refresh)
+        }
+    }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .EnterTyped)
+}

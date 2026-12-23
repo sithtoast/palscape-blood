@@ -1,0 +1,220 @@
+/// The Palscape protocol, version 2 (PROTOCOL.md): one JSON object per line, holding exactly one
+/// message key plus an optional `id` (ours) or `re` (the server's reply to it). Pure: no sockets.
+namespace pal
+
+pub const PROTOCOL_VERSION: u64 = 2
+pub const CLIENT_NAME: str = "Palscape Blood 0.1.0"
+/// Lines from the server are at most 64 KiB for a client that doesn't list `e2e`.
+pub const MAX_LINE: u64 = 65536
+
+// ── what we send ────────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct SignOn {
+    name: str,
+    password: str,
+    version: u64,
+    client: str,
+    capabilities: Vec<str>,
+    /// The emoji to be from now on. Left out, the account keeps its own.
+    @std.Json(omit_empty: true) avatar: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct SendIm { to: str, text: str }
+@derive(std.Json)
+pub struct SendSay { room: str, text: str }
+@derive(std.Json)
+pub struct RoomRef { room: str }
+@derive(std.Json)
+pub struct NameRef { name: str }
+@derive(std.Json)
+pub struct SetStatus {
+    status: str,
+    @std.Json(omit_empty: true) message: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct SendTyping { to: str, @std.Json(rename: "isTyping") is_typing: bool }
+/// Where to stand in a room: 0 to 1 across and down its scene.
+@derive(std.Json)
+pub struct SendMove { room: str, x: f64, y: f64 }
+@derive(std.Json)
+pub struct AckOffline { ids: Vec<str> }
+
+/// One request line, newline included. `body` is already JSON.
+pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$message\":$body}\n" }
+
+/// The sign-on request. Capabilities the client doesn't implement are left out, so the server
+/// never sends it their events.
+pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>) -> str {
+    request(id, "signOn", std.json.encode(SignOn {
+        name: name.clone(),
+        password: password.clone(),
+        version: PROTOCOL_VERSION,
+        client: CLIENT_NAME,
+        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups"],
+        avatar: avatar.clone(),
+    }))
+}
+
+// ── what we receive ─────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Welcome {
+    name: str,
+    number: u64,
+    avatar: str = "",
+    motd: str = "",
+    server: str = "",
+    @std.Json(rename: "protocolVersion") protocol_version: u64 = 1,
+}
+
+/// What someone's up to, Yahoo-style: "🎮 Gaming".
+@derive(std.Json, std.Eq, std.Show)
+pub struct CustomStatus { text: str, emoji: Option<str> = .None, busy: Option<bool> = .None }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Presence {
+    name: str,
+    status: str,
+    avatar: str = "",
+    @std.Json(rename: "awayMessage") away_message: Option<str> = .None,
+    pending: Option<bool> = .None,
+    number: Option<u64> = .None,
+    @std.Json(rename: "idleSince") idle_since: Option<u64> = .None,
+    custom: Option<CustomStatus> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Im {
+    from: str,
+    text: str,
+    id: str,
+    at: u64,
+    @std.Json(rename: "autoResponse") auto_response: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Said { room: str, from: str, text: str, id: str, at: u64 }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RoomInfo { name: str, category: str = "", topic: str = "", scene: str = "", count: u64 = 0 }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Occupant { name: str, avatar: str = "", x: f64 = 0.5, y: f64 = 0.5 }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RoomState { room: RoomInfo, occupants: Vec<Occupant> }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Entered { room: str, occupant: Occupant }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Left { room: str, name: str }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Moved { room: str, name: str, x: f64, y: f64 }
+
+/// Who's in one of your buddy groups, by screen name.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Group { name: str, members: Vec<str> }
+
+/// The server's public counts.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Stats { online: u64 = 0, chatting: u64 = 0, rooms: u64 = 0 }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Typing { from: str, @std.Json(rename: "isTyping") is_typing: bool }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Sent { id: str, at: u64, stored: Option<bool> = .None }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Refusal { reason: str = "", message: str = "", code: str = "" }
+
+@derive(std.Json)
+pub struct PresenceList { list: Vec<Presence> }
+@derive(std.Json)
+pub struct ImList { list: Vec<Im> }
+@derive(std.Json)
+pub struct RoomList { list: Vec<RoomInfo>, categories: Vec<str> = [] }
+@derive(std.Json)
+pub struct GroupList { list: Vec<Group> }
+@derive(std.Json)
+pub struct StatsBox { current: Stats }
+@derive(std.Json)
+pub struct PresenceBox { buddy: Presence }
+
+pub enum Event {
+    Welcome(Welcome),
+    SignOnFailed(Refusal),
+    Fault(Refusal),
+    Buddies(Vec<Presence>),
+    Presence(Presence),
+    Im(Im),
+    OfflineMessages(Vec<Im>),
+    Typing(Typing),
+    /// The open rooms, and the server's categories in its order.
+    Rooms(Vec<RoomInfo>, Vec<str>),
+    Groups(Vec<Group>),
+    Stats(Stats),
+    Moved(Moved),
+    RoomState(RoomState),
+    Said(Said),
+    Entered(Entered),
+    Left(Left),
+    Sent(Sent),
+    Ok,
+    /// A message this client doesn't know. The protocol says to skip it.
+    Unknown(str),
+}
+
+pub struct Frame { re: Option<u64>, event: Event }
+
+/// Decodes one line. Key order doesn't matter, and unknown keys and messages are not errors
+/// (PROTOCOL.md, section 4).
+pub fn decode(line: [u8]) -> Frame fails { std.json.Bad } {
+    let re: Option<u64> = .None
+    let event: Event = .Unknown("")
+    let c = std.json.Cursor.new(line)
+    while c.next_field()? is .Some(f) {
+        if f.key_eq("re") { re = .Some(f.value.as_u64()?); continue }
+        if f.key_eq("id") { continue }
+        let name: str = f.key_str()?
+        event = decode_event(name, f.value)?
+    }
+    Frame { re, event }
+}
+
+priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Bad } {
+    if name == "welcome" { return .Welcome(v.decode<Welcome>()?) }
+    if name == "signOnFailed" { return .SignOnFailed(v.decode<Refusal>()?) }
+    if name == "error" { return .Fault(v.decode<Refusal>()?) }
+    if name == "buddies" { let l = v.decode<PresenceList>()?; return .Buddies(l.list) }
+    if name == "presence" { let b = v.decode<PresenceBox>()?; return .Presence(b.buddy) }
+    if name == "im" { return .Im(v.decode<Im>()?) }
+    if name == "offlineMessages" { let l = v.decode<ImList>()?; return .OfflineMessages(l.list) }
+    if name == "typing" { return .Typing(v.decode<Typing>()?) }
+    if name == "rooms" { let l = v.decode<RoomList>()?; return .Rooms(l.list, l.categories) }
+    if name == "buddyGroups" { let l = v.decode<GroupList>()?; return .Groups(l.list) }
+    if name == "stats" { let b = v.decode<StatsBox>()?; return .Stats(b.current) }
+    if name == "moved" { return .Moved(v.decode<Moved>()?) }
+    if name == "roomState" { return .RoomState(v.decode<RoomState>()?) }
+    if name == "said" { return .Said(v.decode<Said>()?) }
+    if name == "entered" { return .Entered(v.decode<Entered>()?) }
+    if name == "left" { return .Left(v.decode<Left>()?) }
+    if name == "sent" { return .Sent(v.decode<Sent>()?) }
+    if name == "ok" { return .Ok }
+    .Unknown(name.clone())
+}
+
+/// Takes the next whole line (without its newline) off the front of `rx`, or `None` until one
+/// has arrived.
+pub fn take_line(mut rx: std.bytes.Bytes) -> Option<Vec<u8>> {
+    let n: u64 = rx.len()
+    let at: u64 = std.bytes.find_byte(rx.view_of(), 0, n, '\n')
+    if at == n { return .None }
+    let line: Vec<u8> = std.slice.to_vec(rx.view_of()[0..at])
+    rx.consume(at + 1)
+    .Some(line)
+}
