@@ -62,12 +62,12 @@ server, make an account (`agreed` accepts the house rules and the 13+ age check)
 docker build -t palscape-blood-poc-server ../palscape
 docker run -d --rm --name palscape-demo -p 127.0.0.1:15190:5190 palscape-blood-poc-server --insecure --no-geoip
 bash -c 'exec 3<>/dev/tcp/127.0.0.1/15190; echo "{\"register\":{\"name\":\"bloodhound\",\"password\":\"hunter22\",\"avatar\":\"👾\",\"version\":2,\"agreed\":true}}" >&3; head -1 <&3'
-./palscape-window --port 15190 --insecure --name bloodhound
+./palscape-window --host localhost --port 15190 --insecure --name bloodhound
 docker stop palscape-demo
 ```
 
-For a real server, leave out `--insecure`: `./palscape-window --host <server> --name <you>`. TLS 1.3 is the
-default. A self-signed server also needs `--cert <its cert.pem>`.
+The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./palscape-window --name <you>`.
+`--host <server>` picks another. A self-signed server also needs `--cert <its cert.pem>`.
 
 `./palscape` takes the same options and runs in the terminal. `/help` lists the commands in both.
 

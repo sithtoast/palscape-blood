@@ -3,7 +3,8 @@
 namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
-pub const CLIENT_NAME: str = "Palscape Blood 0.1.0"
+/// Both clients' version. Each `package.blood` repeats it.
+pub const VERSION: str = "0.3.1"
 /// Lines from the server are at most 64 KiB for a client that doesn't list `e2e`.
 pub const MAX_LINE: u64 = 65536
 
@@ -51,7 +52,7 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>) -> s
         name: name.clone(),
         password: password.clone(),
         version: PROTOCOL_VERSION,
-        client: CLIENT_NAME,
+        client: "Palscape Blood $VERSION",
         capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups"],
         avatar: avatar.clone(),
     }))

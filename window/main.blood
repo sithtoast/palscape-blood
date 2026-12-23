@@ -4,7 +4,7 @@ namespace palscape.window
 
 @derive(cli.Command)
 pub struct Cli {
-    @cli.Command(last_wins: true, default: "localhost", value_name: "HOST", help: "the server") host: str,
+    @cli.Command(last_wins: true, default: "palscape.chat", value_name: "HOST", help: "the server") host: str,
     @cli.Command(last_wins: true, default: "5190", value_name: "PORT", help: "its port") port: u16,
     @cli.Command(last_wins: true, default: "", value_name: "NAME", help: "screen name or Pal # to fill in") name: str,
     @cli.Command(last_wins: true, default: "", value_name: "PEM", help: "trust this certificate instead of the system's") cert: str,
@@ -256,7 +256,7 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 100
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         std.sys.Process.ignore_sigpipe()
-        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", VERSION, std.os.args())? } catch { u => return cli.report(u) }
+        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
         let lib: str = lib_dir()
         // Without lib's files the text is the system's and emoji are gaps.

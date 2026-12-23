@@ -2,13 +2,24 @@
 
 All notable changes to the Blood clients for Palscape are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions are these clients' own, not
-Palscape's or Blood's. The terminal client is still at 0.1.0 and the window client at 0.3.0.
+Palscape's or Blood's. Both clients share one from 0.3.1 on; before that, the terminal client stayed
+at 0.1.0.
 
 Add new entries under **Unreleased** as you work, and say which client they're for. When cutting a
-release, rename **Unreleased** to the new version and date, and set the version in that client's
-`package.blood` and in `window/app.blood` or `terminal/main.blood`.
+release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
+`terminal/package.blood` and `window/package.blood`.
 
 ## Unreleased
+
+## [0.3.1] - 2026-12-23
+
+### Changed
+- **palscape.chat is the default server** (both). It was `localhost`, which now needs
+  `--host localhost`, or typing in the window's Server field.
+- **Both clients have the same version number** (both), and the terminal client goes from 0.1.0 to 0.3.1.
+
+### Fixed
+- **The server is told the right version** (both). Both clients always said they were 0.1.0.
 
 ## [0.3.0] - 2026-12-23
 
