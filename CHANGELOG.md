@@ -2,13 +2,15 @@
 
 All notable changes to the Blood clients for Palscape are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The versions are these clients' own, not
-Palscape's or Blood's. The terminal client is still at 0.1.0 and the window client at 0.2.0.
+Palscape's or Blood's. The terminal client is still at 0.1.0 and the window client at 0.3.0.
 
 Add new entries under **Unreleased** as you work, and say which client they're for. When cutting a
 release, rename **Unreleased** to the new version and date, and set the version in that client's
 `package.blood` and in `window/app.blood` or `terminal/main.blood`.
 
 ## Unreleased
+
+## [0.3.0] - 2026-12-23
 
 ### Added
 - **A Windows version** (window). It runs as a native Windows program, drawn with Direct3D 12, and

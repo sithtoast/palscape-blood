@@ -1,6 +1,6 @@
 # Palscape in Blood
 
-A proof of concept: two clients for [Palscape](../palscape) written in
+A proof of concept: two clients for [Palscape](https://palscape.chat) written in
 [Blood](https://github.com/anomalyco/blood) 0.0.20, one for the terminal and one in native
 windows that look like the Mac app. They share everything but the drawing, and speak protocol 2 to an unmodified `palscaped`.
 
@@ -55,8 +55,8 @@ downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, so it nee
 
 ## Try it locally
 
-Start a throwaway server (the image is built from `../palscape` with its own Dockerfile), make an
-account (`agreed` accepts the house rules and the 13+ age check), and sign on with the password `hunter22`:
+The server's source isn't public, so this needs access to it, in `../palscape`. Start a throwaway
+server, make an account (`agreed` accepts the house rules and the 13+ age check), and sign on with the password `hunter22`:
 
 ```bash
 docker build -t palscape-blood-poc-server ../palscape
@@ -73,6 +73,8 @@ default. A self-signed server also needs `--cert <its cert.pem>`.
 
 `./palscape-window --dark` starts in [dark mode](docs/window-dark.png); the menu under your name switches
 too. Closing an IM keeps its conversation, closing a room leaves it, and closing the buddy list quits.
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
 ## What's where
 
@@ -118,3 +120,8 @@ In the window, on Linux:
   windows (it opens X11 ones instead) and Intel graphics (used only if you set
   `MESA_D3D12_DEFAULT_ADAPTER_NAME=Intel`). NVIDIA is untested.
 - `BLOOD_UI_GPU=0` draws on the CPU, and `BLOOD_UI_GPU=show` prints what each window draws with.
+
+## Credits
+
+`tools/ui-gpu.patch` changes code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
+License, Copyright (c) 2026 Anomaly. `vendor.sh` puts the license's full text in `pkg`.
