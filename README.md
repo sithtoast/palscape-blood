@@ -53,18 +53,7 @@ compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.pa
 Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
 downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
 
-## Try it locally
-
-The server's source isn't public, so this needs access to it, in `../palscape`. Start a throwaway
-server, make an account (`agreed` accepts the house rules and the 13+ age check), and sign on with the password `hunter22`:
-
-```bash
-docker build -t palscape-blood-poc-server ../palscape
-docker run -d --rm --name palscape-demo -p 127.0.0.1:15190:5190 palscape-blood-poc-server --insecure --no-geoip
-bash -c 'exec 3<>/dev/tcp/127.0.0.1/15190; echo "{\"register\":{\"name\":\"bloodhound\",\"password\":\"hunter22\",\"avatar\":\"👾\",\"version\":2,\"agreed\":true}}" >&3; head -1 <&3'
-./palscape-window --host localhost --port 15190 --insecure --name bloodhound
-docker stop palscape-demo
-```
+## Run it
 
 The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./palscape-window --name <you>`.
 `--host <server>` picks another. A self-signed server also needs `--cert <its cert.pem>`.
