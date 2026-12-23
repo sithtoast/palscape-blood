@@ -194,7 +194,7 @@ priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
         v.spacer("gap3", .Fill, .Fixed(12.0))
         push_button(p, mut v, "go", if busy { "Connecting…" } else { "Sign On" }, ready, true, .SignOn)
         v.space()
-        v.text("version", "Blood 0.2.0", caption)
+        v.text("version", "Palscape $VERSION · Blood $BLOOD", caption)
         v.spacer("gap4", .Fill, .Fixed(6.0))
     }
     v.key(ui.KeyIn.Enter, ui.Mods {}, .SignOn)

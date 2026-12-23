@@ -245,7 +245,10 @@ priv fn dial(mut a: App, cert: str) -> (Option<pal.Conn>, bool)
 
 /// The folder of fonts and emoji beside the program.
 priv fn lib_dir() -> str needs { std.sys.Process } {
-    try { std.path.join(std.path.parent(std.sys.Process.self_path()?)?, "lib") } catch { _ => "lib" }
+    let me: str = try { std.sys.Process.self_path()? } catch { _ => return "lib" }
+    // `std.path` only splits at "/", which Windows takes too.
+    let at: str = if std.os.target() is .Windows { me.replace("\\", "/") } else { me }
+    try { std.path.join(std.path.parent(at)?, "lib") } catch { _ => "lib" }
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
@@ -253,7 +256,7 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 100
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         std.sys.Process.ignore_sigpipe()
-        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", "0.2.0", std.os.args())? } catch { u => return cli.report(u) }
+        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
         let lib: str = lib_dir()
         // Without lib's files the text is the system's and emoji are gaps.

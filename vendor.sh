@@ -2,13 +2,15 @@
 # Copies the Blood packages this workspace uses into pkg/, from the release that matches the
 # compiler. They can't come from `source: .Blood`: on Linux `ui` only builds as a member of the
 # workspace that uses it (https://github.com/anomalyco/blood/issues/229).
-# Usage: ./vendor.sh [an existing Blood checkout at v0.0.20]
+# Usage: ./vendor.sh [an existing Blood checkout at that release]
+# BLOOD_VERSION picks another release: tools/build-windows.sh needs 0.0.21.
 set -eu
 cd "$(dirname "$0")"
 src=${1:-}
+version=${BLOOD_VERSION:-0.0.20}
 if [ -z "$src" ]; then
     src=$(mktemp -d); trap 'rm -rf "$src"' EXIT
-    git clone -q --depth 1 -b v0.0.20 https://github.com/anomalyco/blood "$src"
+    git clone -q --depth 1 -b "v$version" https://github.com/anomalyco/blood "$src"
 fi
 rm -rf pkg; mkdir pkg
 cp "$src/LICENSE" "$src/THIRD-PARTY-NOTICES.md" pkg/
@@ -18,5 +20,5 @@ for p in android desktop examples inbox ios terminal web; do rm -rf "pkg/ui/$p";
 rm -rf pkg/abi/export_tests
 find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
-# Draws on the GPU under WSL, where Blood's `ui` only finds the CPU.
-git apply tools/ui-gpu.patch
+# Draws on the GPU under WSL, where Blood's `ui` only finds the CPU. It fits 0.0.20 only.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-gpu.patch; fi

@@ -39,6 +39,20 @@ cp ~/.local/blood-ui/local/lib/libwgpu_native.so lib/
 `tools/assets.py CACHE_DIR` makes the fonts, the emoji and `window/widths.blood` again. It downloads
 Inter, Nunito and Noto Color Emoji, and needs Python with fonttools and a Pillow built with Raqm.
 
+### For Windows
+
+![The windows on Windows](docs/windows.png)
+
+```bash
+tools/build-windows.sh
+```
+
+This runs from WSL and leaves `palscape-window.exe` and its `lib` in `src/palscape-blood/app` in your
+Windows home folder, or in the folder you name. It uses Blood 0.0.21, the first release with a Windows
+compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.patch` fits. It needs
+Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
+downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, so it needs no patch.
+
 ## Try it locally
 
 Start a throwaway server (the image is built from `../palscape` with its own Dockerfile), make an
@@ -76,6 +90,15 @@ too. Closing an IM keeps its conversation, closing a room leaves it, and closing
 - Reconnecting. A dropped connection goes back to sign-on.
 - A responsive screen while connecting: it blocks for up to 8 seconds per address.
 - Asking about a new certificate's fingerprint, as the other clients do.
+
+On Windows:
+
+- The terminal client. It waits on the keyboard and the socket together, which Blood can't do there yet.
+- An icon and an installer. A PC without Microsoft's Visual C++ runtime needs that first
+  ([blood#1470](https://github.com/anomalyco/blood/issues/1470)).
+- Errors printed to a console, and `--help`: it's marked as a windowed program so that no console opens.
+- A quick start with `--host localhost` when the server only listens on IPv4: Windows takes 2 seconds to
+  give up on IPv6. Use `127.0.0.1`.
 
 In the window, on Linux:
 

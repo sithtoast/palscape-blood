@@ -71,6 +71,11 @@ pub struct App {
     touched: bool = true,
 }
 
+/// This client's version.
+pub const VERSION: str = "0.2.0"
+/// The compiler it's built with. tools/build-windows.sh puts its own here.
+pub const BLOOD: str = "0.0.20"
+
 pub const AVATARS: [str; 10] = ["😎", "👾", "🐸", "🦊", "🤖", "👻", "🐱", "🌵", "🍕", "💾"]
 pub const ASLEEP: str = "💤"
 pub const WAITING: str = "⏳"
