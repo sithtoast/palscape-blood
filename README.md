@@ -121,7 +121,9 @@ In the window, on Linux:
   `MESA_D3D12_DEFAULT_ADAPTER_NAME=Intel`). NVIDIA is untested.
 - `BLOOD_UI_GPU=0` draws on the CPU, and `BLOOD_UI_GPU=show` prints what each window draws with.
 
-## Credits
+## License
+
+The clients are under the [MIT License](LICENSE).
 
 `tools/ui-gpu.patch` changes code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
 License, Copyright (c) 2026 Anomaly. `vendor.sh` puts the license's full text in `pkg`.
