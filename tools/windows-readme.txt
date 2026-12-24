@@ -3,9 +3,9 @@ Palscape for Windows, written in Blood: @VERSION@
 A proof of concept. Blood is an early pre-alpha, and its authors say its encryption is unaudited.
 Don't use this for anything that matters yet.
 
-1. Unzip the whole folder. Keep "lib" beside palscape-blood.exe.
-2. Open palscape-blood.exe.
-3. Sign on. Server starts as palscape.chat, and you can type another. No account
+1. If you used the installer, open Palscape Blood from the Start menu. If you have the zip, unzip the
+   whole folder, keep "lib" beside palscape-blood.exe, and open that.
+2. Sign on. Server starts as palscape.chat, and you can type another. No account
    yet? Click Get a Screen Name. palscape.chat takes an invite for that.
 
 IMs are encrypted end to end with people whose apps can decrypt them. Nobody has audited that either.
@@ -17,7 +17,8 @@ To fill in your name, make a shortcut and add this after the path in Target:
    --name YourName
 
 - The program isn't signed, so Windows may warn you the first time.
-- If it says VCRUNTIME140.dll is missing, install Microsoft's Visual C++ runtime:
+- If it says VCRUNTIME140.dll is missing, install Microsoft's Visual C++ runtime. The installer does
+  that for you:
   https://aka.ms/vs/17/release/vc_redist.x64.exe
 - It needs 64-bit Windows 10 or 11 and a graphics card with Direct3D 12. It has only been tested on
   Windows 11.

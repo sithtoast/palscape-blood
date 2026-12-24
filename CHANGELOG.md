@@ -9,6 +9,13 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.12.0] - 2026-12-24
+
+### Added
+- **An installer for Windows.** It needs no administrator, puts Palscape Blood in the Start menu, and replaces the
+  version before when you run a newer one. If the PC doesn't have Microsoft's Visual C++ runtime, it gets that too. The
+  zip is still there.
+
 ## [0.11.1] - 2026-12-24
 
 ### Fixed

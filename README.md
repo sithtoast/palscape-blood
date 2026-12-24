@@ -18,9 +18,15 @@ its crypto and TLS are unaudited and not for production. That goes for the encry
 
 ## Download
 
-The [releases page](https://github.com/sithtoast/palscape-blood/releases/latest) has a zip for Windows, with the
-window, and a `tar.gz` for 64-bit Linux, with the window and the terminal. Unpack the whole folder; its
-`README.txt` says what it needs.
+The [releases page](https://github.com/sithtoast/palscape-blood/releases/latest) has an installer and a zip for
+Windows, both with the window, and a `tar.gz` for 64-bit Linux, with the window and the terminal.
+
+The installer (`-setup.exe`) needs no administrator. It puts Palscape Blood in the Start menu, replaces an older
+version it installed, and gets Microsoft's Visual C++ runtime from Microsoft if the PC doesn't have it, which Windows
+does ask about. Uninstalling leaves your settings and keys in `%APPDATA%\Palscape Blood`. It isn't signed, so Windows
+may warn you.
+
+For the zip and the `tar.gz`, unpack the whole folder; its `README.txt` says what it needs.
 
 ## Build
 
@@ -71,7 +77,8 @@ This runs from WSL and leaves `palscape-blood.exe` and its `lib` in `src/palscap
 Windows home folder, or in the folder you name. It uses Blood 0.0.21, the first release with a Windows
 compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.patch` fits. It needs
 Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
-downloads the rest. `tools/pack-windows.sh` then makes the release's zip from it. `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
+downloads the rest. `tools/pack-windows.sh` then makes the release's zip from it, and
+`tools/setup-windows.sh` the installer from the zip's folder, with [Inno Setup](https://jrsoftware.org/isinfo.php). `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
 
 ## Run it
 
@@ -179,8 +186,8 @@ is Blood's own, which its authors say isn't for production.
 On Windows:
 
 - The terminal client. It waits on the keyboard and the socket together, which Blood can't do there yet.
-- An installer. A PC without Microsoft's Visual C++ runtime needs that first
-  ([blood#1470](https://github.com/anomalyco/blood/issues/1470)).
+- A zip that starts on every PC. One without Microsoft's Visual C++ runtime needs that first
+  ([blood#1470](https://github.com/anomalyco/blood/issues/1470)); the installer sees to it.
 - Errors printed to a console, and `--help`: it's marked as a windowed program so that no console opens.
 - A quick start with `--host localhost` when the server only listens on IPv4: Windows takes 2 seconds to
   give up on IPv6. Use `127.0.0.1`.
