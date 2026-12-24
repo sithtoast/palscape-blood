@@ -50,6 +50,7 @@ cp pkg/LICENSE "$dir/$name/licenses/Blood.txt"
 cp pkg/THIRD-PARTY-NOTICES.md "$dir/$name/licenses/Blood-third-party.md"
 cp "$tmp/out/Unicode.txt" "$dir/$name/licenses/"
 for l in mlkem mldsa; do cp "pkg/$l-native/LICENSE" "$dir/$name/licenses/$l-native.txt"; done
+sed -n '/Copyright/,/^ \*\//{s/^ \*\/\{0,1\} \{0,1\}//;p}' pkg/ui/linux/third_party/xdg-toplevel-icon-v1-protocol.c > "$dir/$name/licenses/xdg-toplevel-icon.txt"
 for l in MIT APACHE; do cp "$dir/tools/wgpu-$l.txt" "$dir/$name/licenses/wgpu-native-$l.txt"; done
 sed "s/@VERSION@/$version/" tools/linux-readme.txt > "$dir/$name/README.txt"
 chmod -R u=rwX,go=rX "$dir/$name"

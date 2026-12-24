@@ -1,7 +1,7 @@
 /// `palscape`: a proof-of-concept Palscape client for the terminal.
 Package {
     name: "palscape"
-    version: "0.11.0"
+    version: "0.11.1"
     entry: "palscape.main"
     deps: [
         Dep { name: "pal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

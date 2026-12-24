@@ -187,7 +187,8 @@ On Windows:
 
 In the window, on Linux:
 
-- The icon shows on X11, WSL included. Wayland takes it from an installed `.desktop` file, which there isn't.
+- On Wayland the icon shows on desktops that take one from the program itself, as KDE Plasma does
+  (tried on 6.3). The others, GNOME among them, only look for an installed `.desktop` file, which there isn't.
 - Chinese, Japanese and Korean show as empty boxes: [blood#2861](https://github.com/anomalyco/blood/issues/2861).
   Emoji do too, so the client draws its own pictures. A field you're typing in still shows boxes.
 - Inter stands in for Apple's San Francisco and Nunito for its rounded cut, which only Macs may use.

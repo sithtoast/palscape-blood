@@ -9,6 +9,11 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.11.1] - 2026-12-24
+
+### Fixed
+- **The Palscape icon on KDE** (window, Linux). On Wayland the taskbar and title bar showed a plain Wayland one.
+
 ## [0.11.0] - 2026-12-24
 
 ### Added

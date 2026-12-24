@@ -37,6 +37,8 @@ git apply tools/ui-right-click.patch
 # Desktops know every window as palscape-blood. On Wayland each had its title for a name, so taskbars
 # didn't group them. Linux only, and it fits on top of ui-icon.patch.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi
+# On Wayland the icon goes to the desktop another way. Linux only, and it fits on top of ui-app-id.patch.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-wayland-icon.patch; fi
 
 # ML-KEM and ML-DSA: each release's exact commit, and only the library itself.
 native() {

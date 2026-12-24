@@ -15,6 +15,7 @@ lib/emoji.bin is one line per emoji ("EMOJI OFFSET LENGTH"), an empty line, then
 core/countries.blood gets the names of countries in English, from Unicode's CLDR (Unicode License v3).
 
 lib/icon.argb is icon/palscape-blood.ico as X11 wants it: a width, a height and ARGB pixels per size.
+96 is what KDE asks for; the .ico has no such size, so it comes from the largest.
 """
 import json, os, sys, unicodedata, urllib.request, zlib
 from fontTools.ttLib import TTFont
@@ -113,8 +114,8 @@ print(f"{len(index)} emoji, {len(data) / 1e6:.1f} MB")
 
 ico = Image.open(os.path.join(root, "icon", "palscape-blood.ico"))
 with open(os.path.join(lib, "icon.argb"), "wb") as f:
-    for size in (16, 24, 32, 48, 64):
-        ico.size = (size, size)
-        px = ico.convert("RGBA").tobytes()
+    for size in (16, 24, 32, 48, 64, 96):
+        ico.size = (size, size) if size < 96 else (256, 256)
+        px = ico.convert("RGBA").resize((size, size), Image.LANCZOS).tobytes()
         f.write(size.to_bytes(4, "little") * 2)
         f.write(b"".join(bytes((px[i + 2], px[i + 1], px[i], px[i + 3])) for i in range(0, len(px), 4)))
