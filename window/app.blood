@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Chat(u64) }
+pub enum Win { Main, Rooms, Find, Edit, Chat(u64), Info(u64) }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), Encrypt(bool),
@@ -12,16 +12,53 @@ pub enum Msg {
     OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush,
     Ask(Ask), AnswerEdit(ui.FieldChange), Answer, Never,
     Rooms(bool), Refresh, RoomEdit(ui.FieldChange), Enter(str), EnterTyped,
+    Pop(Popup), Unpop, MoveTo(str), Move(str, str), Block(str, bool), Rename(str), Shift(str, bool), DropGroup(str),
+    Info(str), ShutInfo(u64), Reply(str, bool, bool),
+    /// Opens "Find People" looking for something, or for anyone.
+    Find(str), ShutFind, QueryEdit(ui.FieldChange), Search, OnlineOnly(bool), Country(str), InterestEdit(ui.FieldChange), FindSomeone,
+    /// "Edit My Profile". `Emoji` and `RenameMe` happen at once, the rest when it's saved.
+    EditMe, ShutEdit, NewNameEdit(ui.FieldChange), RenameMe, Emoji(str), LocationEdit(ui.FieldChange), InterestsEdit(ui.FieldChange),
+    MyCountry(str), Set(Setting, bool), SaveMe, Write(Writing),
+    OpenChat(u64), Mute(u64, bool), Join(str, bool), Tick(str), OthersEdit(ui.FieldChange),
     Focus(Win), Quit,
+}
+
+/// The switches in "Edit My Profile".
+@derive(Copy, std.Eq, std.Show)
+pub enum Setting { LastSeen, Listed, RandomChat, HideNames, BuddiesOnly, AskMe }
+
+/// What happens in the box for writing about yourself. Points are from its top left corner.
+@derive(std.Eq, std.Show)
+pub enum Writing { Text(str), Key(ui.KeyIn, ui.Mods), Press { x: f32, y: f32, clicks: u32, extend: bool }, Drag { x: f32, y: f32 }, Let, Wheel(f32), Focus(bool), Start }
+
+/// What the main loop does with the clipboard for that box.
+@derive(Copy, std.Eq, std.Show)
+pub enum Clip { Copy, Cut, Paste }
+
+/// "Edit My Profile" as it stands in its window.
+pub struct Edit {
+    /// The server's copy has filled it in.
+    loaded: bool = false,
+    /// `Editing.saved` when it opened: more than that closes it.
+    saved: u64 = 0,
+    name: ui.TextField,
+    location: ui.TextField,
+    interests: ui.TextField,
+    about: Note,
+    country: str = "",
+    set: Vec<Setting> = [],
+    /// The box for writing has the keyboard, and the pointer is down in it.
+    writing: bool = false,
+    dragging: bool = false,
 }
 
 /// Where the program is with its connection.
 @derive(Copy, std.Eq, std.Show)
 pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
-/// The two small sheets over the buddy list.
+/// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, AddBuddy }
+pub enum Ask { Away, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
 
 /// One conversation's window.
 pub struct Talk {
@@ -55,9 +92,27 @@ pub struct App {
     talks: Vec<Talk> = [],
     rooms_open: bool = false,
     room: ui.TextField,
+    find_open: bool = false,
+    query: ui.TextField,
+    online_only: bool = false,
+    /// The country to look in, as its code, or "" for anywhere.
+    country: str = "",
+    interest: ui.TextField,
+    edit: Option<Edit> = .None,
+    clip: Option<Clip> = .None,
     menu: bool = false,
     ask: Option<Ask> = .None,
+    /// The window `ask` is over.
+    ask_win: Win = .Main,
     answer: ui.TextField,
+    /// Who's ticked for a group chat, and who else is typed in.
+    ticked: Vec<str> = [],
+    others: ui.TextField,
+    /// The group `Ask.Rename` is about.
+    renaming: str = "",
+    popup: Option<Popup> = .None,
+    /// How many menus have opened. Each has its own id, so none starts where another was scrolled to.
+    popups: u64 = 0,
     /// Sections of the buddy list folded shut.
     folded: Vec<str> = [],
     dark: bool = false,
@@ -78,10 +133,17 @@ pub const AVATARS: [str; 10] = ["😎", "👾", "🐸", "🦊", "🤖", "👻", 
 pub const ASLEEP: str = "💤"
 pub const WAITING: str = "⏳"
 pub const OFFLINE: str = "Offline"
+pub const CREW: str = "👥"
+pub const LETTER: str = "📨"
+pub const HUSHED: str = "🔕"
+pub const DICE: str = "🎲"
+pub const SPROUT: str = "🌱"
+/// The group chats' heading, for folding it. Your own groups can't start with a space.
+pub const GROUP_CHATS: str = " group chats"
 
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
-        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}
+        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
         encrypt, dark, zone, book: move book
     }
     a.name.set(name)
@@ -97,9 +159,35 @@ pub fn App.talk_ix(a: App, id: u64) -> Option<u64> {
     for i in 0..a.talks.len() { if a.talks[i].id == id { break .Some(i) } } else { .None }
 }
 
+/// The profile with that id, as an index into `s.infos`.
+pub fn App.info_ix(a: App, id: u64) -> Option<u64> {
+    for i in 0..a.s.infos.len() { if a.s.infos[i].id == id { break .Some(i) } } else { .None }
+}
+
+/// Fills "Edit My Profile" in once our profile is here, and closes it once it's saved.
+priv fn App.fill_edit(mut a: App) {
+    let .Some(was) = a.edit else { return }
+    if a.s.editing.saved > was.saved { a.edit = .None; return }
+    if was.loaded { return }
+    let .Some(mine) = a.s.mine else { return }
+    let e: Edit = was.clone()
+    let p: pal.Profile = mine.clone()
+    e.loaded = true
+    e.location.set(p.location)
+    e.interests.set(std.text.join(p.interests, ", "))
+    e.about.set(a.book, p.about)
+    e.country = match p.country { .Some(c) => c.clone(), .None => "" }
+    e.set = [s for (s, on) in [
+        (Setting.LastSeen, !(p.hide_last_seen ?? false)), (Setting.Listed, p.searchable ?? true), (Setting.RandomChat, p.random_chat ?? false),
+        (Setting.HideNames, p.hide_former_names ?? false), (Setting.BuddiesOnly, (p.messages_from ?? "everyone") == "buddies"), (Setting.AskMe, p.require_authorization ?? false),
+    ] if on]
+    a.edit = .Some(e)
+}
+
 /// Gives every conversation a window's state, opens the ones with something new, and forgets the
 /// ones that ended.
 pub fn App.settle(mut a: App) {
+    a.fill_edit()
     let i: u64 = 0
     while i < a.talks.len() {
         if a.chat_ix(a.talks[i].id) is .None { let _ = a.talks.try_remove(i) } else { i += 1 }
@@ -113,6 +201,8 @@ pub fn App.settle(mut a: App) {
         } else {
             a.talks.push(Talk { id, input: ui.TextField {}, open: room || heard > 0 || c == a.s.active, heard })
         }
+        // What's in an open window is read.
+        if a.s.chats[c].kind is .Group && a.talk_ix(id) is .Some(t) && a.talks[t].open { a.s.look_at(c) }
     }
 }
 
@@ -164,6 +254,32 @@ priv fn group_of(s: pal.State, name: str) -> u64 {
     0
 }
 
+/// Your group chats, newest activity first, as indexes into `s.chats`.
+pub fn group_chats(s: pal.State) -> Vec<u64> {
+    let all: Vec<u64> = [i for i in 1..s.chats.len() if s.chats[i].kind is .Group]
+    all.sort_by { a, b => s.chats[b].group.last_at.cmp(s.chats[a].group.last_at) }
+    all
+}
+
+/// Buddies who could be asked into a group chat, as indexes into `s.buddies`: whoever's on first,
+/// and nobody who's in the one the sheet is about.
+pub fn App.askable(a: App) -> Vec<u64> {
+    let there: Vec<str> = []
+    if a.ask is .Some(Ask.Invite(id)) && a.chat_ix(id) is .Some(c) {
+        for m in a.s.chats[c].group.members { there.push(m.name.clone()) }
+        for m in a.s.chats[c].group.invited { there.push(m.name.clone()) }
+    }
+    // `s.buddies` is in that order.
+    [i for i in 0..a.s.buddies.len() if a.s.buddies[i].pending != .Some(true) && !there.view_of().any(|n| pal.same_name(n, a.s.buddies[i].name))]
+}
+
+/// Everyone picked in the sheet.
+pub fn App.asked(a: App) -> Vec<str> {
+    let out: Vec<str> = a.ticked.clone()
+    for n in pal.names_in(a.others.value) { out.push(n.clone()) }
+    out
+}
+
 /// The directory's headings in the server's order, then the rest, and the rooms under each.
 pub fn directory(s: pal.State) -> Vec<Section> {
     let names: Vec<str> = []
@@ -191,10 +307,16 @@ pub fn standing(p: pal.Presence, now: u64) -> str {
 /// Every emoji `win` may draw now, some of them more than once.
 pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     let out: Vec<str> = []
+    // The sheet for asking people into a group chat shows buddies.
+    if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { out.push(b.avatar.clone()) } }
     match win {
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
             for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
+            for r in a.s.requests { out.push(r.avatar.clone()) }
+            for e in [CREW, LETTER, HUSHED] { out.push(e.clone()) }
+            for c in group_chats(a.s) { collect(a.book, a.s.chats[c].title, mut out) }
+            for q in a.s.invites { collect(a.book, q.title, mut out) }
             if a.s.away is .Some(m) { collect(a.book, m, mut out) }
             for b in a.s.buddies {
                 out.push(b.avatar.clone())
@@ -202,9 +324,37 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
             }
         },
         .Rooms => for r in a.s.rooms { collect(a.book, r.name, mut out); collect(a.book, r.topic, mut out) },
+        .Find => {
+            for e in [DICE, SPROUT] { out.push(e.clone()) }
+            collect(a.book, a.s.finding.said, mut out)
+            for m in a.s.finding.list {
+                out.push(m.avatar.clone())
+                if m.country is .Some(c) { out.push(flag(c)) }
+                collect(a.book, m.about(), mut out)
+            }
+        },
+        .Edit => if a.edit is .Some(e) {
+            for x in AVATARS { out.push(x.clone()) }
+            out.push(a.s.avatar.clone())
+            collect(a.book, e.about.text, mut out)
+        },
+        .Info(id) => {
+            let .Some(i) = a.info_ix(id) else { return out }
+            let .Some(p) = a.s.infos[i].profile else { return out }
+            out.push(p.avatar.clone())
+            let (_, standing) = a.live(p)
+            for t in facts(a, p) { collect(a.book, t, mut out) }
+            for t in p.interests { collect(a.book, t, mut out) }
+            for t in [standing, p.about.clone()] { collect(a.book, t, mut out) }
+        },
         .Chat(id) => {
             let .Some(c) = a.chat_ix(id) else { return out }
             for p in a.s.chats[c].people { out.push(p.avatar.clone()) }
+            if a.s.chats[c].kind is .Group {
+                for e in [ASLEEP, LETTER, HUSHED] { out.push(e.clone()) }
+                for m in a.s.chats[c].group.members { out.push(m.avatar.clone()) }
+                collect(a.book, a.s.chats[c].title, mut out)
+            }
             for l in a.s.chats[c].lines { collect(a.book, if l.kind is .Note { l.text.clone() } else { smile(l.text) }, mut out) }
             if a.buddy(a.s.chats[c].title) is .Some(b) { collect(a.book, a.s.buddies[b].doing(a.s.now), mut out) }
         },

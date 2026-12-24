@@ -1,0 +1,41 @@
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 25820a8..88e4485 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1159,2 +1159,12 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
++                // The right button, as `ui.window.button_from_mods` reads it.
++                if (bp->detail == 3) {
++                    ui_linux_push(s, (HostEvent){
++                        .kind = type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
++                        .mods = 1u << 16,
++                        .a = clamp_fp16(bp->event_x / effective_scale(s)),
++                        .b = clamp_fp16(bp->event_y / effective_scale(s)),
++                        .t_ns = mono_ns(),
++                    });
++                }
+                 if (bp->detail == 1) {
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index a740c2d..c228149 100644
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -1234,3 +1234,18 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+ 
+-        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
++        // The right button, as `ui.window.button_from_mods` reads it.
++        case WM_RBUTTONDOWN:
++        case WM_RBUTTONUP: {
++            float es = effective_scale(s);
++            if (msg == WM_RBUTTONDOWN) SetCapture(hwnd);
++            else if (GetCapture() == hwnd) ReleaseCapture();
++            (void)push_event_shell(s, (HostEvent){
++                .kind = msg == WM_RBUTTONDOWN ? EV_DOWN : EV_UP,
++                .mods = win_current_mods() | (1u << 16),
++                .a = clamp_fp16((double)win_lparam_x(lp) / (double)es),
++                .b = clamp_fp16((double)win_lparam_y(lp) / (double)es),
++                .t_ns = mono_ns(),
++            });
++            return 0;
++        }
++
+         case WM_LBUTTONDOWN: {

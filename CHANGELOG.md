@@ -9,7 +9,45 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
-## Unreleased
+## [0.4.0] - 2026-12-23
+
+### Added
+- **Find People** (both): search the White Pages by name, place or interest. The window opens from the
+  magnifying glass under the buddy list, and can look in one country or only at who's online. Click someone
+  for their profile, right-click for more, or click an interest in a profile to find others who share it.
+  The terminal has `/find WORDS`.
+- **Random Chat** (both), at the bottom of Find People or as `/random INTEREST`: an IM with someone who's
+  online and has opted in.
+- **Edit My Profile** (both): what you write about yourself, your location, country and interests, whether
+  Random Chat can pick you, and who can find you, message you or add you. In the window it's a button on
+  your own profile and in Find People. The terminal has `/profile`; `/profile help` lists what it changes.
+- **Changing your screen name and emoji** (both) while signed on, there or with `/rename` and `/avatar`.
+- **Others see when you're typing** (both), in IMs and group chats, until you send it, empty the box or close
+  the window. Commands don't count.
+- **Group chats** (both), with up to 20 people. In the window they sit atop the buddy list: click + to
+  start one, and answer invitations there. The button on a chat's title strip, or a right-click, invites
+  people, renames it, mutes it or leaves for good. What you missed is there when you sign back on. The
+  terminal has `/group NAME, NAME`, `/accept`, `/decline`, `/invite`, `/name`, `/mute` and `/leave`.
+- **`/who`** (both) lists who's in a room or group chat.
+- **Right-click menus** (window), on buddies, groups, people in a room and the top of an IM: move a buddy
+  to another group, remove or block them, and make, rename, reorder or delete groups.
+- **Get Info** (both): someone's profile, from those menus, the button on an IM, or `/info NAME`. Your own
+  is in the menu under your name.
+- **Blocking** (both), also as `/block NAME` and `/unblock NAME`.
+- **Buddy requests** (both), if your account asks before people can add you. The window asks you, and the
+  terminal takes `/allow NAME` or `/deny NAME`.
+- **`/move NAME to GROUP`** (both).
+
+### Changed
+- **Profiles name the country** (both) instead of giving its two-letter code.
+- **The server logs say "Palscape Blood X.Y.Z" again** (both), as they did before 0.3.2.
+
+### Fixed
+- **When a buddy or someone in your room changes their screen name** (both), an open IM with them follows
+  instead of keeping the old name. The server doesn't announce anyone else's change.
+- **"Is typing…" goes away** (both) after 20 seconds without word, as in the Mac app, instead of staying up
+  when someone walks away from a half-typed message.
+- **A long run of emoji wraps** (window) instead of running off the edge.
 
 ## [0.3.2] - 2026-12-23
 

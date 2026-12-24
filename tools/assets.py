@@ -12,9 +12,11 @@ window/widths.blood gets how wide Inter's letters are, so messages wrap without 
 lib/emoji.bin is one line per emoji ("EMOJI OFFSET LENGTH"), an empty line, then a zlib stream of
 64x64 RGBA for each. Emoji are keyed without variation selectors, and without skin tones.
 
+core/countries.blood gets the names of countries in English, from Unicode's CLDR (Unicode License v3).
+
 lib/icon.argb is icon/palscape-blood.ico as X11 wants it: a width, a height and ARGB pixels per size.
 """
-import os, sys, urllib.request, zlib
+import json, os, sys, unicodedata, urllib.request, zlib
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 from PIL import Image, ImageDraw, ImageFont
@@ -24,6 +26,8 @@ FILES = {
     "NotoColorEmoji.ttf": f"{GH}/googlefonts/noto-emoji/v2.047/fonts/NotoColorEmoji.ttf",
     "OFL-noto-emoji.txt": f"{GH}/googlefonts/noto-emoji/v2.047/fonts/LICENSE",
     "emoji-test.txt": "https://unicode.org/Public/emoji/16.0/emoji-test.txt",
+    "territories.json": f"{GH}/unicode-org/cldr-json/46.0.0/cldr-json/cldr-localenames-full/main/en/territories.json",
+    "UNICODE-LICENSE.txt": f"{GH}/unicode-org/cldr-json/46.0.0/LICENSE",
     "Inter.ttf": f"{GH}/google/fonts/main/ofl/inter/Inter%5Bopsz,wght%5D.ttf",
     "Inter-Italic.ttf": f"{GH}/google/fonts/main/ofl/inter/Inter-Italic%5Bopsz,wght%5D.ttf",
     "OFL-inter.txt": f"{GH}/google/fonts/main/ofl/inter/OFL.txt",
@@ -65,6 +69,19 @@ for source, name, weight in CUTS:
 with open(os.path.join(root, "window", "widths.blood"), "w") as f:
     f.write("/// How far each letter of the window's font moves the pen. Written by tools/assets.py.\n"
             "namespace palscape.window\n\n" + "\n".join(tables))
+
+for folder in (os.path.join(root, "core"), os.path.join(lib, "fonts")):
+    with open(os.path.join(cache, "UNICODE-LICENSE.txt"), "rb") as i, open(os.path.join(folder, "UNICODE-LICENSE.txt"), "wb") as o:
+        o.write(i.read())
+# CLDR also names a few places and groups that aren't ISO 3166-1 countries.
+names = json.load(open(os.path.join(cache, "territories.json"), encoding="utf-8"))["main"]["en"]["localeDisplayNames"]["territories"]
+extra = {"AC", "CP", "CQ", "DG", "EA", "EU", "EZ", "IC", "QO", "TA", "UN", "XA", "XB", "XK", "ZZ"}
+order = sorted((n, c) for c, n in names.items() if len(c) == 2 and c.isalpha() and c not in extra)
+order.sort(key=lambda x: "".join(d for d in unicodedata.normalize("NFD", x[0]) if not unicodedata.combining(d)).casefold())
+with open(os.path.join(root, "core", "countries.blood"), "w", encoding="utf-8") as f:
+    f.write("/// ISO 3166-1 country codes with their English names, by name. Written by tools/assets.py.\n"
+            f"namespace pal\n\npub const COUNTRIES: [(str, str); {len(order)}] = [\n"
+            + "".join(f'    ("{c}", "{n}"),\n' for n, c in order) + "]\n")
 
 glyphs = ImageFont.truetype(os.path.join(cache, "NotoColorEmoji.ttf"), 109, layout_engine=ImageFont.Layout.RAQM)
 index, data, seen = [], bytearray(), set()

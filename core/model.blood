@@ -3,12 +3,13 @@
 namespace pal
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ChatKind { Im, Room }
+pub enum ChatKind { Im, Room, Group }
 
 @derive(Copy, std.Eq, std.Show)
 pub enum LineKind { Mine, Theirs, Auto, Note }
 
-pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64 }
+/// A group chat's lines keep the server's id and order. A note there takes the order of the line before it.
+pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0 }
 
 /// Someone in a room: where they stand, and what's in the balloon over their head.
 pub struct Person {
@@ -28,13 +29,77 @@ pub struct Chat {
     title: str,
     lines: Vec<ChatLine> = [],
     unread: u64 = 0,
-    typing: bool = false,
+    /// Who's typing to us there.
+    typers: Vec<Typer> = [],
+    /// Whether they've been told we're typing, and when they last were.
+    told: bool = false,
+    told_at: u64 = 0,
     people: Vec<Person> = [],
     topic: str = "",
     category: str = "",
     scene: str = "",
-    /// How many messages others have sent here, ever.
+    /// How many times something happened here that should bring up its window, ever.
     heard: u64 = 0,
+    group: Party = Party {},
+}
+
+/// Someone typing, and when they last said so.
+pub struct Typer { name: str, at: u64 }
+
+/// What only a group chat has.
+pub struct Party {
+    /// The server's id for it.
+    id: str = "",
+    /// What its members named it, if they did. `Chat.title` is what to show.
+    name: str = "",
+    members: Vec<GroupMember> = [],
+    invited: Vec<GroupMember> = [],
+    muted: bool = false,
+    last_at: u64 = 0,
+    /// Its history was asked for. That waits until someone looks at it.
+    loaded: bool = false,
+    /// The `seq` we've told the server we read up to.
+    read: u64 = 0,
+}
+
+/// A group chat someone asked you into.
+pub struct Invite { id: str, title: str, from: str }
+
+/// Someone's profile, on its way or here: a "Get Info" window.
+pub struct Info {
+    /// Never used again for another profile, so a window can hold on to it.
+    id: u64,
+    name: str,
+    profile: Option<Profile> = .None,
+    trouble: str = "",
+}
+
+/// What "Find People" found, or why it couldn't.
+pub struct Finding {
+    list: Vec<Member> = [],
+    /// There were more than the server sends.
+    more: bool = false,
+    trouble: str = "",
+    busy: bool = false,
+    /// A search has finished. Before that an empty list means nothing.
+    done: bool = false,
+    /// The search was for anyone at all.
+    everyone: bool = false,
+    /// Random Chat is looking for someone, and what came of it last time.
+    looking: bool = false,
+    said: str = "",
+}
+
+/// How changes to our own profile are going, for the window that makes them.
+pub struct Editing {
+    busy: bool = false,
+    trouble: str = "",
+    /// How many saves have worked, ever.
+    saved: u64 = 0,
+    renaming: bool = false,
+    /// What came of changing the screen name, and whether it worked.
+    said: str = "",
+    renamed: bool = false,
 }
 
 /// What a request was for, so its reply can be matched by `re`.
@@ -45,12 +110,34 @@ pub enum Pending {
     Say { room: str },
     /// Fills `State.rooms` instead of listing them as notes.
     Directory,
+    /// Fills the `State.infos` with this id.
+    Info { id: u64 },
+    /// Lists a profile as notes.
+    Tell { name: str },
+    Block { name: str, on: bool },
+    /// A new group chat, with this many people asked. Joining one asks nobody.
+    Start { asked: u64 },
+    /// Trouble with this goes into the group chat with that id. `text` is a message that was sent.
+    Party { id: str, text: str },
+    /// `tell` lists the answer as notes, for a typed command.
+    Search { tell: bool },
+    Partner { tell: bool },
+    /// Our own profile, for its settings. `tell` answers in notes, for a typed command.
+    Mine { tell: bool },
+    Save { tell: bool },
+    Rename { tell: bool },
+    Avatar { to: str },
     Quiet,
 }
 
 /// Lines kept per conversation.
 priv const MAX_LINES: u64 = 500
 priv const MAX_TEXT: u64 = 4000
+
+/// How often to say again that we're still typing, and how long to believe it of someone else, in
+/// milliseconds. The Mac app's `TypingNotice`.
+priv const TYPING_AGAIN: u64 = 5000
+priv const TYPING_FADES: u64 = 20000
 
 pub struct State {
     online: bool = false,
@@ -63,6 +150,23 @@ pub struct State {
     groups: Vec<Group> = [],
     stats: Option<Stats> = .None,
     rooms: Vec<RoomInfo> = [],
+    /// Who you've blocked, by screen name.
+    blocked: Vec<str> = [],
+    /// Who's waiting for your OK to add you, oldest first.
+    requests: Vec<BuddyRequest> = [],
+    /// Whether the server has group chats.
+    can_group: bool = false,
+    invites: Vec<Invite> = [],
+    /// Whether the server has the White Pages and Random Chat.
+    can_find: bool = false,
+    finding: Finding = Finding {},
+    /// Our own profile, once we've asked.
+    mine: Option<Profile> = .None,
+    editing: Editing = Editing {},
+    infos: Vec<Info> = [],
+    next_info: u64 = 1,
+    /// Seconds east of UTC, for dates in notes.
+    zone: i64 = 0,
     categories: Vec<str> = [],
     /// Milliseconds since 1970, for notes and balloons. Kept current by whoever shows them.
     now: u64 = 0,
@@ -108,7 +212,9 @@ pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str>
 
 /// Adds a note to conversation `i`.
 priv fn note_in(mut s: State, i: u64, move text: str) {
-    add_line(mut s, i, ChatLine { kind: .Note, from: "", text, at: s.now })
+    let n: u64 = s.chats[i].lines.len()
+    let seq: u64 = if n > 0 { s.chats[i].lines[n - 1].seq } else { 0 }
+    add_line(mut s, i, ChatLine { kind: .Note, from: "", text, at: s.now, seq })
 }
 
 /// Adds a note to whatever is on screen.
@@ -140,7 +246,7 @@ priv fn open_chat(mut s: State, kind: ChatKind, title: str) -> u64 {
 pub fn State.show(mut s: State, i: u64) {
     if i >= s.chats.len() { return }
     s.active = i
-    s.chats[i].unread = 0
+    s.look_at(i)
 }
 
 /// Moves to the next (`forward`) or previous conversation, wrapping.
@@ -170,6 +276,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.number = w.number
             s.avatar = w.avatar.clone()
             s.server = w.server.clone()
+            s.can_group = w.capabilities.contains("groupChats")
+            s.can_find = w.capabilities.contains("directory")
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
             if w.motd.len() > 0 { note_in(mut s, 0, w.motd.clone()) }
             note_in(mut s, 0, "Type /help for commands.")
@@ -188,7 +296,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             let body: str = std.json.encode(AckOffline { ids })
             send(mut s, "ackOffline", body, .Quiet)
         },
-        .Typing(t) => if s.find_chat(.Im, t.from) is .Some(i) { s.chats[i].typing = t.is_typing },
+        .Typing(t) => if s.find_chat(.Im, t.from) is .Some(i) { heard_typing(mut s, i, t.from, t.is_typing) },
         .Groups(list) => s.groups = list,
         .Stats(st) => s.stats = .Some(st),
         .Rooms(list, categories) => {
@@ -237,7 +345,103 @@ pub fn State.apply(mut s: State, move f: Frame) {
             add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
             if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
         },
-        .Ok => if why is .Leave { room } {
+        .Profile(p) => match why {
+            .Info { id } => for i in 0..s.infos.len() {
+                if s.infos[i].id == id { s.infos[i].name = p.name.clone(); s.infos[i].trouble = ""; s.infos[i].profile = .Some(p.clone()) }
+            },
+            .Tell { .. } => tell(mut s, p),
+            .Mine { tell } => { if tell { tell_mine(mut s, p) }; s.mine = .Some(p) },
+            .Save { tell } => {
+                if tell { s.note("Saved."); tell_mine(mut s, p) } else { s.editing.busy = false; s.editing.trouble = ""; s.editing.saved += 1 }
+                for i in 0..s.infos.len() { if same_name(s.infos[i].name, p.name) { s.infos[i].profile = .Some(p.clone()) } }
+                s.mine = .Some(p)
+            },
+            _ => (),
+        },
+        .Blocked(list) => {
+            s.blocked = [b.name.clone() for b in list]
+            if why is .Block { name, on } { s.note(if on { "$name is blocked." } else { "$name isn't blocked any more." }) }
+        },
+        .Requests(list) => {
+            for r in list {
+                if s.requests.view_of().any(|q| q.number == r.number) { continue }
+                note_in(mut s, 0, "${r.name} (#${r.number}) would like to add you to their buddy list. /allow ${r.name} or /deny ${r.name}")
+            }
+            s.requests = list
+        },
+        .RequestAnswered(r) => if !r.accepted {
+            // The server already took them off our list.
+            drop_buddy(mut s, r.name)
+            s.alert = "${r.name} didn't accept your buddy request."
+            note_in(mut s, 0, "${r.name} didn't accept your buddy request.")
+        },
+        .GroupChats(list, invitations) => {
+            for g in list { let _ = put_group(mut s, g) }
+            s.invites = []
+            for g in invitations { invited(mut s, g, "") }
+        },
+        .GroupChat(g) => {
+            s.invites = [q.clone() for q in s.invites if q.id != g.id]
+            let i: u64 = put_group(mut s, g)
+            if why is .Start { asked } {
+                s.show(i)
+                s.chats[i].heard += 1
+                let came: u64 = s.chats[i].group.invited.len()
+                if asked > came {
+                    let n: u64 = asked - came
+                    note_in(mut s, i, if n == 1 { "One person couldn't be invited." } else { "$n people couldn't be invited." })
+                }
+            }
+        },
+        .GroupInvite(q) => invited(mut s, q.chat, q.from),
+        .GroupLeft(id) => {
+            s.invites = [q.clone() for q in s.invites if q.id != id]
+            if s.find_group(id) is .Some(i) { close_chat(mut s, i) }
+        },
+        .GroupLine(l) => if s.find_group(l.chat) is .Some(i) {
+            let news: bool = put_line(mut s, i, l)
+            s.chats[i].group.last_at = l.at
+            if news && l.kind == "message" && l.from_number != .Some(s.number) {
+                heard_typing(mut s, i, l.from, false)
+                if !s.chats[i].group.muted { s.chats[i].heard += 1 }
+                if i != s.active { s.chats[i].unread += 1 }
+            }
+            if i == s.active { s.look_at(i) }
+        },
+        .GroupHistory(h) => if s.find_group(h.chat) is .Some(i) {
+            for l in h.messages { let _ = put_line(mut s, i, l) }
+            if i == s.active { s.look_at(i) }
+        },
+        .GroupTyping(t) => if s.find_group(t.chat) is .Some(i) { heard_typing(mut s, i, t.from, t.is_typing) },
+        .Found(r) => {
+            if why is .Search { tell } && tell {
+                if r.list.len() == 0 { s.note("Nobody found.") }
+                for m in r.list { let more: str = m.about(); s.note("${m.name}, Pal #${m.number} (${m.status})${if more.len() > 0 { " $more" } else { "" }}") }
+                if r.more { s.note("There are more. Try a more specific search.") }
+                return
+            }
+            s.finding.busy = false
+            s.finding.done = true
+            s.finding.trouble = ""
+            s.finding.more = r.more
+            s.finding.list = r.list
+        },
+        .Partner(m) => {
+            let said: str = "Matched with ${m.avatar} ${m.name}!"
+            s.finding.looking = false
+            s.finding.said = said.clone()
+            let i: u64 = open_chat(mut s, .Im, m.name)
+            s.chats[i].heard += 1
+            s.show(i)
+            if why is .Partner { tell } && tell { note_in(mut s, i, move said) }
+        },
+        .Renamed(r) => on_renamed(mut s, r, why),
+        .Ok => if why is .Avatar { to } {
+            let me: str = s.me.clone()
+            s.avatar = to.clone()
+            for i in 0..s.infos.len() { if s.infos[i].profile is .Some(p) && same_name(p.name, me) { s.infos[i].profile = .Some(Profile { avatar: to.clone(), ..p.clone() }) } }
+            for c in 1..s.chats.len() { for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, me) { s.chats[c].people[w].avatar = to.clone() } } }
+        } else if why is .Leave { room } {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         },
         .Unknown(_) => (),
@@ -267,6 +471,15 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
             note_in(mut s, i, "Not sent (\"$text\"): ${e.message}")
         },
         .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
+        .Search { tell } => if tell { s.note(e.message.clone()) } else { s.finding.busy = false; s.finding.trouble = e.message.clone() },
+        .Mine { tell } => if tell { s.note(e.message.clone()) } else { s.editing.trouble = e.message.clone() },
+        .Save { tell } => if tell { s.note(e.message.clone()) } else { s.editing.busy = false; s.editing.trouble = e.message.clone() },
+        .Rename { tell } => if tell { s.note(e.message.clone()) } else { s.editing.renaming = false; s.editing.renamed = false; s.editing.said = e.message.clone() },
+        .Partner { tell } => if tell { s.note(e.message.clone()) } else { s.finding.looking = false; s.finding.said = e.message.clone() },
+        .Party { id, text } => if s.find_group(id) is .Some(i) {
+            note_in(mut s, i, if text.len() > 0 { "Not sent (\"$text\"): ${e.message}" } else { e.message.clone() })
+        },
+        .Info { id } => for i in 0..s.infos.len() { if s.infos[i].id == id { s.infos[i].trouble = e.message.clone() } },
         _ => {
             if s.active == 0 { s.alert = e.message.clone() }
             s.note(e.message.clone())
@@ -276,7 +489,7 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
 
 priv fn on_im(mut s: State, m: Im) {
     let i: u64 = open_chat(mut s, .Im, m.from)
-    s.chats[i].typing = false
+    heard_typing(mut s, i, m.from, false)
     let kind: LineKind = if m.auto_response == .Some(true) { .Auto } else { .Theirs }
     add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at })
 }
@@ -325,6 +538,11 @@ pub fn State.submit(mut s: State, typed: str) {
             let body: str = std.json.encode(SendSay { room: to.clone(), text })
             send(mut s, "say", body, .Say { room: to })
         },
+        // It comes back to us like everyone else's.
+        .Group => {
+            let id: str = s.chats[s.active].group.id.clone()
+            send(mut s, "sendToGroupChat", std.json.encode(SendGroupChat { chat: id.clone(), text: text.clone() }), .Party { id, text })
+        },
     }
 }
 
@@ -343,6 +561,460 @@ pub fn State.walk(mut s: State, i: u64, x: f64, y: f64) {
     for p in 0..s.chats[i].people.len() {
         if same_name(s.chats[i].people[p].name, s.me) { walk_to(mut s.chats[i].people[p], x, y) }
     }
+}
+
+// ── buddies, groups and blocking ────────────────────────────────────────────────────────────
+
+pub fn State.is_blocked(s: State, name: str) -> bool { s.blocked.view_of().any(|b| same_name(b, name)) }
+
+priv fn drop_buddy(mut s: State, name: str) {
+    s.buddies = [b.clone() for b in s.buddies if !same_name(b.name, name)]
+    for g in 0..s.groups.len() { s.groups[g].members = [m.clone() for m in s.groups[g].members if !same_name(m, name)] }
+}
+
+pub fn State.block(mut s: State, name: str, on: bool) {
+    send(mut s, if on { "block" } else { "unblock" }, std.json.encode(NameRef { name: name.clone() }), .Block { name: name.clone(), on })
+}
+
+pub fn State.move_buddy(mut s: State, name: str, group: str) {
+    send(mut s, "moveBuddy", std.json.encode(MoveBuddy { name: name.clone(), group: group.clone() }), .Quiet)
+}
+
+pub fn State.add_group(mut s: State, name: str) { send(mut s, "addGroup", std.json.encode(NameRef { name: name.clone() }), .Quiet) }
+pub fn State.remove_group(mut s: State, name: str) { send(mut s, "removeGroup", std.json.encode(NameRef { name: name.clone() }), .Quiet) }
+pub fn State.rename_group(mut s: State, name: str, to: str) {
+    send(mut s, "renameGroup", std.json.encode(RenameGroup { name: name.clone(), to: to.clone() }), .Quiet)
+}
+
+/// Where a group is in the list.
+pub fn State.group_at(s: State, name: str) -> Option<u64> {
+    for i in 0..s.groups.len() { if s.groups[i].name == name { break .Some(i) } } else { .None }
+}
+
+/// Moves a group one place up or down. The reply has the order that counts.
+pub fn State.shift_group(mut s: State, name: str, up: bool) {
+    let .Some(i) = s.group_at(name) else { return }
+    if (up && i == 0) || (!up && i + 1 >= s.groups.len()) { return }
+    let names: Vec<str> = [g.name.clone() for g in s.groups]
+    let other: u64 = if up { i - 1 } else { i + 1 }
+    names[i] = s.groups[other].name.clone()
+    names[other] = name.clone()
+    send(mut s, "reorderGroups", std.json.encode(ReorderGroups { names }), .Quiet)
+}
+
+/// Answers whoever asked to add you, by name.
+pub fn State.answer(mut s: State, name: str, accept: bool, add_back: bool) {
+    let at: Option<u64> = for i in 0..s.requests.len() { if same_name(s.requests[i].name, name) { break .Some(i) } } else { .None }
+    let .Some(i) = at else { s.note("$name isn't waiting for an answer."); return }
+    // By number: they may have changed their name since.
+    let who: str = "${s.requests[i].number}"
+    let _ = s.requests.try_remove(i)
+    send(mut s, "answerBuddyRequest", std.json.encode(AnswerRequest { name: who, accept, add_back }), .Quiet)
+}
+
+// ── group chats ─────────────────────────────────────────────────────────────────────────────
+
+/// What to call a group chat: its name, or everyone else in it.
+pub fn GroupChat.title(g: GroupChat, me: str) -> str {
+    if g.name.len() > 0 { return g.name.clone() }
+    let others: Vec<str> = [m.name.clone() for m in g.members if !same_name(m.name, me)]
+    if others.len() == 0 { "Just you" } else { std.text.join(others, ", ") }
+}
+
+/// The group chat with the server's `id`, as an index into `chats`.
+pub fn State.find_group(s: State, id: str) -> Option<u64> {
+    for i in 1..s.chats.len() {
+        if s.chats[i].kind is .Group && s.chats[i].group.id == id { break .Some(i) }
+    } else { .None }
+}
+
+/// Every group chat you're in has a conversation, open or not. This makes or updates one.
+priv fn put_group(mut s: State, g: GroupChat) -> u64 {
+    let title: str = g.title(s.me)
+    let i: u64 = s.find_group(g.id) ?? s.chats.len()
+    if i == s.chats.len() {
+        let id: u64 = s.next_chat
+        s.next_chat += 1
+        s.chats.push(Chat { id, kind: .Group, title: title.clone(), group: Party { id: g.id.clone() } })
+    }
+    s.chats[i].title = title
+    s.chats[i].unread = g.unread ?? 0
+    s.chats[i].group.name = g.name.clone()
+    s.chats[i].group.members = g.members.clone()
+    s.chats[i].group.invited = match g.invited { .Some(v) => v.clone(), .None => [] }
+    s.chats[i].group.muted = g.muted == .Some(true)
+    s.chats[i].group.last_at = g.last_at ?? s.chats[i].group.last_at
+    if i == s.active { s.look_at(i) }
+    i
+}
+
+priv fn invited(mut s: State, g: GroupChat, from: str) {
+    let title: str = g.title(s.me)
+    if !s.invites.view_of().any(|q| q.id == g.id) {
+        s.note("${if from.len() > 0 { "$from invited you" } else { "You're invited" }} to a group chat: $title. /accept or /decline")
+    }
+    s.invites = [q.clone() for q in s.invites if q.id != g.id]
+    s.invites.push(Invite { id: g.id.clone(), title, from: from.clone() })
+}
+
+/// Files a line where its `seq` belongs. False when it's there already.
+priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
+    if s.chats[i].lines.view_of().any(|x| x.mid == l.id) { return false }
+    let message: bool = l.kind == "message"
+    let kind: LineKind = if !message { .Note } else if l.from_number == .Some(s.number) { .Mine } else { .Theirs }
+    let text: str = match l.kind {
+        "message" => l.text.clone(),
+        "joined" => "${l.from} joined",
+        "left" => "${l.from} left",
+        "declined" => "${l.from} said no thanks",
+        "invited" => "${l.from} invited ${l.target ?? "someone"}",
+        "renamed" => if l.text.len() == 0 { "${l.from} cleared the chat's name" } else { "${l.from} named the chat “${l.text}”" },
+        _ => "${l.from}: ${l.text}",
+    }
+    let at: u64 = s.chats[i].lines.len()
+    while at > 0 && s.chats[i].lines[at - 1].seq > l.seq { at -= 1 }
+    let line = ChatLine { kind, from: if message { l.from.clone() } else { "" }, text, at: l.at, mid: l.id.clone(), seq: l.seq }
+    // `at` is never past the end.
+    try { s.chats[i].lines.insert(at, line)? } catch { std.NotFound => return false }
+    if s.chats[i].lines.len() > MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
+    true
+}
+
+/// Someone can see conversation `i`: nothing in it is unread. A group chat's history is asked for
+/// the first time, and the server learns how far we've read.
+pub fn State.look_at(mut s: State, i: u64) {
+    s.chats[i].unread = 0
+    if !(s.chats[i].kind is .Group) { return }
+    let chat: str = s.chats[i].group.id.clone()
+    if !s.chats[i].group.loaded {
+        s.chats[i].group.loaded = true
+        send(mut s, "getGroupChatHistory", std.json.encode(ChatRef { chat: chat.clone() }), .Party { id: chat.clone(), text: "" })
+    }
+    let n: u64 = s.chats[i].lines.len()
+    let through: u64 = if n > 0 { s.chats[i].lines[n - 1].seq } else { 0 }
+    if through <= s.chats[i].group.read { return }
+    s.chats[i].group.read = through
+    send(mut s, "markGroupChatRead", std.json.encode(MarkRead { chat, through }), .Quiet)
+}
+
+/// Starts a group chat with `members`, screen names or numbers. An empty `name` leaves it without one.
+pub fn State.start_group(mut s: State, name: str, members: Vec<str>) {
+    if !s.can_group { s.note("This server doesn't have group chats."); return }
+    let asked: u64 = members.len()
+    let body: str = std.json.encode(CreateGroupChat { name: if name.len() > 0 { .Some(name.clone()) } else { .None }, members: members.clone() })
+    send(mut s, "createGroupChat", body, .Start { asked })
+}
+
+pub fn State.invite(mut s: State, i: u64, name: str) {
+    let id: str = s.chats[i].group.id.clone()
+    send(mut s, "inviteToGroupChat", std.json.encode(ChatName { chat: id.clone(), name: name.clone() }), .Party { id, text: "" })
+}
+
+/// An empty name goes back to showing everyone's.
+pub fn State.name_group(mut s: State, i: u64, name: str) {
+    let id: str = s.chats[i].group.id.clone()
+    send(mut s, "renameGroupChat", std.json.encode(ChatName { chat: id.clone(), name: name.clone() }), .Party { id, text: "" })
+}
+
+/// A muted group chat's messages don't open its window.
+pub fn State.mute(mut s: State, i: u64, muted: bool) {
+    let id: str = s.chats[i].group.id.clone()
+    send(mut s, "muteGroupChat", std.json.encode(MuteChat { chat: id.clone(), muted }), .Party { id, text: "" })
+}
+
+/// Leaves a group chat for good. The reply closes it.
+pub fn State.leave_group(mut s: State, i: u64) {
+    let id: str = s.chats[i].group.id.clone()
+    send(mut s, "leaveGroupChat", std.json.encode(ChatRef { chat: id.clone() }), .Party { id, text: "" })
+}
+
+/// Joins the group chat with that id, or says no thanks.
+pub fn State.answer_invite(mut s: State, id: str, accept: bool) {
+    s.invites = [q.clone() for q in s.invites if q.id != id]
+    let why: Pending = if accept { Pending.Start { asked: 0 } } else { Pending.Quiet }
+    send(mut s, "answerGroupChatInvite", std.json.encode(AnswerInvite { chat: id.clone(), accept }), why)
+}
+
+/// "3 people · 2 online · 1 invited"
+pub fn Party.count(g: Party) -> str {
+    let on: u64 = 0
+    for m in g.members { if m.online == .Some(true) { on += 1 } }
+    let n: u64 = g.members.len()
+    "$n ${if n == 1 { "person" } else { "people" }} · $on online${if g.invited.len() > 0 { " · ${g.invited.len()} invited" } else { "" }}"
+}
+
+/// Who's typing there, or nothing.
+pub fn Chat.typing_now(c: Chat) -> str {
+    let n: u64 = c.typers.len()
+    if n == 0 { return "" }
+    // An IM's title keeps up when they change their name.
+    let who: str = if c.kind is .Im { c.title.clone() } else { std.text.join([t.name.clone() for t in c.typers], ", ") }
+    "$who ${if n == 1 { "is" } else { "are" }} typing…"
+}
+
+priv fn heard_typing(mut s: State, i: u64, from: str, on: bool) {
+    let typers: Vec<Typer> = [t.clone() for t in s.chats[i].typers if !same_name(t.name, from)]
+    if on { typers.push(Typer { name: from.clone(), at: s.now }) }
+    s.chats[i].typers = typers
+}
+
+/// Whether anyone is typing to us, so whoever shows it should call `fade` now and then.
+pub fn State.typed_to(s: State) -> bool { s.chats.view_of().any(|c| c.typers.len() > 0) }
+
+/// Forgets whoever hasn't said they're typing for a while: they walked away, or their app quit.
+/// True when there was someone.
+pub fn State.fade(mut s: State) -> bool {
+    let any: bool = false
+    for i in 0..s.chats.len() {
+        let still: Vec<Typer> = [t.clone() for t in s.chats[i].typers if s.now < t.at + TYPING_FADES]
+        if still.len() < s.chats[i].typers.len() { any = true; s.chats[i].typers = still }
+    }
+    any
+}
+
+/// What's typed but not sent in conversation `i` changed: tells them when we start, again every few
+/// seconds while it keeps changing, and when it's gone. A command isn't for them, and rooms don't
+/// have this.
+pub fn State.drafting(mut s: State, i: u64, draft: str) {
+    if s.chats[i].kind is .Room { return }
+    let t: str = draft.trim().clone()
+    let on: bool = t.len() > 0 && (!t.starts_with("/") || t.starts_with("//"))
+    if on == s.chats[i].told && (!on || s.now < s.chats[i].told_at + TYPING_AGAIN) { return }
+    s.chats[i].told = on
+    s.chats[i].told_at = s.now
+    if s.chats[i].kind is .Group {
+        let body: str = std.json.encode(SendGroupTyping { chat: s.chats[i].group.id.clone(), is_typing: on })
+        send(mut s, "groupChatTyping", body, .Quiet)
+    } else {
+        let body: str = std.json.encode(SendTyping { to: s.chats[i].title.clone(), is_typing: on })
+        send(mut s, "typing", body, .Quiet)
+    }
+}
+
+/// "amy, Bob" as the names in it.
+pub fn names_in(list: str) -> Vec<str> { [n.trim().clone() for n in list.split(",") if n.trim().len() > 0] }
+
+/// Commands about group chats. False when `word` isn't one.
+priv fn group_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/group" {
+        let who: Vec<str> = names_in(rest)
+        if who.len() == 0 { s.note("Who with? For example: /group n00b, sk8rgrrl") } else { s.start_group("", who) }
+        return true
+    }
+    if word == "/accept" || word == "/decline" {
+        let at: Option<u64> = for q in 0..s.invites.len() { if rest.len() == 0 || same_name(s.invites[q].title, rest) { break .Some(q) } } else { .None }
+        let .Some(q) = at else { s.note(if s.invites.len() == 0 { "You have no invitations." } else { "You have no invitation to $rest." }); return true }
+        let id: str = s.invites[q].id.clone()
+        s.answer_invite(id, word == "/accept")
+        return true
+    }
+    if !(word == "/invite" || word == "/name" || word == "/mute" || word == "/unmute" || word == "/who") { return false }
+    let i: u64 = s.active
+    if word == "/who" && s.chats[i].kind is .Room && i > 0 {
+        s.note("Here: ${std.text.join([p.name.clone() for p in s.chats[i].people], ", ")}")
+        return true
+    }
+    if !(s.chats[i].kind is .Group) { s.note("$word is for group chats. Open one first."); return true }
+    if word == "/who" {
+        let g: Party = s.chats[i].group.clone()
+        s.note("Here: ${std.text.join([if m.online == .Some(true) { m.name.clone() } else { "${m.name} (offline)" } for m in g.members], ", ")}")
+        if g.invited.len() > 0 { s.note("Invited: ${std.text.join([m.name.clone() for m in g.invited], ", ")}") }
+        return true
+    }
+    if word == "/invite" {
+        let who: Vec<str> = names_in(rest)
+        if who.len() == 0 { s.note("Who? For example: /invite n00b") }
+        for n in who { s.invite(i, n) }
+        return true
+    }
+    if word == "/name" { s.name_group(i, rest) } else {
+        s.mute(i, word == "/mute")
+        s.note(if word == "/mute" { "Muted." } else { "Not muted any more." })
+    }
+    true
+}
+
+// ── finding people ──────────────────────────────────────────────────────────────────────────
+
+/// Searches names, places, interests and profiles. No text lists everyone; `country` is a code, or "".
+pub fn State.search(mut s: State, text: str, online_only: bool, country: str, tell: bool = false) {
+    let what = SearchMembers { text: text.trim().clone(), online_only, country: if country.len() > 0 { .Some(country.clone()) } else { .None } }
+    if !tell {
+        s.finding.busy = true
+        s.finding.everyone = what.text.len() == 0 && !online_only && country.len() == 0
+    }
+    send(mut s, "searchMembers", std.json.encode(what), .Search { tell })
+}
+
+/// Asks Random Chat for someone who's on, into `interest` if it isn't empty.
+pub fn State.random_partner(mut s: State, interest: str, tell: bool = false) {
+    let into: str = interest.trim().clone()
+    if !tell { s.finding.looking = true; s.finding.said = "" }
+    send(mut s, "randomPartner", std.json.encode(RandomPartner { interest: if into.len() > 0 { .Some(into) } else { .None } }), .Partner { tell })
+}
+
+
+/// "The Mall · mp3s, dial-up"
+pub fn Member.about(m: Member) -> str {
+    let some: Vec<str> = [m.interests[i].clone() for i in 0..std.num.min(m.interests.len(), 4)]
+    let parts: Vec<str> = [t.clone() for t in [m.location.clone(), std.text.join(some, ", ")] if t.len() > 0]
+    std.text.join(parts, " · ")
+}
+
+/// "US" as "United States". A code it doesn't know stays as it is.
+pub fn country_name(code: str) -> str {
+    for (c, name) in COUNTRIES { if c == code { return name.clone() } }
+    code.clone()
+}
+
+// ── our own profile ─────────────────────────────────────────────────────────────────────────
+
+/// What the server allows, in characters as people count them.
+pub const MAX_ABOUT: u64 = 1024
+
+/// Asks for our own profile, with the settings only we see.
+pub fn State.ask_mine(mut s: State, tell: bool = false) { let me: str = s.me.clone(); send(mut s, "getProfile", std.json.encode(NameRef { name: me }), .Mine { tell }) }
+
+pub fn State.save_profile(mut s: State, edit: ProfileEdit, tell: bool = false) {
+    if !tell { s.editing.busy = true; s.editing.trouble = "" }
+    send(mut s, "setProfile", std.json.encode(edit), .Save { tell })
+}
+
+pub fn State.rename_me(mut s: State, to: str, tell: bool = false) {
+    if !tell { s.editing.renaming = true; s.editing.said = "" }
+    send(mut s, "rename", std.json.encode(NameRef { name: to.trim().clone() }), .Rename { tell })
+}
+
+pub fn State.set_avatar(mut s: State, to: str) { send(mut s, "setAvatar", std.json.encode(NewAvatar { avatar: to.clone() }), .Avatar { to: to.clone() }) }
+
+/// Someone, maybe us, has a new screen name: everything kept under the old one moves.
+priv fn on_renamed(mut s: State, r: Renamed, why: Pending) {
+    let mine: bool = r.number == s.number
+    let news: bool = !same_name(r.from, r.to)
+    let known: str = "${r.from} is now known as ${r.to}."
+    for i in 0..s.buddies.len() { if same_name(s.buddies[i].name, r.from) { s.buddies[i].name = r.to.clone() } }
+    sort_buddies(mut s)
+    for g in 0..s.groups.len() { s.groups[g].members = [if same_name(m, r.from) { r.to.clone() } else { m.clone() } for m in s.groups[g].members] }
+    s.blocked = [if same_name(b, r.from) { r.to.clone() } else { b.clone() } for b in s.blocked]
+    for i in 0..s.infos.len() {
+        if !same_name(s.infos[i].name, r.from) { continue }
+        s.infos[i].name = r.to.clone()
+        if s.infos[i].profile is .Some(p) { s.infos[i].profile = .Some(Profile { name: r.to.clone(), ..p.clone() }) }
+    }
+    if mine { s.me = r.to.clone() }
+    let taken: bool = news && s.find_chat(.Im, r.to) is .Some(_)
+    for c in 1..s.chats.len() {
+        if s.chats[c].kind is .Im && same_name(s.chats[c].title, r.from) && !taken {
+            s.chats[c].title = r.to.clone()
+            if news { note_in(mut s, c, known.clone()) }
+        }
+        let here: bool = false
+        for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, r.from) { s.chats[c].people[w].name = r.to.clone(); here = true } }
+        if here && news { note_in(mut s, c, known.clone()) }
+        if s.chats[c].kind is .Group {
+            for m in 0..s.chats[c].group.members.len() { if same_name(s.chats[c].group.members[m].name, r.from) { s.chats[c].group.members[m].name = r.to.clone() } }
+            for m in 0..s.chats[c].group.invited.len() { if same_name(s.chats[c].group.invited[m].name, r.from) { s.chats[c].group.invited[m].name = r.to.clone() } }
+            let g = GroupChat { id: "", name: s.chats[c].group.name.clone(), members: s.chats[c].group.members.clone() }
+            s.chats[c].title = g.title(s.me)
+        }
+    }
+    if !mine { return }
+    if s.mine is .Some(p) { s.mine = .Some(Profile { name: r.to.clone(), ..p.clone() }) }
+    let said: str = "You're now ${r.to}."
+    if why is .Rename { tell } && !tell { s.editing.renaming = false; s.editing.renamed = true; s.editing.said = said } else { s.note(said) }
+}
+
+/// Our own settings as notes.
+priv fn tell_mine(mut s: State, p: Profile) {
+    s.note("about: ${if p.about.len() > 0 { p.about.clone() } else { "(nothing)" }}")
+    s.note("location: ${if p.location.len() > 0 { p.location.clone() } else { "(nothing)" }}   country: ${match p.country { .Some(c) => country_name(c), .None => "none" }}")
+    s.note("interests: ${if p.interests.len() > 0 { std.text.join(p.interests, ", ") } else { "(none)" }}")
+    s.note("random: ${on_off(p.random_chat ?? false)}   listed: ${on_off(p.searchable ?? true)}   lastseen: ${on_off(!(p.hide_last_seen ?? false))}   oldnames: ${on_off(!(p.hide_former_names ?? false))}")
+    s.note("messages: ${if (p.messages_from ?? "everyone") == "buddies" { "buddies" } else { "anyone" }}   ask: ${on_off(p.require_authorization ?? false)}")
+}
+
+priv fn on_off(b: bool) -> str { if b { "on" } else { "off" } }
+
+/// "United States" or "us" as "US", "none" as "", or nothing for a place it doesn't know.
+pub fn country_code(typed: str) -> Option<str> {
+    let t: str = std.text.lower(typed.trim())
+    if t.len() == 0 || t == "none" { return .Some("") }
+    for (c, name) in COUNTRIES { if std.text.lower(c) == t || std.text.lower(name) == t { return .Some(c.clone()) } }
+    .None
+}
+
+/// Commands about ourselves. False when `word` isn't one.
+priv fn own_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/rename" { if rest.len() == 0 { s.note("To what? For example: /rename n00b") } else { s.rename_me(rest, true) }; return true }
+    if word == "/avatar" { if rest.len() == 0 { s.note("Which emoji? For example: /avatar 🐸") } else { s.set_avatar(rest) }; return true }
+    if word != "/profile" { return false }
+    if rest.len() == 0 { s.ask_mine(true); return true }
+    let (what, to) = split_word(rest)
+    let e = ProfileEdit {}
+    if what == "about" { e.about = .Some(to.replace("\\n", "\n")) }
+    else if what == "location" { e.location = .Some(to.clone()) }
+    else if what == "interests" { e.interests = .Some(names_in(to)) }
+    else if what == "country" {
+        let .Some(code) = country_code(to) else { s.note("There's no country called $to here. /profile country none shows none."); return true }
+        e.country = .Some(code)
+    }
+    else if what == "messages" && (to == "anyone" || to == "buddies") { e.messages_from = .Some(if to == "buddies" { "buddies" } else { "everyone" }) }
+    else if to == "on" || to == "off" {
+        let on: bool = to == "on"
+        if what == "random" { e.random_chat = .Some(on) }
+        else if what == "listed" { e.searchable = .Some(on) }
+        else if what == "lastseen" { e.hide_last_seen = .Some(!on) }
+        else if what == "oldnames" { e.hide_former_names = .Some(!on) }
+        else if what == "ask" { e.require_authorization = .Some(on) }
+        else { for h in PROFILE_HELP { s.note(h.clone()) }; return true }
+    }
+    else { for h in PROFILE_HELP { s.note(h.clone()) }; return true }
+    s.save_profile(e, true)
+    true
+}
+
+priv const PROFILE_HELP: [str; 7] = [
+    "/profile                  show yours, with its settings",
+    "/profile about TEXT       \\n starts a new line    /profile location TEXT",
+    "/profile interests A, B   up to 10                /profile country NAME, or none",
+    "/profile random on|off    let Random Chat pick you",
+    "/profile listed on|off    be in the White Pages   /profile lastseen on|off   show when you were on",
+    "/profile messages anyone|buddies  who can IM you  /profile ask on|off  OK who adds you",
+    "/profile oldnames on|off  show names you've had to people who don't have you as a buddy",
+]
+
+/// Asks for someone's profile and gives its `Info.id`. Asking again refreshes it.
+pub fn State.ask_info(mut s: State, name: str) -> u64 {
+    let at: Option<u64> = for i in 0..s.infos.len() { if same_name(s.infos[i].name, name) { break .Some(i) } } else { .None }
+    let id: u64 = match at {
+        .Some(i) => s.infos[i].id,
+        .None => {
+            let id: u64 = s.next_info
+            s.next_info += 1
+            s.infos.push(Info { id, name: name.clone() })
+            id
+        },
+    }
+    send(mut s, "getProfile", std.json.encode(NameRef { name: name.clone() }), .Info { id })
+    id
+}
+
+pub fn State.close_info(mut s: State, id: u64) {
+    for i in 0..s.infos.len() { if s.infos[i].id == id { let _ = s.infos.try_remove(i); return } }
+}
+
+/// A profile as notes, for the terminal.
+priv fn tell(mut s: State, p: Profile) {
+    s.note("${p.name}, Pal #${p.number}: ${p.standing(s.now)}")
+    let more: Vec<str> = []
+    if p.member_since > 0 { more.push("member since ${month_year(p.member_since, s.zone)}") }
+    if p.location.len() > 0 { more.push(p.location.clone()) }
+    if p.country is .Some(c) { more.push(country_name(c)) }
+    if more.len() > 0 { s.note(std.text.join(more, " · ")) }
+    if p.interests.len() > 0 { s.note("Interests: ${std.text.join(p.interests, ", ")}") }
+    if p.former_names is .Some(old) { for f in old { s.note("Was ${f.name} until ${month_year(f.until, s.zone)}") } }
+    s.note(if p.about.len() > 0 { p.about.clone() } else { "No profile yet." })
+    if p.page is .Some(at) { s.note("Page: $at") }
 }
 
 priv fn command(mut s: State, t: str) {
@@ -370,28 +1042,60 @@ priv fn command(mut s: State, t: str) {
         let i: u64 = s.active
         if i == 0 { s.note("This one stays open."); return }
         if s.chats[i].kind is .Im { close_chat(mut s, i); return }
+        if s.chats[i].kind is .Group {
+            if word == "/leave" { s.leave_group(i) } else { s.note("A group chat stays in the list until you /leave it for good.") }
+            return
+        }
         let room: str = s.chats[i].title.clone()
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if !(word == "/im" || word == "/join" || word == "/add" || word == "/remove") {
+    if group_command(mut s, word, rest) || own_command(mut s, word, rest) { return }
+    if word == "/find" || word == "/random" {
+        if !s.can_find { s.note("This server doesn't have a member search.") }
+        else if word == "/find" { s.search(rest, false, "", true) }
+        else { s.random_partner(rest, true) }
+        return
+    }
+    let who: bool = word == "/info" || word == "/block" || word == "/unblock" || word == "/move" || word == "/allow" || word == "/deny"
+    if !(who || word == "/im" || word == "/join" || word == "/add" || word == "/remove") {
         s.note("There's no $word command. Try /help.")
         return
     }
     if rest.len() == 0 { s.note("Who or where? For example: $word n00b"); return }
     if word == "/im" { let i: u64 = open_chat(mut s, .Im, rest); s.show(i); return }
     if word == "/join" { send(mut s, "join", std.json.encode(RoomRef { room: rest.clone() }), .Join { room: rest }); return }
+    if word == "/info" { send(mut s, "getProfile", std.json.encode(NameRef { name: rest.clone() }), .Tell { name: rest }); return }
+    if word == "/block" || word == "/unblock" { s.block(rest, word == "/block"); return }
+    if word == "/allow" || word == "/deny" { s.answer(rest, word == "/allow", false); return }
+    if word == "/move" {
+        // Names and groups may both have spaces in them.
+        let parts: Vec<str> = [w.clone() for w in rest.split(" to ")]
+        if parts.len() < 2 { s.note("For example: /move n00b to Family"); return }
+        let group: str = rest[parts[0].len() + 4..].trim().clone()
+        s.move_buddy(parts[0].trim(), group)
+        return
+    }
     if word == "/add" { send(mut s, "addBuddy", std.json.encode(NameRef { name: rest }), .Quiet); return }
-    s.buddies = [b.clone() for b in s.buddies if !same_name(b.name, rest)]
+    drop_buddy(mut s, rest)
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 8] = [
+priv const HELP: [str; 17] = [
     "/im NAME       open an IM",
     "/join ROOM     join a chat room, or make one",
     "/rooms         list the rooms",
-    "/leave         leave this room or close this IM",
+    "/leave         leave this room or group chat, or close this IM",
+    "/group NAME, NAME   start a group chat",
+    "/accept        join the one you're invited to    /decline  say no thanks",
+    "/invite NAME   ask someone in   /name NAME   /mute   /who",
     "/add NAME      add a buddy    /remove NAME  remove one",
+    "/info NAME     read a profile",
+    "/profile       your own, with its settings    /profile help  how to change them",
+    "/rename NAME   change your screen name        /avatar EMOJI  change your emoji",
+    "/find WORDS    search for people /random INTEREST  meet someone new",
+    "/block NAME    ignore someone /unblock NAME stop",
+    "/move NAME to GROUP  put a buddy in another group",
     "/away MESSAGE  go away        /back         come back",
     "/quit          sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up and Page Down scroll.",
@@ -406,6 +1110,39 @@ pub fn hhmm(at_ms: u64, zone: i64) -> str {
     let h: i64 = day / 3600
     let m: i64 = (day % 3600) / 60
     "${h / 10}${h % 10}:${m / 10}${m % 10}"
+}
+
+priv const MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+]
+
+/// "July 2026" in the zone `zone` seconds east of UTC.
+pub fn month_year(at_ms: u64, zone: i64) -> str {
+    // Days to a date, by Howard Hinnant's civil_from_days, for days since 1970.
+    let z: i64 = ((at_ms / 1000).to_i64() + zone) / 86400 + 719468
+    let era: i64 = z / 146097
+    let doe: i64 = z % 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let mp: i64 = (5 * (doe - (365 * yoe + yoe / 4 - yoe / 100)) + 2) / 153
+    let m: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y: i64 = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    "${MONTHS[(m - 1).to_u64()]} $y"
+}
+
+/// "3 hours ago".
+pub fn ago(at: u64, now: u64) -> str {
+    let m: u64 = if now > at { (now - at) / 60000 } else { 0 }
+    if m < 1 { return "just now" }
+    let (n, unit): (u64, str) = if m < 60 { (m, "minute") } else if m < 1440 { (m / 60, "hour") } else if m < 43200 { (m / 1440, "day") } else if m < 525600 { (m / 43200, "month") } else { (m / 525600, "year") }
+    "$n $unit${if n == 1 { "" } else { "s" }} ago"
+}
+
+/// Whether they're on, or when they last were.
+pub fn Profile.standing(p: Profile, now: u64) -> str {
+    if p.status == "online" { return "Online now" }
+    if p.status == "idle" { return "Idle" }
+    if p.status == "away" { return if p.away_message is .Some(m) { "Away: $m" } else { "Away" } }
+    if p.last_seen is .Some(at) { "Last seen ${ago(at, now)}" } else { "Offline" }
 }
 
 /// Applies every whole line in `rx`. False when the server sent something no client should accept.

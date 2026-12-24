@@ -91,3 +91,24 @@ test "wrapping loses no words" (seed: u64, mut random: std.Tape) {
     let back: Vec<str> = [r.text.trim().clone() for r in wrap_chat(c, 24 + random.pick(40), 0)]
     assert std.text.join(back, " ").trim() == text
 }
+
+test "only the conversation being typed in hears of it" {
+    let a = app()?
+    a.s.submit("/im amy")
+    a.s.submit("/im Bob")
+    a.tell_typing()
+    a.s.outbox.clear()
+    let _ = press(mut a, 'h')
+    a.tell_typing()
+    a.tell_typing()
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"typing\":{\"to\":\"Bob\",\"isTyping\":true}")
+    a.s.show(1)
+    a.tell_typing()
+    assert a.s.outbox.len() == 2 && a.s.outbox[1].contains("\"typing\":{\"to\":\"Bob\",\"isTyping\":false}")
+    let _ = press(mut a, 'i')
+    a.tell_typing()
+    assert a.s.outbox.len() == 3 && a.s.outbox[2].contains("\"typing\":{\"to\":\"amy\",\"isTyping\":true}")
+    let _ = press(mut a, terminal.KEY_ENTER)
+    a.tell_typing()
+    assert a.s.outbox.len() == 5 && a.s.outbox[3].contains("\"im\":{\"to\":\"amy\"") && a.s.outbox[4].contains("\"isTyping\":false")
+}

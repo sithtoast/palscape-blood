@@ -1,0 +1,142 @@
+/// The menus a right-click opens, with the Mac app's choices (BuddyViews.swift, RoomViews.swift),
+/// and the sheet that asks about a buddy request (SafetyViews.swift).
+namespace palscape.window
+
+/// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
+@derive(std.Eq, std.Show)
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry }
+
+/// A menu open in one window, with its corner where the pointer was.
+@derive(std.Eq, std.Show)
+pub struct Popup { win: Win, of: Subject, x: f32, y: f32 }
+
+/// One choice. One with no text is a line between the others.
+pub struct Item { text: str, on: bool = true, msg: Msg }
+
+priv const MENU_W: f32 = 196.0
+
+pub fn items(a: App, of: Subject) -> Vec<Item> {
+    let line = Item { text: "", msg: Msg.Never }
+    match of {
+        .Buddy(name) => [
+            Item { text: "Send Instant Message", msg: Msg.OpenIm(name.clone()) },
+            Item { text: "Get Info", msg: Msg.Info(name.clone()) },
+            Item { text: "Move to…", on: a.s.groups.len() > 1, msg: Msg.MoveTo(name.clone()) },
+            line.clone(), blocking(a, name),
+            Item { text: "Remove Buddy", msg: Msg.Command("/remove $name") },
+        ],
+        .MoveTo(name) => [Item { text: g.name.clone(), on: !g.members.view_of().any(|m| pal.same_name(m, name)), msg: Msg.Move(name.clone(), g.name.clone()) } for g in a.s.groups],
+        .Group(name) => {
+            let at: u64 = a.s.group_at(name) ?? 0
+            let n: u64 = a.s.groups.len()
+            let empty: bool = at < n && a.s.groups[at].members.len() == 0
+            [
+                Item { text: "Rename Group…", msg: Msg.Rename(name.clone()) },
+                Item { text: "Move Up", on: at > 0, msg: Msg.Shift(name.clone(), true) },
+                Item { text: "Move Down", on: at + 1 < n, msg: Msg.Shift(name.clone(), false) },
+                line.clone(),
+                Item { text: "New Group…", msg: Msg.Ask(.NewGroup) },
+                Item { text: "Delete Group", on: empty && n > 1, msg: Msg.DropGroup(name.clone()) },
+            ]
+        },
+        .Chat(id) => {
+            let .Some(c) = a.chat_ix(id) else { return [] }
+            let muted: bool = a.s.chats[c].group.muted
+            let open: bool = if a.talk_ix(id) is .Some(t) { a.talks[t].open } else { false }
+            [
+                Item { text: "Open", on: !open, msg: Msg.OpenChat(id) },
+                Item { text: "Invite Someone…", msg: Msg.Ask(.Invite(id)) },
+                Item { text: "Rename…", msg: Msg.Ask(.RenameChat(id)) },
+                Item { text: if muted { "Unmute Notifications" } else { "Mute Notifications" }, msg: Msg.Mute(id, !muted) },
+                line.clone(),
+                Item { text: "Leave Group Chat", msg: Msg.Leave(id) },
+            ]
+        },
+        .Country => {
+            let out: Vec<Item> = [Item { text: "Anywhere", on: a.country.len() > 0, msg: Msg.Country("") }, line.clone()]
+            for (code, name) in pal.COUNTRIES { out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: a.country != code, msg: Msg.Country(code.clone()) }) }
+            out
+        },
+        .MyCountry => {
+            let now: str = if a.edit is .Some(e) { e.country.clone() } else { "" }
+            let out: Vec<Item> = [Item { text: "Not shown", on: now.len() > 0, msg: Msg.MyCountry("") }, line.clone()]
+            for (code, name) in pal.COUNTRIES { out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: now != code, msg: Msg.MyCountry(code.clone()) }) }
+            out
+        },
+        .Person(name) => {
+            if pal.same_name(name, a.s.me) { return [Item { text: "Get Info", msg: Msg.Info(name.clone()) }] }
+            [
+                Item { text: "Send Instant Message", msg: Msg.OpenIm(name.clone()) },
+                Item { text: "Get Info", msg: Msg.Info(name.clone()) },
+                Item { text: "Add Buddy", on: a.buddy(name) is .None, msg: Msg.Command("/add $name") },
+                line.clone(), blocking(a, name),
+            ]
+        },
+    }
+}
+
+priv fn blocking(a: App, name: str) -> Item {
+    let is: bool = a.s.is_blocked(name)
+    Item { text: if is { "Unblock" } else { "Block" }, msg: Msg.Block(name.clone(), !is) }
+}
+
+/// Opens `of`'s menu when the node just drawn is right-clicked.
+pub fn menu_for(mut v: ui.View<Msg>, win: Win, of: Subject) {
+    v.on_input() { move e => match e.kind {
+        .Down { button, .. } => if button == ui.Button.Right { .Send(.Pop(Popup { win, of: of.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y })) } else { .Pass },
+        _ => .Pass,
+    } }
+}
+
+pub fn popup(a: App, p: Pen, up: Popup, mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 6.0
+        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3
+    })
+    let all: Vec<Item> = items(a, up.of)
+    let tall: f32 = 10.0
+    for it in all { tall += if it.text.len() > 0 { 22.0 } else { 11.0 } }
+    // All of it stays in the window. The countries stay under their button, and scroll.
+    let room: f32 = v.height() - 8.0 - if up.of is .Country | .MyCountry { up.y } else { 0.0 }
+    let h: f32 = std.num.min(tall, std.num.max(room, 32.0))
+    let x: f32 = std.num.max(std.num.min(up.x, v.width() - MENU_W - 4.0), 0.0)
+    let y: f32 = std.num.max(std.num.min(up.y, v.height() - h - 4.0), 0.0)
+    v.stack("popup", ui.Box { h: .Fill, style: over }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Unpop)
+        v.col("away", ui.Box.fill()) { mut v => v.on_click(.Unpop); v.space() }
+        v.on_input() { move e => match e.kind { .Down { button, .. } => if button == ui.Button.Right { .Send(.Unpop) } else { .Pass }, _ => .Pass } }
+        v.col("at", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+            v.scroll("card${a.popups}", ui.Box { w: .Fixed(MENU_W), h: .Fixed(h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
+                for i in 0..all.len() {
+                    if all[i].text.len() == 0 { v.col_ix(i, ui.Box { h: .Fixed(11.0), pad: ui.Insets.xy(8.0, 5.0) }) { mut v => rule(p, mut v, "r") }; continue }
+                    v.col_ix(i, ui.Box { h: .Fixed(22.0) }) { mut v => choice(p, mut v, "c", all[i].text, all[i].on, all[i].msg.clone()) }
+                }
+            }
+        }
+    }
+}
+
+/// "n00b (#10002) would like to add you to their buddy list." The one who's waited longest.
+pub fn request_sheet(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let r = a.s.requests[0]
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
+    v.col("request", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(244.0), gap: 10.0, align: .Center, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            emoji(a, p, mut v, "face", r.avatar, 44.0)
+            v.text_box("who", "${r.name} (#${r.number}) would like to add you to their buddy list.", .Fill, .Hug, bold)
+            v.text_box("means", "If you allow it, they'll see when you're online and away.", .Fill, .Hug, caption)
+            push_button(p, mut v, "both", "Allow & Add Back", true, true, .Reply(r.name.clone(), true, true))
+            v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                push_button(p, mut v, "no", "Deny", true, false, .Reply(r.name.clone(), false, false))
+                push_button(p, mut v, "yes", "Allow", true, false, .Reply(r.name.clone(), true, false))
+            }
+            if a.s.requests.len() > 1 { v.text_box("more", "${a.s.requests.len() - 1} more waiting", .Fill, .Hug, caption) }
+        }
+    }
+}

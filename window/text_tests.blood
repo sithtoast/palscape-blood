@@ -62,3 +62,11 @@ test "emoticons turn into emoji only as whole words" {
 test "times read like the Mac's" {
     assert clock(0, 0) == "12:00 AM" && clock(63360000, 0) == "5:36 PM" && clock(0, -3600) == "11:00 PM"
 }
+
+test "a run of emoji wraps too" {
+    let b = small_book()
+    let rows = wrap(b, "wow ${"👾".repeat(40)}", 13.0, REGULAR, 100.0, 30.0)
+    let n: u64 = 0
+    for r in rows { assert r.w <= 100.0; for p in r.pieces { if p.emoji { n += 1 } } }
+    assert n == 40 && rows.len() == 8
+}

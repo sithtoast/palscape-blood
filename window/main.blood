@@ -21,6 +21,12 @@ priv const STATS_MS: u64 = 60000
 /// What a click, a key or a typed character does. Pure: the main loop does the talking.
 pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     a.touched = true
+    let from: Win = if a.popup is .Some(up) { up.win } else { .Main }
+    // Any choice closes an open menu, and typing goes on in the conversation it was over.
+    if a.popup is .Some(up) && !(m is .Pop(_) | .MoveTo(_) | .Never | .Focus(_) | .Scroll(_, _)) {
+        if up.win is .Chat(_) { cmds.focus(input_id()) }
+        a.popup = .None
+    }
     match move m {
         .NameEdit(c) => { let _ = a.name.apply_change(c) },
         .PasswordEdit(c) => { let _ = a.password.apply_change(c) },
@@ -34,7 +40,12 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             a.s.problem = ""
             a.stage = .Asked
         },
-        .Edit(id, c) => if a.talk_ix(id) is .Some(t) { let _ = a.talks[t].input.apply_change(c) },
+        .Edit(id, c) => if a.talk_ix(id) is .Some(t) {
+            let was: str = a.talks[t].input.value.clone()
+            let _ = a.talks[t].input.apply_change(c)
+            // Selecting comes here too, and isn't typing.
+            if a.talks[t].input.value != was { drafting(mut a, id) }
+        },
         .Submit(id) => submit(mut a, id),
         .Scroll(id, dy) => if a.talk_ix(id) is .Some(t) {
             a.talks[t].scroll = std.num.min(std.num.max(a.talks[t].scroll + dy, 0.0), a.talks[t].most())
@@ -46,7 +57,8 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         // An IM's window can close and come back; a room's window is the room.
         .Shut(id) => if a.chat_ix(id) is .Some(c) {
             if a.s.chats[c].kind is .Room { type_in(mut a, id, "/leave") }
-            else if a.talk_ix(id) is .Some(t) { a.talks[t].open = false }
+            else if a.talk_ix(id) is .Some(t) { a.talks[t].open = false; a.s.drafting(c, "") }
+            if a.ask_win == .Chat(id) { a.ask = .None }
         },
         .Leave(id) => type_in(mut a, id, "/leave"),
         .OpenIm(name) => {
@@ -59,25 +71,90 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fold(name) => {
             if a.folded.contains(name) { a.folded = [f.clone() for f in a.folded if f != name] } else { a.folded.push(name) }
         },
-        .Menu(up) => { a.menu = up; a.ask = .None },
+        .Menu(up) => { a.menu = up; close_sheet(mut a, mut cmds) },
         .Command(c) => { a.menu = false; a.s.show(0); a.s.submit(c) },
         .Dark(want) => { a.dark = want; a.menu = false },
         .Hush => a.s.alert = "",
         .Ask(what) => {
             a.menu = false
             a.ask = .Some(what)
-            a.answer.set(if what is .Away { "brb, microwaving a hot pocket" } else { "" })
-            cmds.focus(answer_id())
+            a.ask_win = from
+            a.ticked = []
+            a.others.set("")
+            a.answer.set(match what {
+                .Away => "brb, microwaving a hot pocket",
+                .Rename => a.renaming.clone(),
+                .RenameChat(id) => if a.chat_ix(id) is .Some(c) { a.s.chats[c].group.name.clone() } else { "" },
+                _ => "",
+            })
+            cmds.focus(if what is .Invite(_) { others_id() } else { answer_id() })
         },
+        .Tick(name) => {
+            if a.ticked.contains(name) { a.ticked = [t.clone() for t in a.ticked if t != name] } else { a.ticked.push(name) }
+        },
+        .OthersEdit(c) => { let _ = a.others.apply_change(c) },
         .AnswerEdit(c) => { let _ = a.answer.apply_change(c) },
         .Answer => {
             let said: str = a.answer.value.trim().clone()
             let .Some(what) = a.ask else { return }
-            if said.len() == 0 { return }
-            a.ask = .None
+            let asked: Vec<str> = a.asked()
+            if !a.ready(what) { return }
+            close_sheet(mut a, mut cmds)
             a.s.show(0)
-            a.s.submit(if what is .Away { "/away $said" } else { "/add $said" })
+            match what {
+                .Away => a.s.submit("/away $said"),
+                .AddBuddy => a.s.submit("/add $said"),
+                .NewGroup => a.s.add_group(said),
+                .Rename => { let was: str = a.renaming.clone(); if said != was { a.s.rename_group(was, said) } },
+                .NewChat => a.s.start_group(said, asked),
+                .Invite(id) => if a.chat_ix(id) is .Some(c) { for n in asked { a.s.invite(c, n) } },
+                .RenameChat(id) => if a.chat_ix(id) is .Some(c) { a.s.name_group(c, said) },
+            }
         },
+        .Pop(up) => { a.popup = .Some(up); a.popups += 1 },
+        .Unpop => (),
+        // The same menu, now listing the groups.
+        .MoveTo(name) => if a.popup is .Some(up) { a.popup = .Some(Popup { win: up.win, of: Subject.MoveTo(name), x: up.x, y: up.y }) },
+        .Move(name, group) => a.s.move_buddy(name, group),
+        .Block(name, want) => { a.s.show(0); a.s.block(name, want) },
+        .Rename(name) => {
+            a.answer.set(name)
+            a.renaming = name
+            a.ask = .Some(Ask.Rename)
+            a.ask_win = .Main
+            cmds.focus(answer_id())
+        },
+        .Shift(name, up) => a.s.shift_group(name, up),
+        .DropGroup(name) => a.s.remove_group(name),
+        .Info(name) => { a.menu = false; let _ = a.s.ask_info(name) },
+        .ShutInfo(id) => a.s.close_info(id),
+        .Reply(name, accept, add_back) => { a.s.show(0); a.s.answer(name, accept, add_back) },
+        .OpenChat(id) => { if a.talk_ix(id) is .Some(t) { a.talks[t].open = true }; a.settle() },
+        .Mute(id, want) => if a.chat_ix(id) is .Some(c) { a.s.mute(c, want) },
+        .Join(id, yes) => a.s.answer_invite(id, yes),
+        .Find(text) => { a.find_open = true; a.query.set(text); a.s.ask_mine(); search(mut a) },
+        .ShutFind => a.find_open = false,
+        .QueryEdit(c) => { let _ = a.query.apply_change(c) },
+        .Search => search(mut a),
+        .OnlineOnly(want) => { a.online_only = want; search(mut a) },
+        .Country(code) => { a.country = code; search(mut a) },
+        .InterestEdit(c) => { let _ = a.interest.apply_change(c) },
+        .FindSomeone => if !a.s.finding.looking { a.s.random_partner(a.interest.value) },
+        .EditMe => edit_me(mut a),
+        .ShutEdit => a.edit = .None,
+        .Emoji(e) => if e != a.s.avatar { a.s.set_avatar(e) },
+        .RenameMe => if a.edit is .Some(e) && a.can_rename(e) { let to: str = e.name.value.clone(); a.s.rename_me(to) },
+        .SaveMe => if a.edit is .Some(e) && a.can_save(e) { let changes: pal.ProfileEdit = e.changes(); a.s.save_profile(changes) },
+        .NewNameEdit(c) => if a.edit is .Some(e) { let to: Edit = e.clone(); let _ = to.name.apply_change(c); a.edit = .Some(to) },
+        .LocationEdit(c) => if a.edit is .Some(e) { let to: Edit = e.clone(); let _ = to.location.apply_change(c); a.edit = .Some(to) },
+        .InterestsEdit(c) => if a.edit is .Some(e) { let to: Edit = e.clone(); let _ = to.interests.apply_change(c); a.edit = .Some(to) },
+        .MyCountry(code) => if a.edit is .Some(e) { a.edit = .Some(Edit { country: code, ..e.clone() }) },
+        .Set(which, on) => if a.edit is .Some(e) {
+            let set: Vec<Setting> = [s for s in e.set if s != which]
+            if on { set.push(which) }
+            a.edit = .Some(Edit { set, ..e.clone() })
+        },
+        .Write(w) => { if w is .Start { cmds.focus(about_id()) }; write_in(mut a, w) },
         .Never => (),
         .Rooms(open) => { a.rooms_open = open; if open { a.s.ask_rooms() } },
         .Refresh => a.s.ask_rooms(),
@@ -87,10 +164,42 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Focus(win) => match win {
             .Main => if !a.s.online { cmds.focus(if a.name.value.len() == 0 { name_id() } else { password_id() }) },
             .Rooms => cmds.focus(room_id()),
+            .Find => cmds.focus(query_id()),
+            .Edit => (),
             .Chat(_) => cmds.focus(input_id()),
+            .Info(_) => (),
         },
         .Quit => cmds.quit(),
     }
+}
+
+/// Opens "Edit My Profile". It fills in when the server answers, never from an old copy.
+priv fn edit_me(mut a: App) {
+    if a.edit is .Some(_) { return }
+    let e = Edit { saved: a.s.editing.saved, name: ui.TextField {}, location: ui.TextField {}, interests: ui.TextField {}, about: Note.new(ABOUT_W, ABOUT_ROWS) }
+    e.name.set(a.s.me)
+    a.edit = .Some(e)
+    a.s.mine = .None
+    a.s.editing = pal.Editing { saved: a.s.editing.saved }
+    a.s.ask_mine()
+}
+
+priv fn search(mut a: App) { a.s.search(a.query.value, a.online_only, a.country) }
+
+/// Puts the sheet away. Typing goes on in the conversation it was over.
+priv fn close_sheet(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    if a.ask is .Some(_) && a.ask_win is .Chat(_) { cmds.focus(input_id()) }
+    a.ask = .None
+}
+
+/// Whether the sheet has what it needs. A group chat's name can be empty.
+pub fn App.ready(a: App, what: Ask) -> bool {
+    match what { .NewChat | .Invite(_) => a.asked().len() > 0, .RenameChat(_) => true, _ => a.answer.value.trim().len() > 0 }
+}
+
+/// Lets them know whether we're typing.
+priv fn drafting(mut a: App, id: u64) {
+    if a.talk_ix(id) is .Some(t) && a.chat_ix(id) is .Some(c) { let draft: str = a.talks[t].input.value.clone(); a.s.drafting(c, draft) }
 }
 
 /// Sends what's typed in a conversation's window. Commands work there as they do in the terminal.
@@ -98,9 +207,19 @@ priv fn submit(mut a: App, id: u64) {
     let .Some(t) = a.talk_ix(id) else { return }
     let typed: str = a.talks[t].input.value.clone()
     a.talks[t].input.set("")
+    drafting(mut a, id)
     a.talks[t].scroll = 0.0
-    // These two open windows here rather than printing or switching.
+    // These open windows here rather than printing or switching.
     if typed.trim() == "/rooms" { a.rooms_open = true; a.s.ask_rooms(); return }
+    if a.s.can_find && (typed.trim() == "/find" || typed.starts_with("/find ")) {
+        a.find_open = true
+        a.query.set(typed.trim()[5..].trim())
+        a.s.ask_mine()
+        search(mut a)
+        return
+    }
+    if typed.trim() == "/profile" { edit_me(mut a); return }
+    if typed.starts_with("/info ") && typed[6..].trim().len() > 0 { let _ = a.s.ask_info(typed[6..].trim()); return }
     type_in(mut a, id, typed)
 }
 
@@ -202,10 +321,13 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
     }
     if c.wants_flush() { c = c.flush() }
     if ended.len() == 0 && !a.s.quit {
+        let me: str = a.s.me.clone()
         let (next, got) = c.read(mut a.rx)
         c = next
         if !pal.drain_lines(mut a.s, mut a.rx) { ended = "The server sent a line that's too long." }
         news = !(got is .Idle)
+        // Signing on again uses the new name.
+        if me.len() > 0 && a.s.me != me && pal.same_name(a.name.value, me) { let now: str = a.s.me.clone(); a.name.set(now) }
         if news { a.settle(); a.s.show(0); a.touched = true }
         if got is .Closed(why) { ended = why }
     }
@@ -220,8 +342,11 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
     a.stage = .SignedOff
     a.talks = []
     a.rooms_open = false
+    a.find_open = false
+    a.edit = .None
     a.menu = false
     a.ask = .None
+    a.popup = .None
     (.None, true)
 }
 
@@ -241,6 +366,22 @@ priv fn dial(mut a: App, cert: str) -> (Option<pal.Conn>, bool)
     a.rx = std.bytes.Bytes.new()
     a.stage = .Connected
     exchange(mut a, move c)
+}
+
+/// Copies from the box for writing, or pastes into it.
+priv fn clipboard(mut a: App, window: u64, what: Clip) needs { ui.WindowHost } {
+    let .Some(was) = a.edit else { return }
+    let e: Edit = was.clone()
+    if what is .Paste {
+        let .Some(text) = ui.engine.host_clipboard_read(window) else { return }
+        e.about.replace(a.book, text)
+    } else {
+        let picked: str = e.about.picked()
+        if picked.len() == 0 || !ui.engine.host_clipboard_write(window, picked) || what is .Copy { return }
+        e.about.replace(a.book, "")
+    }
+    a.edit = .Some(e)
+    a.touched = true
 }
 
 /// The folder of fonts and emoji beside the program.
@@ -285,6 +426,7 @@ pub fn main() -> u8 {
                 if move conn is .Some(c) { c.close() }
                 break 0
             }
+            if a.clip is .Some(what) { a.clip = .None; clipboard(mut a, r.window_handle(.Edit), what); r.invalidate_all(); r.wake_now() }
             soon = focus_new(mut r, mut a, mut met)
             let was: u64 = a.s.now
             a.s.now = now_ms()
@@ -297,6 +439,7 @@ pub fn main() -> u8 {
                 .None => if a.stage is .Connecting { dial(mut a, c.cert) } else { (.None, false) },
             }
             if news { redraw = true }
+            if a.s.fade() { redraw = true }
             if a.stage is .Asked { a.stage = .Connecting }
             if online != a.s.online || (redraw && a.stage is .SignedOff) {
                 // The buddy list and the sign-on screen share a window: focus the new one's field.
@@ -317,7 +460,10 @@ pub fn App.windows(a: App) -> Vec<Win> {
     let out: Vec<Win> = [.Main]
     if !a.s.online { return out }
     if a.rooms_open { out.push(.Rooms) }
+    if a.find_open { out.push(.Find) }
+    if a.edit is .Some(_) { out.push(.Edit) }
     for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(_) { out.push(.Chat(t.id)) } }
+    for i in a.s.infos { out.push(.Info(i.id)) }
     out
 }
 
@@ -327,16 +473,23 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         let (title, w, h): (str, f32, f32) = match win {
             .Main => ("Palscape", 280.0, 560.0),
             .Rooms => ("Chat Rooms", 420.0, 440.0),
+            .Find => ("Find People", 460.0, 560.0),
+            .Edit => ("Edit My Profile", 440.0, 640.0),
+            .Info(id) => {
+                let .Some(i) = a.info_ix(id) else { continue }
+                ("${a.s.infos[i].name}: Info", 380.0, 440.0)
+            },
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
                 if a.s.chats[c].kind is .Im { ("${a.s.chats[c].title} — Instant Message", 420.0, 360.0) }
+                else if a.s.chats[c].kind is .Group { ("${a.s.chats[c].title} — Group Chat", 620.0, 420.0) }
                 else { ("${a.s.chats[c].title} — ${a.s.chats[c].category}", 860.0, 640.0) }
             },
         }
-        let min: ui.app.Size = if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else { ui.app.Size.new(260.0, 300.0) }
+        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .Quit, .Rooms => .Rooms(false), .Chat(id) => .Shut(id) })
+        sh.on_close(match win { .Main => .Quit, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
     }
 }

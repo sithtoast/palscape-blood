@@ -34,6 +34,9 @@ pub struct App {
     s: pal.State,
     form: Form,
     input: tui.TextInputState,
+    /// What `input` last held, and for which conversation (its `pal.Chat.id`), so only a change counts as typing.
+    drafted: str = "",
+    drafted_to: u64 = 0,
     /// Rows scrolled up from the newest line.
     scroll: u64 = 0,
     /// Where the client connects, for the title strip: `localhost:5190 (TLS)`.
@@ -67,7 +70,7 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64) -> Vec<Row> {
     for l in c.lines {
         let body: str = terminal.sanitize(l.text)
         let from: str = clean(l.from)
-        let time: str = if l.at > 0 { pal.hhmm(l.at, zone) } else { "" }
+        let time: str = if l.at > 0 && !(l.kind is .Note) { pal.hhmm(l.at, zone) } else { "" }
         // "12:34 name: " before the first row; later rows start at the edge.
         let lead: u64 = if l.kind is .Note { 2 } else { time.len() + 1 + from.str_width() + 2 + (if l.kind is .Auto { 7 } else { 0 }) }
         let at: u64 = 0
@@ -205,7 +208,8 @@ priv fn side(mut v: tui.View<Msg>, a: App) {
         for i in 0..a.s.chats.len() {
             let c = a.s.chats[i]
             let active: bool = i == a.s.active
-            let label: str = if i > 0 && c.kind is .Room { "#${clean(c.title)}" } else { clean(c.title) }
+            let mark: str = if i > 0 && c.kind is .Room { "#" } else if c.kind is .Group { "&" } else { "" }
+            let label: str = "$mark${clean(c.title)}"
             v.row_keyed("chat$i", width: .Fill, height: .fixed(1), gap: 1, background: hue(if active { ACCENT } else { CARD }), hover_background: hue(LINE)) { v =>
                 v.text(label, foreground: hue(if active { STRIP_INK } else { INK }), width: .Fill, bold: c.unread > 0)
                 if c.unread > 0 { v.text("${c.unread}", foreground: hue(HIGHLIGHT), bold: true) }
@@ -245,11 +249,12 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
                 v.text("${c.people.len()} here", foreground: hue(STRIP_INK), background: hue(ACCENT2))
                 v.text(clean(c.topic), foreground: hue(STRIP_INK), background: hue(ACCENT2), width: .Fill, italic: true)
             }
+            if c.kind is .Group { v.text("${c.group.count()}${if c.group.muted { " · muted" } else { "" }}", foreground: hue(STRIP_INK), background: hue(ACCENT2)) }
         }
         v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>
             for i in first..last { chat_row(mut v, rows[i]) }
         }
-        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if c.typing { "${clean(c.title)} is typing…" } else { "" }
+        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else { clean(c.typing_now()) }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
         v.row(width: .Fill, height: .fixed(3), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
             edit_line(mut v, a.input.text(), a.input.caret(), true, if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 })

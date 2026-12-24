@@ -152,3 +152,273 @@ test "the ids that focus and measuring rely on exist in what's drawn" {
     assert w.rect_of(input_id()) is .Some(_) && w.rect_of(log_id()) is .Some(_)
     assert w.rect_of(row_id(0)) is .Some(_) && w.rect_of(row_id(1)) is .Some(_)
 }
+
+test "right-click menus offer what applies" {
+    let a = online()
+    a.s.buddies = [buddy("amy", "online")]
+    a.s.groups = [pal.Group { name: "Buddies", members: ["amy"] }, pal.Group { name: "Family", members: [] }]
+    let on_buddy = items(a, Subject.Buddy("amy"))
+    assert on_buddy.view_of().any(|i| i.text == "Block") && on_buddy.view_of().any(|i| i.text == "Remove Buddy")
+    a.s.blocked = ["Amy"]
+    assert items(a, Subject.Buddy("amy")).view_of().any(|i| i.text == "Unblock")
+    let groups = items(a, Subject.MoveTo("amy"))
+    assert groups.len() == 2 && !groups[0].on && groups[1].on
+    let first = items(a, Subject.Group("Buddies"))
+    let last = items(a, Subject.Group("Family"))
+    assert !first[1].on && first[2].on && !first[5].on
+    assert last[1].on && !last[2].on && last[5].on
+    assert items(a, Subject.Person("N00B")).len() == 1
+    assert !items(a, Subject.Person("amy"))[2].on && items(a, Subject.Person("zed"))[2].on
+}
+
+test "a menu closes with any choice, and its choices reach the server" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.buddies = [buddy("amy", "online")]
+    a.s.groups = [pal.Group { name: "Buddies", members: ["amy"] }, pal.Group { name: "Family", members: [] }]
+    let up = Popup { win: Win.Main, of: Subject.Buddy("amy"), x: 270.0, y: 9000.0 }
+    on(mut a, .Pop(up), mut cmds)
+    assert drawn(.Main, a).rect_of(ui.key("root").child("popup")) is .Some(_)
+    assert drawn(.Rooms, a).rect_of(ui.key("root").child("popup")) is .None
+    on(mut a, .Never, mut cmds)
+    on(mut a, .MoveTo("amy"), mut cmds)
+    assert a.popup is .Some(p) && p.of == Subject.MoveTo("amy")
+    on(mut a, .Move("amy", "Family"), mut cmds)
+    assert a.popup is .None && a.s.outbox[0].contains("\"moveBuddy\":{\"name\":\"amy\",\"group\":\"Family\"}")
+    on(mut a, .Rename("Family"), mut cmds)
+    assert a.answer.value == "Family"
+    a.answer.set("Fam")
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .None && a.s.outbox[1].contains("\"renameGroup\":{\"name\":\"Family\",\"to\":\"Fam\"}")
+}
+
+test "Get Info opens one window for each person and closes on its own" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Info("amy"), mut cmds)
+    on(mut a, .Info("Amy"), mut cmds)
+    assert a.windows() == [Win.Main, Win.Info(1)]
+    let _ = drawn(.Info(1), a)
+    a.s.infos[0].profile = .Some(pal.Profile {
+        name: "amy", number: 7, status: "offline", member_since: 1751328000000, country: .Some("US"), location: "The Mall"
+        interests: ["mp3s", "dial-up", "geocities", "winamp skins", "away messages", "buddy icons"], about: "a/s/l? :)\nsecond line"
+        former_names: .Some([pal.FormerName { name: "amy99", until: 1751328000000 }])
+    })
+    assert facts(a, a.s.infos[0].profile ?? pal.Profile { name: "" }).len() == 3
+    assert drawn(.Info(1), a).rect_of(ui.key("root").child("page").child("foot").child("im")) is .Some(_)
+    on(mut a, .ShutInfo(1), mut cmds)
+    assert a.windows() == [Win.Main]
+}
+
+test "interests wrap, and flags come from two letters" {
+    let some: Vec<str> = ["one", "two", "three"]
+    assert chip_rows(some, 9999.0) == [(0u64, 3u64)] && chip_rows(some, 1.0) == [(0u64, 1u64), (1u64, 2u64), (2u64, 3u64)]
+    assert chip_rows([], 100.0).len() == 0
+    assert flag("US") == "🇺🇸" && flag("us") == "" && flag("USA") == ""
+}
+
+test "a buddy request asks over the buddy list until it's answered" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.requests = [pal.BuddyRequest { name: "zoe", number: 10009 }]
+    assert drawn(.Main, a).rect_of(ui.key("root").child("request")) is .Some(_)
+    on(mut a, .Reply("zoe", true, true), mut cmds)
+    assert drawn(.Main, a).rect_of(ui.key("root").child("request")) is .None
+    assert a.s.outbox[0].contains("\"addBack\":true")
+}
+
+/// Signed on, with amy and zed on the list and a group chat of three.
+priv fn in_group() -> App {
+    let a = online()
+    a.s.can_group = true
+    a.s.number = 1
+    a.s.buddies = [buddy("amy", "online"), buddy("zed", "offline")]
+    a.s.apply(pal.Frame { re: .None, event: pal.Event.GroupChats([pal.GroupChat {
+        id: "gc_1", members: [pal.GroupMember { name: "n00b", number: 1 }, pal.GroupMember { name: "amy", number: 2, avatar: "👾", online: .Some(true) }]
+        invited: .Some([pal.GroupMember { name: "Bob", number: 3 }]), unread: .Some(4)
+    }], [pal.GroupChat { id: "gc_2", name: "Friday Crew" }]) })
+    a.settle()
+    a
+}
+
+priv fn hears(mut a: App, id: str, seq: u64) {
+    a.s.apply(pal.Frame { re: .None, event: pal.Event.GroupLine(pal.GroupLine { id: id.clone(), seq, chat: "gc_1", kind: "message", from: "amy", from_number: .Some(2), text: "hey", at: 60000 }) })
+    a.settle()
+}
+
+test "group chats sit atop the buddy list, and open with a click or a message" {
+    let a = in_group()
+    let cmds = ui.Cmds.new<Msg>()
+    assert a.windows() == [Win.Main] && a.s.outbox.len() == 0
+    let list = ui.key("root").child("page").child("list")
+    assert drawn(.Main, a).rect_of(list.child("chats").child("new")) is .Some(_)
+    on(mut a, .OpenChat(1), mut cmds)
+    assert a.windows() == [Win.Main, Win.Chat(1)] && a.s.chats[1].unread == 0
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("getGroupChatHistory")
+    let w = drawn(.Chat(1), a)
+    assert w.rect_of(input_id()) is .Some(_) && w.rect_of(ui.key("root").child("page").child("people")) is .Some(_)
+    on(mut a, .Shut(1), mut cmds)
+    a.settle()
+    assert a.windows() == [Win.Main]
+    hears(mut a, "m1", 1)
+    assert a.windows() == [Win.Main, Win.Chat(1)] && a.s.outbox[1].contains("\"through\":1")
+    on(mut a, .Shut(1), mut cmds)
+    a.s.chats[1].group.muted = true
+    hears(mut a, "m2", 2)
+    assert a.windows() == [Win.Main] && a.s.chats[1].unread == 1 && a.s.outbox.len() == 2
+}
+
+test "the group chat sheets pick people, and open over the window they're about" {
+    let a = in_group()
+    let cmds = ui.Cmds.new<Msg>()
+    let sheet = ui.key("root").child("sheet")
+    on(mut a, .Ask(.NewChat), mut cmds)
+    assert a.askable().len() == 2 && !a.ready(.NewChat)
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .Some(_)
+    on(mut a, .Tick("amy"), mut cmds)
+    on(mut a, .Tick("zed"), mut cmds)
+    on(mut a, .Tick("zed"), mut cmds)
+    a.others.set("10009, Bob ,")
+    a.answer.set("Crew")
+    assert drawn(.Main, a).rect_of(others_id()) is .Some(_)
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .None && a.s.outbox[0].contains("\"createGroupChat\":{\"name\":\"Crew\",\"members\":[\"amy\",\"10009\",\"Bob\"]}")
+    on(mut a, .OpenChat(1), mut cmds)
+    on(mut a, .Pop(Popup { win: Win.Chat(1), of: Subject.Chat(1), x: 0.0, y: 0.0 }), mut cmds)
+    on(mut a, .Ask(.Invite(1)), mut cmds)
+    assert a.askable() == [1u64]
+    assert drawn(.Chat(1), a).rect_of(sheet) is .Some(_) && drawn(.Main, a).rect_of(sheet) is .None
+    a.others.set("zed")
+    on(mut a, .Answer, mut cmds)
+    assert a.s.outbox[2].contains("\"inviteToGroupChat\":{\"chat\":\"gc_1\",\"name\":\"zed\"}")
+    on(mut a, .Ask(.RenameChat(1)), mut cmds)
+    on(mut a, .Answer, mut cmds)
+    assert a.s.outbox[3].contains("\"renameGroupChat\":{\"chat\":\"gc_1\",\"name\":\"\"}")
+    on(mut a, .Join("gc_2", true), mut cmds)
+    assert a.s.outbox[4].contains("\"accept\":true") && a.s.invites.len() == 0
+    on(mut a, .Leave(1), mut cmds)
+    assert a.s.outbox[5].contains("leaveGroupChat")
+}
+
+test "long names are cut to fit" {
+    assert cut("amy", 13.0, REGULAR, 100.0) == "amy"
+    let short: str = cut("amy, Bob, zed and everyone else in the world", 13.0, REGULAR, 100.0)
+    assert short.ends_with("…") && width_of(short, 13.0, REGULAR) <= 100.0
+    assert cut("日本語日本語日本語日本語", 13.0, REGULAR, 60.0).ends_with("…")
+}
+
+test "Find People searches as it opens and with every change of its filters" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    assert drawn(.Main, a).rect_of(ui.key("root").child("page").child("tools").child("find")) is .None
+    a.s.can_find = true
+    assert drawn(.Main, a).rect_of(ui.key("root").child("page").child("tools").child("find")) is .Some(_)
+    on(mut a, .Find("mp3s"), mut cmds)
+    assert a.windows() == [Win.Main, Win.Find] && a.query.value == "mp3s" && a.s.outbox.len() == 2
+    assert a.s.outbox[0].contains("getProfile") && a.s.outbox[1].contains("\"text\":\"mp3s\",\"onlineOnly\":false}")
+    on(mut a, .OnlineOnly(true), mut cmds)
+    on(mut a, .Pop(Popup { win: Win.Find, of: Subject.Country, x: 0.0, y: 0.0 }), mut cmds)
+    let all = items(a, Subject.Country)
+    assert all.len() == 251 && !all[0].on && drawn(.Find, a).rect_of(ui.key("root").child("popup")) is .Some(_)
+    on(mut a, .Country("US"), mut cmds)
+    assert a.popup is .None && a.s.outbox[3].contains("\"onlineOnly\":true,\"country\":\"US\"") && items(a, Subject.Country)[0].on
+    a.s.finding.list = [pal.Member { name: "amy", number: 7, status: "online", interests: ["mp3s"], country: .Some("US"), new_member: .Some(true) }]
+    a.s.finding.more = true
+    a.s.mine = .Some(pal.Profile { name: "n00b", random_chat: .Some(false) })
+    let w = drawn(.Find, a)
+    assert w.rect_of(query_id()) is .Some(_) && w.rect_of(interest_id()) is .Some(_)
+    assert w.rect_of(ui.key("root").child("page").child("random").child("off")) is .Some(_)
+    on(mut a, .FindSomeone, mut cmds)
+    on(mut a, .FindSomeone, mut cmds)
+    assert a.s.outbox.len() == 5
+    on(mut a, .ShutFind, mut cmds)
+    assert a.windows() == [Win.Main]
+}
+
+test "typing /find in a conversation opens the window" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.can_find = true
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.talks[0].input.set("/find hamsters")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.find_open && a.query.value == "hamsters"
+}
+
+test "Edit My Profile fills in from the server, saves everything, and closes" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .EditMe, mut cmds)
+    assert a.windows() == [Win.Main, Win.Edit] && a.s.outbox[0].contains("getProfile")
+    on(mut a, .SaveMe, mut cmds)
+    on(mut a, .Write(.Text("too soon")), mut cmds)
+    assert a.s.outbox.len() == 1 && a.edit is .Some(e) && !e.loaded && e.about.text == ""
+    a.s.mine = .Some(pal.Profile { name: "n00b", about: "one\ntwo", interests: ["mp3s", "midi"], country: .Some("US"), random_chat: .Some(false), searchable: .Some(true) })
+    a.settle()
+    assert a.edit is .Some(e) && e.loaded && e.interests.value == "mp3s, midi" && e.set == [Setting.LastSeen, Setting.Listed]
+    on(mut a, .Write(.Press { x: 500.0, y: 8.0, clicks: 1, extend: false }), mut cmds)
+    on(mut a, .Write(.Text("!")), mut cmds)
+    on(mut a, .Write(.Key(ui.KeyIn.Enter, ui.Mods {})), mut cmds)
+    on(mut a, .Write(.Focus(true)), mut cmds)
+    on(mut a, .Set(.RandomChat, true), mut cmds)
+    on(mut a, .Set(.Listed, false), mut cmds)
+    on(mut a, .Set(.BuddiesOnly, true), mut cmds)
+    on(mut a, .Pop(Popup { win: Win.Edit, of: Subject.MyCountry, x: 0.0, y: 0.0 }), mut cmds)
+    on(mut a, .MyCountry(""), mut cmds)
+    assert drawn(.Edit, a).rect_of(about_id()) is .Some(_)
+    on(mut a, .SaveMe, mut cmds)
+    let sent: str = a.s.outbox[1].clone()
+    for has in ["\"about\":\"one!\\n\\ntwo\"", "\"interests\":[\"mp3s\",\"midi\"]", "\"country\":\"\"", "\"randomChat\":true", "\"searchable\":false", "\"messagesFrom\":\"buddies\"", "\"hideLastSeen\":false"] { assert sent.contains(has) }
+    on(mut a, .SaveMe, mut cmds)
+    assert a.s.outbox.len() == 2
+    a.s.editing.busy = false
+    a.s.editing.saved += 1
+    a.settle()
+    assert a.edit is .None
+}
+
+test "the profile editor copies through the clipboard and won't save too much" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .EditMe, mut cmds)
+    a.s.mine = .Some(pal.Profile { name: "n00b", about: "x".repeat(1025) })
+    a.settle()
+    on(mut a, .SaveMe, mut cmds)
+    assert a.s.outbox.len() == 1
+    on(mut a, .Write(.Key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true })), mut cmds)
+    on(mut a, .Write(.Key(ui.KeyIn.Char { ch: 'x' }, ui.Mods { cmd: true })), mut cmds)
+    assert a.clip == .Some(Clip.Cut) && a.edit is .Some(e) && e.about.picked().len() == 1025
+    on(mut a, .Write(.Text("short")), mut cmds)
+    on(mut a, .SaveMe, mut cmds)
+    assert a.s.outbox.len() == 2 && a.s.outbox[1].contains("\"about\":\"short\"")
+    on(mut a, .Emoji("🐸"), mut cmds)
+    on(mut a, .RenameMe, mut cmds)
+    assert a.s.outbox.len() == 3 && a.s.outbox[2].contains("setAvatar")
+}
+
+test "/profile in a conversation opens Edit My Profile" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.talks[0].input.set("/profile")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.windows().contains(Win.Edit)
+}
+
+test "typing in an IM's window tells them, until it's sent or shut" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    let id: u64 = im(mut a, "sk8rgrrl")
+    a.s.outbox.clear()
+    a.talks[0].input.set("he")
+    on(mut a, .Edit(id, ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }), mut cmds)
+    assert a.s.outbox.len() == 0
+    on(mut a, .Edit(id, ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 2, caret: 2 }, text: "y" }), mut cmds)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"typing\":{\"to\":\"sk8rgrrl\",\"isTyping\":true}")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.s.outbox.len() == 3 && a.s.outbox[1].contains("\"isTyping\":false") && a.s.outbox[2].contains("\"im\":{")
+    on(mut a, .Edit(id, ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "um" }), mut cmds)
+    on(mut a, .Shut(id), mut cmds)
+    assert a.s.outbox.len() == 5 && a.s.outbox[4].contains("\"isTyping\":false")
+}

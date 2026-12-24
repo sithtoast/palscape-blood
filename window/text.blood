@@ -147,6 +147,11 @@ pub fn wrap(b: Book, t: str, size: f32, face: u8, wide: f32, indent: f32) -> Vec
             }
             if gap { join(mut row, Piece { emoji: false, text: " " }); used += space }
             for p in parts {
+                // A run of emoji can break between any two.
+                if p.emoji && used > 0.0 && used + piece_width(p, size, face) > wide {
+                    rows.push(Row { pieces: std.mem.take(mut row), w: used })
+                    used = 0.0
+                }
                 if p.emoji || used + piece_width(p, size, face) <= wide {
                     used += piece_width(p, size, face)
                     join(mut row, p.clone())

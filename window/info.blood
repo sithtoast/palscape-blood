@@ -1,0 +1,139 @@
+/// "Get Info": someone's profile (Sources/PalscapeClient/ProfileViews.swift).
+namespace palscape.window
+
+pub const GREEN: u32 = 0x34C759
+priv const YELLOW: u32 = 0xFFCC00
+
+/// "US" as its flag. Anything but two capital letters gives nothing.
+pub fn flag(country: str) -> str {
+    if country.len() != 2 { return "" }
+    let out: Vec<u8> = []
+    for i in 0..2 {
+        let c: u8 = country.byte(i)
+        if c < 'A' || c > 'Z' { return "" }
+        for b in [0xF0u8, 0x9Fu8, 0x87u8, 0xA6u8 + (c - 'A')] { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The profile with what the buddy list knows now, which is newer than when the window opened.
+pub fn App.live(a: App, p: pal.Profile) -> (str, str) {
+    let now: pal.Profile = p.clone()
+    let .Some(b) = a.buddy(p.name) else { return (now.status.clone(), now.standing(a.s.now)) }
+    let who = a.s.buddies[b]
+    if who.pending == .Some(true) { return (now.status.clone(), now.standing(a.s.now)) }
+    now.status = who.status.clone()
+    now.away_message = who.away_message.clone()
+    (now.status.clone(), if who.status == "idle" { who.doing(a.s.now) } else { now.standing(a.s.now) })
+}
+
+/// The lines beside the picture, under whether they're on.
+pub fn facts(a: App, p: pal.Profile) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.member_since > 0 { out.push("📅 Member since ${pal.month_year(p.member_since, a.zone)}") }
+    if p.location.len() > 0 { out.push("📍 ${p.location}") }
+    if p.country is .Some(c) { out.push("${flag(c)} ${pal.country_name(c)}") }
+    if p.page is .Some(at) { out.push("🏠 $at") }
+    out
+}
+
+/// Text with emoji, wrapped to `wide`.
+priv fn paragraph(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, face: u8, color: ui.Color, wide: f32) {
+    let look = v.style(type_style(13.0, face, color))
+    let rows: Vec<Row> = wrap(a.book, text, 13.0, face, wide, 0.0)
+    v.col(key, ui.Box {}) { mut v =>
+        for r in 0..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(17.0), align: .Center }) { mut v => put_pieces(a, p, mut v, rows[r].pieces, 13.0, look) } }
+    }
+}
+
+/// Which interests go on which row, as their first and last indexes.
+pub fn chip_rows(interests: Vec<str>, wide: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let used: f32 = 0.0
+    for i in 0..interests.len() {
+        let w: f32 = chip_w(interests[i])
+        if i > from && used + w > wide { out.push((from, i)); from = i; used = 0.0 }
+        used += w + 6.0
+    }
+    if from < interests.len() { out.push((from, interests.len())) }
+    out
+}
+priv fn chip_w(t: str) -> f32 { width_of(t, 11.0, REGULAR) + 18.0 }
+
+pub fn profile(a: App, p: Pen, ix: u64, mut v: ui.View<Msg>) {
+    let info = a.s.infos[ix]
+    let wide: f32 = std.num.max(v.width() - 32.0, 120.0)
+    let quiet = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, REGULAR, hue(p.look.muted)) })
+    let name: str = info.name.clone()
+    let mine: bool = pal.same_name(name, a.s.me)
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, name, if info.profile is .Some(is) { "Pal #${is.number}" } else { "" })
+        if info.profile is .Some(is) { v.scroll("list", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(16.0) }) { mut v => details(a, p, is, mine, wide, mut v) } }
+        else { v.col("wait", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.text_box("t", if info.trouble.len() > 0 { info.trouble.clone() } else { "Looking them up…" }, .Fill, .Hug, quiet)
+        } }
+        if info.profile is .Some(_) && info.trouble.len() > 0 { v.text_box("trouble", info.trouble, .Fill, .Hug, quiet) }
+        rule(p, mut v, "rule")
+        v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
+            if !mine && info.profile is .Some(_) {
+                let blocked: bool = a.s.is_blocked(name)
+                push_button(p, mut v, "im", "Send Message", !blocked, false, .OpenIm(name.clone()))
+                if a.buddy(name) is .None { push_button(p, mut v, "add", "Add Buddy", true, false, .Command("/add $name")) }
+                push_button(p, mut v, "block", if blocked { "Unblock" } else { "Block" }, true, false, .Block(name.clone(), !blocked))
+            }
+            if mine { push_button(p, mut v, "edit", "Edit My Profile…", true, false, .EditMe) }
+            v.space()
+            tool(p, mut v, "again", .Refresh, "Refresh", .Info(name.clone()))
+        }
+    }
+}
+
+priv fn details(a: App, p: Pen, is: pal.Profile, mine: bool, wide: f32, mut v: ui.View<Msg>) {
+    let muted = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let bold = v.style(type_style(11.0, BOLD, hue(p.look.muted)))
+    let chip = v.style(ui.Style { bg: .Some(sheer(GOLD, 0.25)), hover_bg: .Some(sheer(GOLD, if a.s.can_find { 0.5 } else { 0.25 })), radius: 9.0 })
+    let small = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let sheet = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.line)), border_w: 1.0, radius: 6.0 })
+    let (status, standing) = a.live(is)
+    let dot: u32 = if status == "online" { GREEN } else if status == "idle" { YELLOW } else if status == "away" { ORANGE } else { p.look.faint }
+    let beside: f32 = wide - 64.0 - 14.0
+    v.row("top", ui.Box { gap: 14.0 }) { mut v =>
+        emoji(a, p, mut v, "face", is.avatar, 64.0)
+        v.col("facts", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("on", ui.Box { gap: 5.0 }) { mut v =>
+                v.canvas_static("dot", ui.Size { w: 10.0, h: 17.0 }) { mut c =>
+                    c.arc(ui.canvas.Pt.new(5.0, 8.5), 2.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 4.0, ink: hue(dot), caps: 1u32 })
+                }
+                paragraph(a, p, mut v, "is", standing, REGULAR, hue(p.look.ink), beside - 15.0)
+            }
+            let all = facts(a, is)
+            for i in 0..all.len() { v.col_ix(i, ui.Box {}) { mut v => paragraph(a, p, mut v, "t", all[i], REGULAR, hue(p.look.ink), beside) } }
+        }
+    }
+    if is.interests.len() > 0 {
+        v.col("interests", ui.Box { gap: 6.0 }) { mut v =>
+            for (from, to) in chip_rows(is.interests, wide) {
+                v.row_ix(from, ui.Box { gap: 6.0 }) { mut v =>
+                    for i in from..to {
+                        let t: str = is.interests[i].clone()
+                        v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: chip }) { mut v => if a.s.can_find { v.on_click(.Find(t.clone())) }; line_of(a, p, mut v, "t", t, 11.0, REGULAR, hue(p.look.ink)) }
+                    }
+                }
+            }
+        }
+    }
+    if is.former_names is .Some(old) && old.len() > 0 {
+        v.col("former", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("title", "Previously known as", muted)
+            for i in 0..old.len() { v.row_ix(i, ui.Box { gap: 4.0 }) { mut v => v.text("name", "${old[i].name} until ${pal.month_year(old[i].until, a.zone)}", small) } }
+        }
+    }
+    v.col("about", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("title", "About", bold)
+        v.col("box", ui.Box { pad: ui.Insets.all(8.0), style: sheet }) { mut v =>
+            let empty: bool = is.about.len() == 0
+            paragraph(a, p, mut v, "t", if !empty { is.about.clone() } else if mine { "Tell people a little about yourself." } else { "No profile yet." }, REGULAR, hue(if empty { p.look.muted } else { p.look.ink }), wide - 16.0)
+        }
+    }
+}

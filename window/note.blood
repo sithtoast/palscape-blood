@@ -1,0 +1,255 @@
+/// A box for writing more than one line. `ui` only edits single lines in windows it runs, so this keeps
+/// the text, the caret and the rows itself. No drawing: `write.blood` has that.
+namespace palscape.window
+
+/// Where one wrapped row's bytes are. The space or new line that ended it belongs to no row.
+@derive(Copy, std.Eq, std.Show)
+pub struct Span { from: u64, to: u64 }
+
+priv struct Before { text: str, caret: u64 }
+
+pub struct Note {
+    text: str = "",
+    /// The selection runs from `anchor` to `caret`, in bytes. They're the same when there is none.
+    anchor: u64 = 0,
+    caret: u64 = 0,
+    /// The first row on show.
+    top: u64 = 0,
+    rows: Vec<Span> = [],
+    wide: f32 = 100.0,
+    /// How many rows show at once.
+    tall: u64 = 1,
+    undo: Vec<Before> = [],
+    redo: Vec<Before> = [],
+    /// The last change was a letter typed here, so the next one joins it: a word is one step to undo.
+    typing: Option<u64> = .None,
+}
+
+pub const NOTE_SIZE: f32 = 13.0
+/// Far more than a profile takes, so an accidental paste can't bog the window down.
+priv const MOST: u64 = 16384
+priv const STEPS: u64 = 100
+
+pub fn Note.new(wide: f32, tall: u64) -> Note { Note { wide, tall, rows: [Span { from: 0, to: 0 }] } }
+
+/// Starts over with `text`, the caret at its end but its first rows on show.
+pub fn Note.set(mut n: Note, b: Book, text: str) {
+    n.text = text.clone()
+    n.caret = text.len()
+    n.anchor = n.caret
+    n.undo = []
+    n.redo = []
+    n.typing = .None
+    n.rows = spans(b, n.text, n.wide)
+    n.top = 0
+}
+
+pub fn Note.from(n: Note) -> u64 { std.num.min(n.anchor, n.caret) }
+pub fn Note.to(n: Note) -> u64 { std.num.max(n.anchor, n.caret) }
+pub fn Note.picked(n: Note) -> str { n.text[n.from()..n.to()].clone() }
+
+/// How many characters there are, counted as people do and as the server does.
+pub fn letters(t: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < t.len() { i = t.next_grapheme(i); n += 1 }
+    n
+}
+
+/// The row the caret is on: the last one that starts at or before it.
+pub fn Note.row_of(n: Note, at: u64) -> u64 {
+    let r: u64 = 0
+    for i in 0..n.rows.len() { if n.rows[i].from <= at { r = i } }
+    r
+}
+
+/// How wide a stretch of a row is, as it's drawn.
+pub fn Note.width(n: Note, b: Book, from: u64, to: u64) -> f32 { if to > from { wide_of(b, n.text[from..to]) } else { 0.0 } }
+priv fn wide_of(b: Book, t: str) -> f32 {
+    let w: f32 = 0.0
+    for p in pieces(b, t) { w += if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(p.text, NOTE_SIZE, REGULAR) } }
+    w
+}
+
+/// Wraps like `wrap`, but keeps every byte's place: a row ends at a space or a new line, or anywhere
+/// in a word that's wider than a row.
+pub fn spans(b: Book, t: str, wide: f32) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u64 = 0
+    let used: f32 = 0.0
+    // The last space on this row, and how much of the row is after it.
+    let gap: Option<u64> = .None
+    let after: f32 = 0.0
+    let at: u64 = 0
+    for p in pieces(b, t) {
+        let i: u64 = 0
+        while i < p.text.len() {
+            let next: u64 = if p.emoji { p.text.len() } else { p.text.next_grapheme(i) }
+            let g: str = p.text[i..next].clone()
+            let here: u64 = at + i
+            i = next
+            if g == "\n" { out.push(Span { from, to: here }); from = here + 1; used = 0.0; gap = .None; continue }
+            let w: f32 = if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(g, NOTE_SIZE, REGULAR) }
+            // A space past the edge can hang there.
+            if g == " " { gap = .Some(here); used += w; after = 0.0; continue }
+            if used + w > wide && here > from {
+                match gap {
+                    .Some(s) => { out.push(Span { from, to: s }); from = s + 1; used = after },
+                    .None => { out.push(Span { from, to: here }); from = here; used = 0.0 },
+                }
+                gap = .None
+                after = used
+            }
+            used += w
+            after += w
+        }
+        at += p.text.len()
+    }
+    out.push(Span { from, to: t.len() })
+    out
+}
+
+/// The most `top` can be.
+priv fn Note.last_top(n: Note) -> u64 { if n.rows.len() > n.tall { n.rows.len() - n.tall } else { 0 } }
+
+pub fn Note.scroll(mut n: Note, rows: i64) {
+    let to: i64 = std.num.max(n.top.to_i64() + rows, 0)
+    n.top = std.num.min(to.to_u64(), n.last_top())
+}
+
+/// Brings the caret's row into view.
+priv fn Note.follow(mut n: Note) {
+    let r: u64 = n.row_of(n.caret)
+    if r < n.top { n.top = r }
+    if r >= n.top + n.tall { n.top = r + 1 - n.tall }
+    n.top = std.num.min(n.top, n.last_top())
+}
+
+/// Moves the caret, dragging the selection along when `extend`.
+pub fn Note.go(mut n: Note, at: u64, extend: bool) {
+    n.caret = std.num.min(at, n.text.len())
+    if !extend { n.anchor = n.caret }
+    n.typing = .None
+    n.follow()
+}
+
+/// Puts `with` where the selection is.
+pub fn Note.replace(mut n: Note, b: Book, with: str) {
+    let clean: str = tidy(with)
+    let (from, to): (u64, u64) = (n.from(), n.to())
+    if clean.len() == 0 && from == to { return }
+    if n.text.len() - (to - from) + clean.len() > MOST { return }
+    let letter: bool = clean.len() > 0 && clean != "\n" && clean.next_grapheme(0) == clean.len()
+    if !(letter && clean != " " && from == to && n.typing == .Some(from)) {
+        if n.undo.len() >= STEPS { let _ = n.undo.try_remove(0) }
+        n.undo.push(Before { text: n.text.clone(), caret: n.caret })
+    }
+    n.redo = []
+    n.text = "${n.text[..from]}$clean${n.text[to..]}"
+    n.caret = from + clean.len()
+    n.anchor = n.caret
+    n.rows = spans(b, n.text, n.wide)
+    n.typing = if letter { .Some(n.caret) } else { .None }
+    n.follow()
+}
+
+/// New lines as "\n", tabs as spaces, and no control characters.
+priv fn tidy(t: str) -> str {
+    let lines: str = t.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    let out: str = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let d = std.text.decode_char(lines, i)
+        if d.c == '\n' || (d.c >= 32 && (d.c < 127 || d.c >= 160)) { out.push(lines[i..i + d.len]) }
+        i += d.len
+    }
+    out
+}
+
+priv fn Note.back(mut n: Note, b: Book, redo: bool) {
+    let was: Before = Before { text: n.text.clone(), caret: n.caret }
+    let got: Option<Before> = if redo { try { .Some(n.redo.pop()?) } catch { _ => .None } } else { try { .Some(n.undo.pop()?) } catch { _ => .None } }
+    let .Some(to) = got else { return }
+    if redo { n.undo.push(was) } else { n.redo.push(was) }
+    n.text = to.text.clone()
+    n.rows = spans(b, n.text, n.wide)
+    n.go(to.caret, false)
+}
+
+/// Where a step from `at` lands. A line here is a row, as it looks.
+priv fn Note.step(n: Note, at: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    if unit is .Line { let r: Span = n.rows[n.row_of(at)]; return if right { r.to } else { r.from } }
+    ui.edit_step(std.bytes.of_str(n.text).view_of(), 0, n.text.len(), at, right, unit)
+}
+
+/// The place in row `r` nearest to `x` points from its left.
+pub fn Note.near(n: Note, b: Book, r: u64, x: f32) -> u64 {
+    let s: Span = n.rows[std.num.min(r, n.rows.len() - 1)]
+    let i: u64 = s.from
+    let used: f32 = 0.0
+    for p in pieces(b, n.text[s.from..s.to]) {
+        let j: u64 = 0
+        while j < p.text.len() {
+            let next: u64 = if p.emoji { p.text.len() } else { p.text.next_grapheme(j) }
+            let w: f32 = if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(p.text[j..next], NOTE_SIZE, REGULAR) }
+            if x < used + w / 2.0 { return i }
+            used += w
+            i += next - j
+            j = next
+        }
+    }
+    s.to
+}
+
+/// The caret at a point in the box. Dragging past an edge scrolls.
+pub fn Note.point(mut n: Note, b: Book, x: f32, y: f32, row_h: f32, extend: bool) {
+    let down: i64 = (y / row_h).floor().to_i64()
+    let r: i64 = std.num.min(std.num.max(n.top.to_i64() + down, 0), n.rows.len().to_i64() - 1)
+    n.go(n.near(b, r.to_u64(), x), extend)
+}
+
+/// Picks the word at the caret.
+pub fn Note.word(mut n: Note) {
+    let (from, to) = ui.edit_run(std.bytes.of_str(n.text).view_of(), 0, n.text.len(), n.caret)
+    n.anchor = from
+    n.caret = to
+}
+
+/// What a key does. False when it's not one for writing. Copying and pasting are the caller's.
+pub fn Note.key(mut n: Note, b: Book, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match ui.edit_key(key, mods) {
+        .SelectAll => { n.anchor = 0; n.caret = n.text.len(); n.typing = .None; return true },
+        .Undo => { n.back(b, false); return true },
+        .Redo => { n.back(b, true); return true },
+        .Move { unit, right, extend } => {
+            // An arrow lets go of a selection at its end.
+            let let_go: bool = !extend && unit is .Grapheme && n.anchor != n.caret
+            let to: u64 = if let_go { if right { n.to() } else { n.from() } } else if mods.cmd && (key is ui.KeyIn.Home | ui.KeyIn.End) { if right { n.text.len() } else { 0 } } else { n.step(n.caret, right, unit) }
+            n.go(to, extend)
+            return true
+        },
+        .Delete { unit, right } => {
+            if n.anchor == n.caret { n.anchor = n.step(n.caret, right, unit) }
+            n.replace(b, "")
+            return true
+        },
+        .Copy | .Cut | .Paste => return false,
+        .Pass => (),
+    }
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    match key {
+        ui.KeyIn.Enter => { n.replace(b, "\n"); true },
+        // It comes as a key, not as text.
+        ui.KeyIn.Space => { n.replace(b, " "); true },
+        ui.KeyIn.Up | ui.KeyIn.Down | ui.KeyIn.PageUp | ui.KeyIn.PageDown => {
+            let r: u64 = n.row_of(n.caret)
+            let x: f32 = n.width(b, n.rows[r].from, std.num.min(n.caret, n.rows[r].to))
+            let far: u64 = if key is ui.KeyIn.PageUp | ui.KeyIn.PageDown { n.tall } else { 1 }
+            let up: bool = key is ui.KeyIn.Up | ui.KeyIn.PageUp
+            let to: u64 = if up { if r < far { 0 } else { n.near(b, r - far, x) } } else if r + far >= n.rows.len() { n.text.len() } else { n.near(b, r + far, x) }
+            n.go(to, mods.shift)
+            true
+        },
+        _ => false,
+    }
+}

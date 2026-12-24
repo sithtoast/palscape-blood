@@ -1,0 +1,118 @@
+/// "Find People": the White Pages and Random Chat (Sources/PalscapeClient/ProfileViews.swift).
+namespace palscape.window
+
+/// The most the server sends for one search.
+priv const PAGE: u64 = 50
+
+pub fn query_id() -> ui.Id { ui.key("root").child("page").child("bar").child("query") }
+pub fn interest_id() -> ui.Id { ui.key("root").child("page").child("random").child("do").child("interest") }
+
+pub fn find(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let f = a.s.finding
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(15.0, BOLD, hue(p.look.muted)) })
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Find People", "The Palscape White Pages")
+        v.row("bar", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.all(10.0) }) { mut v =>
+            v.text_field("query", "Name or interest", a.query, field_spec(p, mut v, a.query, true), |move c| Msg.QueryEdit(move c))
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Search)
+            country_button(p, mut v, if a.country.len() == 0 { "Anywhere" } else { pal.country_name(a.country) }, 118.0, .Country)
+            checkbox(p, mut v, "Online only", a.online_only, .OnlineOnly(!a.online_only))
+            push_button(p, mut v, "go", if f.busy { "Searching…" } else { "Search" }, !f.busy, true, .Search)
+        }
+        rule(p, mut v, "rule")
+        let (title, more): (str, str) = if f.trouble.len() > 0 { ("Can't Search", f.trouble.clone()) }
+            else if f.list.len() > 0 || !f.done { ("", "") }
+            else if f.everyone { ("Nobody Listed Yet", "Members who list themselves in the White Pages show up here.") }
+            else { ("Nobody Found", "Try another name, place, or interest, or a different country.") }
+        if title.len() > 0 {
+            v.col("none", ui.Box { h: .Fill, gap: 4.0, justify: .Center, pad: ui.Insets.all(20.0), style: page }) { mut v =>
+                v.text_box("title", title, .Fill, .Hug, bold)
+                v.text_box("more", more, .Fill, .Hug, caption)
+            }
+        } else {
+            v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 6.0), style: page }) { mut v =>
+                for i in 0..f.list.len() { member_row(a, p, f.list[i], i, mut v) }
+            }
+        }
+        if f.more && title.len() == 0 {
+            v.row("limit", ui.Box { justify: .Center, pad: ui.Insets.all(4.0) }) { mut v => v.text("t", "Showing the first $PAGE. Try a more specific search.", caption) }
+        }
+        rule(p, mut v, "rule2")
+        random(a, p, mut v)
+    }
+}
+
+/// Looks like a field, and opens the list of countries under it.
+pub fn country_button(p: Pen, mut v: ui.View<Msg>, name: str, wide: f32, of: Subject) {
+    let look = v.style(ui.Style {
+        bg: .Some(hue(p.look.control)), hover_bg: .Some(hue(p.look.hover)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 6.0, clip_children: true
+    })
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let win: Win = p.win
+    v.row("country", ui.Box { w: .Fixed(wide), h: .Fixed(22.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.text("name", cut(name, 13.0, REGULAR, wide - 32.0), ink)
+        v.space()
+        v.canvas_static("open", ui.Size { w: 9.0, h: 6.0 }) { mut c =>
+            let st = ui.canvas.StrokeStyle { width: 1.4, ink: hue(p.look.muted), caps: 1u32 }
+            c.line(ui.canvas.Pt.new(1.5, 1.2), ui.canvas.Pt.new(4.5, 4.4), st)
+            c.line(ui.canvas.Pt.new(4.5, 4.4), ui.canvas.Pt.new(7.5, 1.2), st)
+        }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { .. } => .Send(.Pop(Popup { win, of: of.clone(), x: e.rect.x, y: e.rect.y + e.rect.h + 2.0 })),
+        _ => .Pass,
+    } }
+}
+
+priv fn member_row(a: App, p: Pen, m: pal.Member, i: u64, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)), clip_children: true })
+    let bold = v.style(type_style(13.0, SEMIBOLD, hue(p.look.ink)))
+    let faint = v.style(type_style(10.0, REGULAR, hue(p.look.faint)))
+    let sprout = v.style(ui.Style { bg: .Some(sheer(GREEN, 0.18)), corners: .Capsule })
+    let dot: u32 = if m.status == "offline" { p.look.faint } else if m.status == "away" { ORANGE } else { GREEN }
+    let more: str = cut(m.about(), 10.0, REGULAR, v.width() - 80.0)
+    v.row_at("member", i, ui.Box { h: .Fixed(if more.len() > 0 { 40.0 } else { 32.0 }), gap: 9.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.on_click(.Info(m.name.clone()))
+        emoji(a, p, mut v, "face", m.avatar, 24.0)
+        v.col("is", ui.Box { gap: 1.0 }) { mut v =>
+            v.row("who", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                v.canvas_static("dot", ui.Size { w: 8.0, h: 8.0 }) { mut c =>
+                    c.arc(ui.canvas.Pt.new(4.0, 4.0), 1.7, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 3.4, ink: hue(dot), caps: 1u32 })
+                }
+                v.text("name", m.name, bold)
+                if m.new_member == .Some(true) {
+                    v.row("new", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 0.0), style: sprout }) { mut v => line_of(a, p, mut v, "t", "$SPROUT new", 10.0, SEMIBOLD, hue(if a.dark { 0x7BE495 } else { 0x1E6B34 })) }
+                }
+                v.text("number", "#${m.number}", faint)
+                if m.country is .Some(c) { emoji(a, p, mut v, "flag", flag(c), 13.0) }
+            }
+            if more.len() > 0 { line_of(a, p, mut v, "about", more, 10.0, REGULAR, hue(p.look.muted)) }
+        }
+    }
+    menu_for(mut v, p.win, Subject.Person(m.name.clone()))
+}
+
+/// Random Chat, under the results.
+priv fn random(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let f = a.s.finding
+    let gold = v.style(ui.Style { bg: .Some(sheer(GOLD, if a.dark { 0.02 } else { 0.08 })) })
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    v.col("random", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: gold }) { mut v =>
+        line_of(a, p, mut v, "title", "$DICE Random Chat", 13.0, BOLD, hue(p.look.ink))
+        v.text_box("means", "Meet someone new. You'll be matched with a random member who's online and has opted in.", .Fill, .Hug, caption)
+        v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_field("interest", "Any interest (optional)", a.interest, field_spec(p, mut v, a.interest, true), |move c| Msg.InterestEdit(move c))
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .FindSomeone)
+            push_button(p, mut v, "go", if f.looking { "Looking…" } else { "Find Someone" }, !f.looking, false, .FindSomeone)
+        }
+        if f.said.len() > 0 { line_of(a, p, mut v, "said", f.said, 11.0, REGULAR, hue(p.look.ink)) }
+        if a.s.mine is .Some(me) && me.random_chat == .Some(false) {
+            v.row("off", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("t", "Others can't find you for Random Chat until you turn it on in your profile.", .Fill, .Hug, caption)
+                push_button(p, mut v, "edit", "Edit My Profile…", true, false, .EditMe)
+            }
+        }
+    }
+}

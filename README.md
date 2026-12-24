@@ -7,7 +7,8 @@ windows that look like the Mac app. They share everything but the drawing, and s
 ![The windows](docs/window.png)
 ![The terminal](docs/im.png)
 
-They do sign-on, a live buddy list, IMs (with offline delivery and typing), rooms and away messages.
+They do sign-on, a live buddy list with groups, IMs (with offline delivery and typing), group chats, rooms,
+away messages, profiles (and editing yours), finding people, Random Chat, blocking and buddy requests. Right-click a buddy, a group or someone in a room for more.
 
 **Don't use them for anything that matters yet.** Blood is an early pre-alpha, and its authors say
 its crypto and TLS are unaudited and not for production.
@@ -36,8 +37,8 @@ python3 tools/assets.py /tmp/palscape-assets
 cp ~/.local/blood-ui/local/lib/libwgpu_native.so lib/
 ```
 
-`tools/assets.py CACHE_DIR` makes the fonts, the emoji, the Linux icon and `window/widths.blood` again. It downloads
-Inter, Nunito and Noto Color Emoji, and needs Python with fonttools and a Pillow built with Raqm.
+`tools/assets.py CACHE_DIR` makes the fonts, the emoji, the Linux icon, `window/widths.blood` and
+`core/countries.blood` again. It downloads Inter, Nunito, Noto Color Emoji and Unicode's country names, and needs Python with fonttools and a Pillow built with Raqm.
 
 ### For Windows
 
@@ -61,7 +62,8 @@ The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./pals
 `./palscape` takes the same options and runs in the terminal. `/help` lists the commands in both.
 
 `./palscape-window --dark` starts in [dark mode](docs/window-dark.png); the menu under your name switches
-too. Closing an IM keeps its conversation, closing a room leaves it, and closing the buddy list quits.
+too. Closing an IM or a group chat keeps its conversation, closing a room leaves it, and closing the buddy
+list quits.
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
@@ -69,14 +71,14 @@ too. Closing an IM keeps its conversation, closing a room leaves it, and closing
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`, no I/O) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`, no I/O), country names (`countries`) and TCP and TLS (`net`) |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, rooms and the directory (`talk`), text with emoji (`text`), and the loop (`main`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), text with emoji (`text`), and the loop (`main`) |
 
 ## Not here
 
-- Making an account, group chats, profiles, props, making rooms, finding people, pictures, rich text
-  and the rest of the Mac app. Its controls for these are left out.
+- Making an account, changing your password, props, making rooms, reporting someone, pictures, rich
+  text and the rest of the Mac app. Its controls for these are left out.
 - End-to-end encrypted IMs. The server's placeholder text shows instead.
 - Reconnecting. A dropped connection goes back to sign-on.
 - A responsive screen while connecting: it blocks for up to 8 seconds per address.
@@ -117,3 +119,6 @@ The clients are under the [MIT License](LICENSE).
 
 The `tools/ui-*.patch` files change code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
 License, Copyright (c) 2026 Anomaly. `vendor.sh` puts the license's full text in `pkg`.
+
+The country names in `core/countries.blood` are from Unicode's CLDR, under the
+[Unicode License v3](core/UNICODE-LICENSE.txt).

@@ -4,9 +4,10 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.3.2"
-/// Lines from the server are at most 64 KiB for a client that doesn't list `e2e`.
-pub const MAX_LINE: u64 = 65536
+pub const VERSION: str = "0.4.0"
+/// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
+/// is up to 100 messages of up to 4,000 characters.
+pub const MAX_LINE: u64 = 2097152
 
 // ── what we send ────────────────────────────────────────────────────────────────────────────
 
@@ -36,11 +37,63 @@ pub struct SetStatus {
 }
 @derive(std.Json)
 pub struct SendTyping { to: str, @std.Json(rename: "isTyping") is_typing: bool }
+/// The same for a group chat, by its id.
+@derive(std.Json)
+pub struct SendGroupTyping { chat: str, @std.Json(rename: "isTyping") is_typing: bool }
 /// Where to stand in a room: 0 to 1 across and down its scene.
 @derive(std.Json)
 pub struct SendMove { room: str, x: f64, y: f64 }
 @derive(std.Json)
 pub struct AckOffline { ids: Vec<str> }
+@derive(std.Json)
+pub struct MoveBuddy { name: str, group: str }
+@derive(std.Json)
+pub struct RenameGroup { name: str, to: str }
+@derive(std.Json)
+pub struct ReorderGroups { names: Vec<str> }
+@derive(std.Json)
+pub struct AnswerRequest { name: str, accept: bool, @std.Json(rename: "addBack") add_back: bool }
+/// Group chats go by the server's id for them, like `gc_7K3MQX9D2A`.
+@derive(std.Json)
+pub struct CreateGroupChat { @std.Json(omit_empty: true) name: Option<str> = .None, members: Vec<str> }
+@derive(std.Json)
+pub struct ChatRef { chat: str }
+@derive(std.Json)
+pub struct ChatName { chat: str, name: str }
+@derive(std.Json)
+pub struct AnswerInvite { chat: str, accept: bool }
+@derive(std.Json)
+pub struct MuteChat { chat: str, muted: bool }
+@derive(std.Json)
+pub struct SendGroupChat { chat: str, text: str }
+@derive(std.Json)
+pub struct MarkRead { chat: str, through: u64 }
+@derive(std.Json)
+pub struct SearchMembers {
+    text: str,
+    @std.Json(rename: "onlineOnly") online_only: bool,
+    @std.Json(omit_empty: true) country: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct NewAvatar { avatar: str }
+/// Changes to your own profile. What's left out stays as it is.
+@derive(std.Json)
+pub struct ProfileEdit {
+    @std.Json(omit_empty: true) about: Option<str> = .None,
+    @std.Json(omit_empty: true) location: Option<str> = .None,
+    @std.Json(omit_empty: true) interests: Option<Vec<str>> = .None,
+    /// A code, or "" to show none.
+    @std.Json(omit_empty: true) country: Option<str> = .None,
+    @std.Json(rename: "hideLastSeen", omit_empty: true) hide_last_seen: Option<bool> = .None,
+    @std.Json(omit_empty: true) searchable: Option<bool> = .None,
+    @std.Json(rename: "randomChat", omit_empty: true) random_chat: Option<bool> = .None,
+    @std.Json(rename: "hideFormerNames", omit_empty: true) hide_former_names: Option<bool> = .None,
+    /// "everyone" or "buddies".
+    @std.Json(rename: "messagesFrom", omit_empty: true) messages_from: Option<str> = .None,
+    @std.Json(rename: "requireAuthorization", omit_empty: true) require_authorization: Option<bool> = .None,
+}
+@derive(std.Json)
+pub struct RandomPartner { @std.Json(omit_empty: true) interest: Option<str> = .None }
 
 /// One request line, newline included. `body` is already JSON.
 pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$message\":$body}\n" }
@@ -52,8 +105,8 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>) -> s
         name: name.clone(),
         password: password.clone(),
         version: PROTOCOL_VERSION,
-        client: "Palscape $VERSION-blood",
-        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups"],
+        client: "Palscape Blood $VERSION",
+        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames"],
         avatar: avatar.clone(),
     }))
 }
@@ -68,6 +121,8 @@ pub struct Welcome {
     motd: str = "",
     server: str = "",
     @std.Json(rename: "protocolVersion") protocol_version: u64 = 1,
+    /// What the server can do.
+    capabilities: Vec<str> = [],
 }
 
 /// What someone's up to, Yahoo-style: "🎮 Gaming".
@@ -120,6 +175,96 @@ pub struct Moved { room: str, name: str, x: f64, y: f64 }
 @derive(std.Json, std.Eq, std.Show)
 pub struct Group { name: str, members: Vec<str> }
 
+/// A name someone went by before, and when they stopped, in Unix milliseconds.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FormerName { name: str, until: u64 = 0 }
+
+/// What "Get Info" shows. Times are Unix milliseconds.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Profile {
+    name: str,
+    number: u64 = 0,
+    avatar: str = "",
+    status: str = "offline",
+    @std.Json(rename: "awayMessage") away_message: Option<str> = .None,
+    @std.Json(rename: "memberSince") member_since: u64 = 0,
+    @std.Json(rename: "lastSeen") last_seen: Option<u64> = .None,
+    about: str = "",
+    location: str = "",
+    interests: Vec<str> = [],
+    @std.Json(rename: "formerNames") former_names: Option<Vec<FormerName>> = .None,
+    country: Option<str> = .None,
+    page: Option<str> = .None,
+    // The rest is only in your own.
+    @std.Json(rename: "hideLastSeen") hide_last_seen: Option<bool> = .None,
+    searchable: Option<bool> = .None,
+    @std.Json(rename: "randomChat") random_chat: Option<bool> = .None,
+    @std.Json(rename: "hideFormerNames") hide_former_names: Option<bool> = .None,
+    @std.Json(rename: "messagesFrom") messages_from: Option<str> = .None,
+    @std.Json(rename: "requireAuthorization") require_authorization: Option<bool> = .None,
+}
+
+/// Someone's new screen name. The number is what stays.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Renamed { number: u64, from: str, to: str }
+
+/// Someone the White Pages found.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Member {
+    name: str,
+    number: u64 = 0,
+    avatar: str = "",
+    status: str = "offline",
+    location: str = "",
+    interests: Vec<str> = [],
+    country: Option<str> = .None,
+    @std.Json(rename: "newMember") new_member: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Blocked { name: str, number: u64 = 0 }
+
+/// Someone waiting for your OK to add you to their buddy list.
+@derive(std.Json, std.Eq, std.Show)
+pub struct BuddyRequest { name: str, number: u64, avatar: str = "", at: u64 = 0 }
+
+/// What someone said to your request to add them.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RequestAnswered { name: str, accepted: bool }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GroupMember { name: str, number: u64 = 0, avatar: str = "", online: Option<bool> = .None }
+
+/// A group chat as it looks to us: `unread` and `muted` are our own.
+@derive(std.Json, std.Eq, std.Show)
+pub struct GroupChat {
+    id: str,
+    name: str = "",
+    members: Vec<GroupMember> = [],
+    invited: Option<Vec<GroupMember>> = .None,
+    unread: Option<u64> = .None,
+    muted: Option<bool> = .None,
+    @std.Json(rename: "lastAt") last_at: Option<u64> = .None,
+}
+
+/// Something said or done in a group chat. `seq` only goes up.
+@derive(std.Json, std.Eq, std.Show)
+pub struct GroupLine {
+    id: str,
+    seq: u64,
+    chat: str,
+    kind: str,
+    from: str = "",
+    @std.Json(rename: "fromNumber") from_number: Option<u64> = .None,
+    text: str = "",
+    at: u64 = 0,
+    /// Who was invited.
+    target: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct GroupTyping { chat: str, from: str, @std.Json(rename: "isTyping") is_typing: bool }
+
 /// The server's public counts.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Stats { online: u64 = 0, chatting: u64 = 0, rooms: u64 = 0 }
@@ -145,6 +290,28 @@ pub struct GroupList { list: Vec<Group> }
 pub struct StatsBox { current: Stats }
 @derive(std.Json)
 pub struct PresenceBox { buddy: Presence }
+@derive(std.Json)
+pub struct ProfileBox { info: Profile }
+@derive(std.Json)
+pub struct BlockedList { list: Vec<Blocked> }
+@derive(std.Json)
+pub struct RequestList { list: Vec<BuddyRequest> }
+
+@derive(std.Json)
+pub struct GroupChatList { list: Vec<GroupChat>, invitations: Vec<GroupChat> = [] }
+@derive(std.Json)
+pub struct GroupChatBox { chat: GroupChat }
+@derive(std.Json)
+pub struct GroupInvite { chat: GroupChat, from: str = "" }
+@derive(std.Json)
+pub struct GroupLineBox { message: GroupLine }
+@derive(std.Json)
+pub struct GroupHistory { chat: str, messages: Vec<GroupLine> }
+
+@derive(std.Json)
+pub struct Found { list: Vec<Member>, more: bool = false }
+@derive(std.Json)
+pub struct MemberBox { member: Member }
 
 pub enum Event {
     Welcome(Welcome),
@@ -165,6 +332,24 @@ pub enum Event {
     Entered(Entered),
     Left(Left),
     Sent(Sent),
+    Profile(Profile),
+    /// Everyone you've blocked, and everyone waiting for your OK: the whole list each time.
+    Blocked(Vec<Blocked>),
+    Requests(Vec<BuddyRequest>),
+    RequestAnswered(RequestAnswered),
+    /// The group chats you're in, and the ones you're invited to.
+    GroupChats(Vec<GroupChat>, Vec<GroupChat>),
+    GroupChat(GroupChat),
+    GroupInvite(GroupInvite),
+    /// You're out of the group chat with this id.
+    GroupLeft(str),
+    GroupLine(GroupLine),
+    GroupHistory(GroupHistory),
+    GroupTyping(GroupTyping),
+    Found(Found),
+    /// Who Random Chat picked for us.
+    Partner(Member),
+    Renamed(Renamed),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -205,6 +390,20 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "entered" { return .Entered(v.decode<Entered>()?) }
     if name == "left" { return .Left(v.decode<Left>()?) }
     if name == "sent" { return .Sent(v.decode<Sent>()?) }
+    if name == "profile" { let b = v.decode<ProfileBox>()?; return .Profile(b.info) }
+    if name == "blocked" { let l = v.decode<BlockedList>()?; return .Blocked(l.list) }
+    if name == "buddyRequests" { let l = v.decode<RequestList>()?; return .Requests(l.list) }
+    if name == "buddyRequestAnswered" { return .RequestAnswered(v.decode<RequestAnswered>()?) }
+    if name == "groupChats" { let l = v.decode<GroupChatList>()?; return .GroupChats(l.list, l.invitations) }
+    if name == "groupChat" { let b = v.decode<GroupChatBox>()?; return .GroupChat(b.chat) }
+    if name == "groupChatInvite" { return .GroupInvite(v.decode<GroupInvite>()?) }
+    if name == "groupChatLeft" { let r = v.decode<ChatRef>()?; return .GroupLeft(r.chat) }
+    if name == "groupChatMessage" { let b = v.decode<GroupLineBox>()?; return .GroupLine(b.message) }
+    if name == "groupChatHistory" { return .GroupHistory(v.decode<GroupHistory>()?) }
+    if name == "groupChatTyping" { return .GroupTyping(v.decode<GroupTyping>()?) }
+    if name == "searchResults" { return .Found(v.decode<Found>()?) }
+    if name == "partner" { let b = v.decode<MemberBox>()?; return .Partner(b.member) }
+    if name == "renamed" { return .Renamed(v.decode<Renamed>()?) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

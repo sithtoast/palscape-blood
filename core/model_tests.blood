@@ -154,3 +154,298 @@ test "a buddy's second line" {
     p.away_message = .Some("at the mall")
     assert p.doing(0) == "at the mall"
 }
+
+test "blocking asks the server and keeps its list" {
+    let s = signed_on()?
+    s.submit("/block Bob")
+    assert s.outbox[0] == "{\"id\":2,\"block\":{\"name\":\"Bob\"}}\n"
+    assert !s.is_blocked("bob")
+    feed(mut s, "{\"re\":2,\"blocked\":{\"list\":[{\"name\":\"Bob\",\"number\":10003}]}}")?
+    assert s.is_blocked("b ob") && s.chats[0].lines[s.chats[0].lines.len() - 1].text == "Bob is blocked."
+    s.submit("/unblock Bob")
+    assert s.outbox[1].contains("\"unblock\":{\"name\":\"Bob\"}")
+    feed(mut s, "{\"re\":3,\"blocked\":{\"list\":[]}}")?
+    assert !s.is_blocked("Bob")
+}
+
+test "groups move one place at a time and stop at the ends" {
+    let s = signed_on()?
+    feed(mut s, "{\"buddyGroups\":{\"list\":[{\"name\":\"A\",\"members\":[\"amy\"]},{\"name\":\"B\",\"members\":[]},{\"name\":\"C\",\"members\":[]}]}}")?
+    s.shift_group("A", true)
+    s.shift_group("C", false)
+    s.shift_group("nope", false)
+    assert s.outbox.len() == 0
+    s.shift_group("B", true)
+    assert s.outbox[0].contains("\"names\":[\"B\",\"A\",\"C\"]")
+    s.shift_group("B", false)
+    assert s.outbox[1].contains("\"names\":[\"A\",\"C\",\"B\"]")
+    s.submit("/move amy to Old Pals to keep")
+    assert s.outbox[2].contains("\"moveBuddy\":{\"name\":\"amy\",\"group\":\"Old Pals to keep\"}")
+    s.submit("/move amy")
+    assert s.outbox.len() == 3
+    s.submit("/remove AMY")
+    assert s.groups[0].members.len() == 0 && s.buddies.len() == 2
+}
+
+test "a buddy request waits for an answer, and is told once" {
+    let s = signed_on()?
+    let ask: str = "{\"buddyRequests\":{\"list\":[{\"name\":\"zoe\",\"number\":10009,\"avatar\":\"x\",\"at\":1}]}}"
+    let before: u64 = s.chats[0].lines.len()
+    feed(mut s, ask)?
+    feed(mut s, ask)?
+    assert s.requests.len() == 1 && s.chats[0].lines.len() == before + 1
+    s.answer("Zoe", true, true)
+    assert s.requests.len() == 0
+    assert s.outbox[0].contains("\"answerBuddyRequest\":{\"name\":\"10009\",\"accept\":true,\"addBack\":true}")
+    s.submit("/deny zoe")
+    assert s.outbox.len() == 1
+    feed(mut s, "{\"buddyRequestAnswered\":{\"name\":\"Bob\",\"number\":3,\"accepted\":false}}")?
+    assert s.buddies.len() == 2 && s.alert.contains("Bob")
+}
+
+test "a profile fills its window, and typed /info lists it" {
+    let s = signed_on()?
+    s.now = 1790383181505
+    let id: u64 = s.ask_info("amy")
+    assert s.ask_info("AMY") == id && s.infos.len() == 1
+    let profile: str = "\"profile\":{\"info\":{\"name\":\"Amy\",\"number\":7,\"avatar\":\"z\",\"status\":\"offline\",\"memberSince\":1751328000000,\"lastSeen\":1790379581505,\"about\":\"hi\",\"location\":\"Mall\",\"interests\":[\"mp3s\"],\"newMember\":true}}}"
+    feed(mut s, "{\"re\":2,$profile")?
+    let p = s.infos[0].profile ?? Profile { name: "" }
+    assert s.infos[0].name == "Amy" && p.standing(s.now) == "Last seen 1 hour ago"
+    feed(mut s, "{\"re\":3,\"error\":{\"code\":\"slowDown\",\"message\":\"Slow down.\"}}")?
+    assert s.infos[0].trouble == "Slow down." && s.alert == ""
+    s.close_info(id)
+    assert s.infos.len() == 0
+    s.submit("/info amy")
+    let before: u64 = s.chats[0].lines.len()
+    feed(mut s, "{\"re\":4,$profile")?
+    assert s.infos.len() == 0 && s.chats[0].lines.len() == before + 4
+}
+
+test "dates" {
+    assert month_year(0, 0) == "January 1970" && month_year(1709164800000, 0) == "February 2024"
+    assert month_year(1709251200000, 0) == "March 2024" && month_year(1709251200000, -3600) == "February 2024"
+    assert month_year(1798761600000, 0) == "January 2027" && month_year(1798761600000, -1) == "December 2026"
+    assert ago(0, 59999) == "just now" && ago(0, 60000) == "1 minute ago" && ago(0, 172800000) == "2 days ago"
+}
+
+priv const CREW: str = "{\"id\":\"gc_1\",\"name\":\"\",\"members\":[{\"name\":\"n00b\",\"number\":10002,\"online\":true},{\"name\":\"amy\",\"number\":7,\"avatar\":\"z\",\"online\":true},{\"name\":\"Bob\",\"number\":8}],\"invited\":[{\"name\":\"zed\",\"number\":9}],\"unread\":2,\"lastAt\":50}"
+
+priv fn grouped() -> State fails { std.json.Bad } {
+    let s = signed_on()?
+    s.can_group = true
+    feed(mut s, "{\"groupChats\":{\"list\":[$CREW],\"invitations\":[{\"id\":\"gc_2\",\"name\":\"Friday Crew\",\"members\":[{\"name\":\"amy\",\"number\":7}]}]}}")?
+    s
+}
+
+priv fn group_line(id: str, seq: u64, kind: str, from: str, number: u64, text: str) -> str {
+    "{\"id\":\"$id\",\"seq\":$seq,\"chat\":\"gc_1\",\"kind\":\"$kind\",\"from\":\"$from\",\"fromNumber\":$number,\"text\":\"$text\",\"at\":$seq}"
+}
+
+test "group chats are listed at sign-on, and their history waits until someone looks" {
+    let s = grouped()?
+    assert s.chats.len() == 2 && s.chats[1].kind is .Group && s.chats[1].title == "amy, Bob" && s.chats[1].unread == 2
+    assert s.chats[1].group.count() == "3 people · 2 online · 1 invited"
+    assert s.invites.len() == 1 && s.invites[0].title == "Friday Crew"
+    assert s.outbox.len() == 0
+    s.show(1)
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"getGroupChatHistory\":{\"chat\":\"gc_1\"}") && s.chats[1].unread == 0
+    s.show(0)
+    s.show(1)
+    assert s.outbox.len() == 1
+}
+
+test "a group chat's lines keep the server's order, once each, and are marked read" {
+    let s = grouped()?
+    // This one comes before the history it's the end of.
+    feed(mut s, "{\"groupChatMessage\":{\"message\":${group_line("d", 4, "message", "amy", 7, "anyone?")}}}")?
+    assert s.chats[1].unread == 3 && s.chats[1].heard == 1
+    s.show(1)
+    s.outbox.clear()
+    feed(mut s, "{\"groupChatHistory\":{\"chat\":\"gc_1\",\"more\":false,\"messages\":[${group_line("a", 1, "joined", "Bob", 8, "")},${group_line("b", 2, "message", "n00b", 10002, "hi")},${group_line("c", 3, "renamed", "amy", 7, "Crew")},${group_line("d", 4, "message", "amy", 7, "anyone?")}]}}")?
+    let l = s.chats[1].lines
+    assert l.len() == 4 && l[0].text == "Bob joined" && l[0].kind is .Note && l[1].kind is .Mine && l[2].text == "amy named the chat “Crew”" && l[3].kind is .Theirs
+    assert s.outbox.len() == 0
+    feed(mut s, "{\"groupChatMessage\":{\"message\":${group_line("e", 5, "message", "Bob", 8, "yo")}}}")?
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"markGroupChatRead\":{\"chat\":\"gc_1\",\"through\":5}") && s.chats[1].unread == 0
+}
+
+test "talking in a group chat, and hearing why it didn't work" {
+    let s = grouped()?
+    s.show(1)
+    s.outbox.clear()
+    s.submit("hi all")
+    assert s.outbox[0].contains("\"sendToGroupChat\":{\"chat\":\"gc_1\",\"text\":\"hi all\"}") && s.chats[1].lines.len() == 0
+    feed(mut s, "{\"re\":3,\"error\":{\"code\":\"slowDown\",\"message\":\"Slow down a little.\"}}")?
+    assert s.chats[1].lines[0].text == "Not sent (\"hi all\"): Slow down a little."
+    feed(mut s, "{\"groupChatTyping\":{\"chat\":\"gc_1\",\"from\":\"amy\",\"isTyping\":true}}")?
+    assert s.chats[1].typing_now() == "amy is typing…"
+    feed(mut s, "{\"groupChatTyping\":{\"chat\":\"gc_1\",\"from\":\"Bob\",\"isTyping\":true}}")?
+    assert s.chats[1].typing_now() == "amy, Bob are typing…"
+    feed(mut s, "{\"groupChatMessage\":{\"message\":${group_line("a", 1, "message", "amy", 7, "hey")}}}")?
+    assert s.chats[1].typing_now() == "Bob is typing…"
+}
+
+test "starting, joining and leaving group chats" {
+    let s = grouped()?
+    s.submit("/group amy, Bob")
+    assert s.outbox[0].contains("\"createGroupChat\":{\"members\":[\"amy\",\"Bob\"]}")
+    feed(mut s, "{\"re\":2,\"groupChat\":{\"chat\":{\"id\":\"gc_3\",\"name\":\"\",\"members\":[{\"name\":\"n00b\",\"number\":10002}],\"invited\":[{\"name\":\"amy\",\"number\":7}]}}}")?
+    assert s.active == 2 && s.chats[2].title == "Just you" && s.chats[2].heard == 1 && s.chats[2].lines[0].text == "One person couldn't be invited."
+    s.outbox.clear()
+    s.submit("/accept")
+    assert s.outbox[0].contains("\"answerGroupChatInvite\":{\"chat\":\"gc_2\",\"accept\":true}") && s.invites.len() == 0
+    s.submit("/name Crew")
+    s.submit("/invite zed")
+    s.submit("/mute")
+    s.submit("/close")
+    assert s.outbox.len() == 4 && s.outbox[1].contains("\"renameGroupChat\":{\"chat\":\"gc_3\",\"name\":\"Crew\"}")
+    s.submit("/leave")
+    assert s.outbox[4].contains("\"leaveGroupChat\":{\"chat\":\"gc_3\"}")
+    feed(mut s, "{\"groupChatLeft\":{\"chat\":\"gc_3\"}}")?
+    assert s.chats.len() == 2 && s.active == 1
+}
+
+test "a muted group chat counts what's new without asking for its window" {
+    let s = grouped()?
+    feed(mut s, "{\"groupChat\":{\"chat\":{\"id\":\"gc_1\",\"name\":\"Crew\",\"members\":[],\"muted\":true}}}")?
+    feed(mut s, "{\"groupChatMessage\":{\"message\":${group_line("a", 1, "message", "amy", 7, "hey")}}}")?
+    assert s.chats[1].title == "Crew" && s.chats[1].unread == 1 && s.chats[1].heard == 0
+}
+
+test "finding people fills the window quietly, and typed /find lists them" {
+    let s = signed_on()?
+    s.search(" mp3s ", true, "US")
+    assert s.outbox[0].contains("\"searchMembers\":{\"text\":\"mp3s\",\"onlineOnly\":true,\"country\":\"US\"}") && s.finding.busy
+    let page: str = "\"searchResults\":{\"more\":true,\"list\":[{\"name\":\"amy\",\"number\":7,\"avatar\":\"z\",\"status\":\"online\",\"location\":\"The Mall\",\"interests\":[\"mp3s\",\"midi\"],\"memberSince\":5,\"country\":\"US\",\"newMember\":true}]}"
+    feed(mut s, "{\"re\":2,$page}")?
+    assert !s.finding.busy && s.finding.done && s.finding.more && !s.finding.everyone && s.finding.list.len() == 1 && s.chats[0].lines.len() == 3
+    s.search("", false, "")
+    assert s.finding.everyone && s.outbox[1].contains("\"searchMembers\":{\"text\":\"\",\"onlineOnly\":false}")
+    feed(mut s, "{\"re\":3,\"error\":{\"code\":\"slowDown\",\"message\":\"That's a lot of searching.\"}}")?
+    assert !s.finding.busy && s.finding.trouble == "That's a lot of searching." && s.chats[0].lines.len() == 3
+    s.can_find = true
+    s.submit("/find mp3s")
+    feed(mut s, "{\"re\":4,$page}")?
+    let l = s.chats[0].lines
+    assert l.len() == 5 && l[3].text == "amy, Pal #7 (online) The Mall · mp3s, midi"
+}
+
+test "Random Chat opens an IM with whoever it finds" {
+    let s = signed_on()?
+    s.random_partner("midi")
+    assert s.finding.looking && s.outbox[0].contains("\"randomPartner\":{\"interest\":\"midi\"}")
+    feed(mut s, "{\"re\":2,\"error\":{\"code\":\"noPartners\",\"message\":\"Nobody into midi.\"}}")?
+    assert !s.finding.looking && s.finding.said == "Nobody into midi."
+    s.random_partner("")
+    assert s.outbox[1].contains("\"randomPartner\":{}")
+    feed(mut s, "{\"re\":3,\"partner\":{\"member\":{\"name\":\"zoe\",\"number\":9,\"avatar\":\"x\",\"status\":\"online\",\"location\":\"\",\"interests\":[],\"memberSince\":1}}}")?
+    assert s.chats[s.active].title == "zoe" && s.chats[s.active].heard == 1 && s.finding.said == "Matched with x zoe!"
+    assert country_name("US") == "United States" && country_name("??") == "??" && COUNTRIES[0].1 == "Afghanistan"
+}
+
+test "saving a profile sends only what changed and updates what's open" {
+    let s = signed_on()?
+    let me: str = s.me.clone()
+    let _ = s.ask_info(me)
+    s.save_profile(ProfileEdit { about: .Some("hi\nthere"), country: .Some(""), random_chat: .Some(true), interests: .Some([]) })
+    assert s.outbox[1].contains("\"setProfile\":{\"about\":\"hi\\nthere\"") && s.outbox[1].contains("\"country\":\"\"") && s.outbox[1].contains("\"interests\":[]") && s.outbox[1].contains("\"randomChat\":true")
+    assert !s.outbox[1].contains("location") && !s.outbox[1].contains("searchable") && s.editing.busy
+    feed(mut s, "{\"re\":3,\"error\":{\"code\":\"invalidProfile\",\"message\":\"Too long.\"}}")?
+    assert !s.editing.busy && s.editing.trouble == "Too long." && s.editing.saved == 0
+    s.save_profile(ProfileEdit { searchable: .Some(false) })
+    feed(mut s, "{\"re\":4,\"profile\":{\"info\":{\"name\":\"$me\",\"number\":1,\"avatar\":\"x\",\"status\":\"online\",\"memberSince\":5,\"about\":\"yo\",\"location\":\"\",\"interests\":[],\"searchable\":false,\"randomChat\":true,\"messagesFrom\":\"buddies\"}}}")?
+    assert s.editing.saved == 1 && s.editing.trouble == "" && s.infos[0].profile is .Some(p) && p.about == "yo"
+    assert s.mine is .Some(m) && m.searchable == .Some(false) && m.random_chat == .Some(true) && m.messages_from == .Some("buddies")
+}
+
+test "/profile changes one thing at a time" {
+    let s = signed_on()?
+    s.submit("/profile random on")
+    s.submit("/profile country united states")
+    s.submit("/profile messages buddies")
+    s.submit("/profile lastseen off")
+    s.submit("/profile about one\\ntwo")
+    assert s.outbox[0].contains("\"setProfile\":{\"randomChat\":true}") && s.outbox[1].contains("{\"country\":\"US\"}") && s.outbox[2].contains("{\"messagesFrom\":\"buddies\"}")
+    assert s.outbox[3].contains("{\"hideLastSeen\":true}") && s.outbox[4].contains("{\"about\":\"one\\ntwo\"}")
+    s.submit("/profile country Narnia")
+    s.submit("/profile random maybe")
+    s.submit("/profile shoes on")
+    assert s.outbox.len() == 5 && s.chats[0].lines[3].text.contains("Narnia")
+    assert country_code("none") == .Some("") && country_code(" de ") == .Some("DE") && country_code("Narnia") is .None
+}
+
+test "a new screen name moves everything kept under the old one" {
+    let s = signed_on()?
+    feed(mut s, "{\"buddies\":{\"list\":[{\"name\":\"amy\",\"status\":\"online\",\"avatar\":\"x\",\"number\":7},{\"name\":\"zed\",\"status\":\"online\",\"avatar\":\"x\",\"number\":8}]}}")?
+    feed(mut s, "{\"buddyGroups\":{\"list\":[{\"name\":\"Buddies\",\"members\":[\"amy\",\"zed\"]}]}}")?
+    s.submit("/im amy")
+    let _ = s.ask_info("amy")
+    feed(mut s, "{\"renamed\":{\"number\":7,\"from\":\"amy\",\"to\":\"zoe\"}}")?
+    assert s.buddies[0].name == "zed" && s.buddies[1].name == "zoe" && s.groups[0].members == ["zoe", "zed"] && s.infos[0].name == "zoe"
+    let c: u64 = s.active
+    assert s.chats[c].title == "zoe" && s.chats[c].lines[s.chats[c].lines.len() - 1].text == "amy is now known as zoe."
+    let n: u64 = s.chats[c].lines.len()
+    feed(mut s, "{\"renamed\":{\"number\":7,\"from\":\"zoe\",\"to\":\"ZOE\"}}")?
+    assert s.chats[c].title == "ZOE" && s.chats[c].lines.len() == n
+    let me: str = s.me.clone()
+    s.rename_me(" l33t ")
+    assert s.editing.renaming && s.outbox[s.outbox.len() - 1].contains("\"rename\":{\"name\":\"l33t\"}")
+    feed(mut s, "{\"re\":3,\"renamed\":{\"number\":${s.number},\"from\":\"$me\",\"to\":\"l33t\"}}")?
+    assert s.me == "l33t" && !s.editing.renaming && s.editing.renamed && s.editing.said == "You're now l33t."
+    s.set_avatar("🐸")
+    feed(mut s, "{\"re\":4,\"ok\":{}}")?
+    assert s.avatar == "🐸"
+}
+
+test "they hear that we're typing, again while we keep at it, and when we stop" {
+    let s = signed_on()?
+    s.now = 1000
+    s.submit("/im Bob")
+    s.outbox.clear()
+    s.drafting(1, "/block Bob")
+    s.drafting(1, "  ")
+    s.drafting(0, "hello?")
+    assert s.outbox.len() == 0
+    s.drafting(1, "h")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"typing\":{\"to\":\"Bob\",\"isTyping\":true}")
+    s.now = 5999
+    s.drafting(1, "he")
+    assert s.outbox.len() == 1
+    s.now = 6000
+    s.drafting(1, "hey")
+    assert s.outbox.len() == 2 && s.outbox[1].contains("\"isTyping\":true")
+    s.drafting(1, "")
+    s.drafting(1, "")
+    assert s.outbox.len() == 3 && s.outbox[2].contains("\"typing\":{\"to\":\"Bob\",\"isTyping\":false}")
+    s.drafting(1, "//shrug")
+    assert s.outbox.len() == 4 && s.outbox[3].contains("\"isTyping\":true")
+}
+
+test "a group chat hears that we're typing, and a room doesn't" {
+    let s = grouped()?
+    s.outbox.clear()
+    s.drafting(1, "h")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"groupChatTyping\":{\"chat\":\"gc_1\",\"isTyping\":true}")
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"Lobby\",\"topic\":\"\",\"count\":1},\"occupants\":[]}}")?
+    let room: u64 = s.find_chat(.Room, "Lobby") ?? 0
+    assert room > 0
+    s.outbox.clear()
+    s.drafting(room, "hi")
+    assert s.outbox.len() == 0
+}
+
+test "someone who walked away stops showing as typing" {
+    let s = signed_on()?
+    s.now = 1000
+    feed(mut s, "{\"im\":{\"from\":\"amy\",\"text\":\"hi\",\"id\":\"1\",\"at\":1}}")?
+    assert !s.typed_to()
+    feed(mut s, "{\"typing\":{\"from\":\"amy\",\"isTyping\":true}}")?
+    s.now = 16000
+    assert s.typed_to() && !s.fade()
+    feed(mut s, "{\"typing\":{\"from\":\"amy\",\"isTyping\":true}}")?
+    s.now = 35999
+    assert !s.fade() && s.chats[1].typing_now() == "amy is typing…"
+    s.now = 36000
+    assert s.fade() && s.chats[1].typing_now() == "" && !s.typed_to()
+}

@@ -26,3 +26,5 @@ if [ "$version" = 0.0.20 ]; then git apply tools/ui-gpu.patch; fi
 git apply tools/ui-icon.patch
 # On Windows `ui` draws on the lowest-power card, which wastes memory when the display is on another.
 git apply tools/ui-display-gpu.patch
+# `ui` knows about the right mouse button, but Linux and Windows never tell it.
+git apply tools/ui-right-click.patch

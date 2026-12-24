@@ -1,0 +1,210 @@
+/// "Edit My Profile": the Mac app's sheet of that name (Sources/PalscapeClient/ProfileViews.swift), with
+/// its emoji menu (StatusViews.swift) and privacy settings (SafetyViews.swift), in one window.
+namespace palscape.window
+
+/// The form's width, and the writing box's text inside it.
+priv const FORM_W: f32 = 408.0
+priv const LABEL_W: f32 = 70.0
+priv const PAD: f32 = 6.0
+priv const ROW_H: f32 = 17.0
+pub const ABOUT_W: f32 = 390.0
+pub const ABOUT_ROWS: u64 = 6
+
+priv fn form_id() -> ui.Id { ui.key("root").child("page").child("scroll").child("form") }
+pub fn about_id() -> ui.Id { form_id().child("about") }
+
+/// Whether there's a new screen name to ask for.
+pub fn App.can_rename(a: App, e: Edit) -> bool {
+    let to: str = e.name.value.trim().clone()
+    !a.s.editing.renaming && to.len() > 0 && to != a.s.me
+}
+pub fn App.can_save(a: App, e: Edit) -> bool { e.loaded && !a.s.editing.busy && letters(e.about.text.trim()) <= pal.MAX_ABOUT }
+
+/// Everything in it, to be saved.
+pub fn Edit.changes(e: Edit) -> pal.ProfileEdit {
+    pal.ProfileEdit {
+        about: .Some(e.about.text.clone()), location: .Some(e.location.value.clone()), interests: .Some(pal.names_in(e.interests.value)), country: .Some(e.country.clone())
+        hide_last_seen: .Some(!e.set.contains(.LastSeen)), searchable: .Some(e.set.contains(.Listed)), random_chat: .Some(e.set.contains(.RandomChat))
+        hide_former_names: .Some(e.set.contains(.HideNames)), messages_from: .Some(if e.set.contains(.BuddiesOnly) { "buddies" } else { "everyone" })
+        require_authorization: .Some(e.set.contains(.AskMe))
+    }
+}
+
+/// What typing and pointing in the writing box do.
+pub fn write_in(mut a: App, w: Writing) {
+    let .Some(was) = a.edit else { return }
+    if !was.loaded { return }
+    let e: Edit = was.clone()
+    match w {
+        .Text(t) => e.about.replace(a.book, t),
+        .Key(key, mods) => match ui.edit_key(key, mods) {
+            .Copy => a.clip = .Some(Clip.Copy),
+            .Cut => a.clip = .Some(Clip.Cut),
+            .Paste => a.clip = .Some(Clip.Paste),
+            _ => { let _ = e.about.key(a.book, key, mods) },
+        },
+        .Press { x, y, clicks, extend } => {
+            e.dragging = true
+            e.about.point(a.book, x - PAD, y - PAD, ROW_H, extend)
+            if clicks == 2 { e.about.word() }
+        },
+        .Drag { x, y } => e.about.point(a.book, x - PAD, y - PAD, ROW_H, true),
+        .Let => e.dragging = false,
+        .Wheel(dy) => e.about.scroll(if dy > 0.0 { 1 } else { -1 }),
+        .Focus(on) => e.writing = on,
+        .Start => (),
+    }
+    a.edit = .Some(e)
+}
+
+/// Whether the writing box wants a key. The rest are the window's: Tab, Escape, and letters, which
+/// come again as text.
+priv fn wants(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !(ui.edit_key(key, mods) is .Pass) { return true }
+    !mods.cmd && !mods.ctrl && !mods.opt && key is ui.KeyIn.Enter | ui.KeyIn.Space | ui.KeyIn.Up | ui.KeyIn.Down | ui.KeyIn.PageUp | ui.KeyIn.PageDown
+}
+
+pub fn edit(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let .Some(e) = a.edit else { return }
+    let now = a.s.editing
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let trouble = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let good = v.style(type_style(11.0, REGULAR, hue(if a.dark { 0x7BE495 } else { 0x1E6B34 })))
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Edit My Profile", "${a.s.me} · Pal #${a.s.number}")
+        v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.col("form", ui.Box { w: .Fixed(FORM_W), gap: 9.0 }) { mut v =>
+                v.row("emoji", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                    side(p, mut v, "Emoji")
+                    v.stack("now", ui.Box { w: .Hug, pad: ui.Insets { left: 5.0, right: 8.0 } }) { mut v => emoji(a, p, mut v, "e", a.s.avatar, 26.0) }
+                    for i in 0..AVATARS.len() {
+                        let on: bool = AVATARS[i] == a.s.avatar
+                        let look = v.style(ui.Style { radius: 4.0, bg: if on { .Some(sheer(GOLD, 0.6)) } else { .None }, hover_bg: .Some(sheer(GOLD, if on { 0.6 } else { 0.25 })) })
+                        v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: look }) { mut v =>
+                            v.on_click(.Emoji(AVATARS[i].clone()))
+                            emoji(a, p, mut v, "e", AVATARS[i], 17.0)
+                        }
+                    }
+                }
+                v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    side(p, mut v, "Name")
+                    v.text_field("name", "Screen name", e.name, field_spec(p, mut v, e.name, true), |move c| Msg.NewNameEdit(move c))
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .RenameMe)
+                    push_button(p, mut v, "go", if now.renaming { "Changing…" } else { "Change Screen Name" }, a.can_rename(e), false, .RenameMe)
+                }
+                if now.said.len() > 0 { v.text_box("said", now.said, .Fill, .Hug, if now.renamed { good } else { trouble }) }
+                v.text_box("means", "Your Pal # never changes, and your buddies keep you on their lists. Changing only capitals is always free. Other changes are limited, and your old name stays reserved for you for a while and is listed on your profile.", .Fill, .Hug, caption)
+                rule(p, mut v, "rule")
+                v.row("place", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    side(p, mut v, "Location")
+                    v.text_field("location", "e.g. Toasted Labs", e.location, field_spec(p, mut v, e.location, true), |move c| Msg.LocationEdit(move c))
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SaveMe)
+                    country_button(p, mut v, if e.country.len() == 0 { "No country" } else { pal.country_name(e.country) }, 140.0, .MyCountry)
+                }
+                v.row("interests", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    side(p, mut v, "Interests")
+                    v.text_field("interests", "BBSes, chiptunes, Quake 2", e.interests, field_spec(p, mut v, e.interests, true), |move c| Msg.InterestsEdit(move c))
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SaveMe)
+                    v.on_key(ui.KeyIn.Tab, ui.Mods {}, .Write(.Start))
+                }
+                about(a, p, e, mut v)
+                let n: u64 = letters(e.about.text.trim())
+                v.row("count", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("n", "$n/${pal.MAX_ABOUT}", if n > pal.MAX_ABOUT { trouble } else { caption })
+                    v.text("how", "Separate interests with commas (up to 10).", caption)
+                }
+                switch(p, mut v, 1, e, "Show others when I was last online", .LastSeen)
+                switch(p, mut v, 2, e, "List me in the White Pages", .Listed)
+                switch(p, mut v, 3, e, "Available for Random Chat", .RandomChat)
+                switch(p, mut v, 4, e, "Hide my former names from people without me as a buddy", .HideNames)
+                rule(p, mut v, "rule2")
+                switch(p, mut v, 5, e, "Only my buddies can send me IMs", .BuddiesOnly)
+                switch(p, mut v, 6, e, "Ask me before someone adds me to their buddy list", .AskMe)
+                v.text_box("strangers", "With “only my buddies”, you won't be offered to strangers in Random Chat either.", .Fill, .Hug, caption)
+            }
+        }
+        rule(p, mut v, "rule")
+        v.row("foot", ui.Box { pad: ui.Insets.xy(16.0, 9.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("trouble", if now.trouble.len() > 0 { now.trouble.clone() } else if e.loaded { "" } else { "Loading…" }, .Fill, .Hug, if now.trouble.len() > 0 { trouble } else { caption })
+            push_button(p, mut v, "no", "Cancel", true, false, .ShutEdit)
+            push_button(p, mut v, "yes", if now.busy { "Saving…" } else { "Save" }, a.can_save(e), true, .SaveMe)
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .ShutEdit)
+}
+
+priv fn side(p: Pen, mut v: ui.View<Msg>, text: str) {
+    let look = v.style(ui.Style { text_align: .Some(.Right), ..type_style(13.0, REGULAR, hue(p.look.ink)) })
+    v.text_box("is", text, .Fixed(LABEL_W), .Hug, look)
+}
+
+priv fn switch(p: Pen, mut v: ui.View<Msg>, ix: u64, e: Edit, text: str, which: Setting) {
+    let on: bool = e.set.contains(which)
+    v.row_at("switch", ix, ui.Box {}) { mut v => checkbox(p, mut v, text, on, if e.loaded { Msg.Set(which, !on) } else { Msg.Never }) }
+}
+
+/// The box for writing about yourself.
+priv fn about(a: App, p: Pen, e: Edit, mut v: ui.View<Msg>) {
+    let n: Note = e.about.clone()
+    let sheet = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(if e.writing { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 4.0, clip_children: true })
+    let faint = v.style(type_style(NOTE_SIZE, REGULAR, hue(p.look.faint)))
+    let dragging: bool = e.dragging
+    v.col("about", ui.Box { h: .Fixed(ROW_H * n.tall.to_f32() + PAD * 2.0), pad: ui.Insets.all(PAD), style: sheet }) { mut v =>
+        for r in n.top..std.num.min(n.top + n.tall, n.rows.len()) {
+            v.row_ix(r, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v =>
+                written(a, p, n, r, e.writing, mut v)
+                if n.text.len() == 0 { v.text("hint", "Tell people a little about yourself.", faint) }
+            }
+        }
+    }
+    v.on_input() { move i => match i.kind {
+        .Down { button, clicks } => if button == ui.Button.Left { .Send(.Write(.Press { x: i.x, y: i.y, clicks, extend: i.mods.shift })) } else { .Pass },
+        .Move => if dragging { .Send(.Write(.Drag { x: i.x, y: i.y })) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(.Write(.Let)),
+        .Wheel { dy, .. } => if n.rows.len() > n.tall { .Send(.Write(.Wheel(dy))) } else { .Pass },
+        .Key { key, .. } => if wants(key, i.mods) { .Send(.Write(.Key(key, i.mods))) } else { .Pass },
+        .Text { text } => .Send(.Write(.Text(text))),
+        .Focus => .Send(.Write(.Focus(true))),
+        .Blur => .Send(.Write(.Focus(false))),
+        _ => .Pass,
+    } }
+}
+
+/// One row of it, with the caret and whatever is selected.
+priv fn written(a: App, p: Pen, n: Note, r: u64, caret: bool, mut v: ui.View<Msg>) {
+    let s: Span = n.rows[r]
+    let ink = v.style(type_style(NOTE_SIZE, REGULAR, hue(p.look.ink)))
+    let picked = v.style(ui.Style { bg: .Some(sheer(BLUE, 0.35)) })
+    let bar = v.style(ui.Style { bg: .Some(hue(p.look.ink)) })
+    let from: u64 = std.num.min(std.num.max(n.from(), s.from), s.to)
+    let to: u64 = std.num.max(std.num.min(n.to(), s.to), from)
+    let here: bool = caret && n.row_of(n.caret) == r
+    let parts: [(u64, u64, bool); 3] = [(s.from, from, false), (from, to, true), (to, s.to, false)]
+    for i in 0..3 {
+        let (x, y, on): (u64, u64, bool) = parts[i]
+        // The caret takes no room, so the letters stay put.
+        if here && n.from() == n.to() && i == 2 || here && n.from() != n.to() && ((i == 1 && n.caret == n.from()) || (i == 2 && n.caret == n.to())) {
+            v.stack("caret", ui.Box { w: .Fixed(0.0), h: .Fixed(ROW_H) }) { mut v => v.rect("bar", ui.Box { w: .Fixed(1.5), h: .Fixed(ROW_H), style: bar }) }
+        }
+        if y > x { v.row_ix(i, if on { ui.Box { w: .Hug, h: .Fixed(ROW_H), align: .Center, style: picked } } else { ui.Box { w: .Hug, h: .Fixed(ROW_H), align: .Center } }) { mut v => stretch(a, p, mut v, n.text[x..y], ink) } }
+    }
+    // A selected new line shows as a sliver.
+    if n.from() <= s.to && n.to() > s.to { v.rect("end", ui.Box { w: .Fixed(4.0), h: .Fixed(ROW_H), style: picked }) }
+}
+
+/// Text just as it's written. Text at a row's edge drops its spaces, so those are gaps.
+priv fn stretch(a: App, p: Pen, mut v: ui.View<Msg>, text: str, ink: ui.StyleId) {
+    let parts: Vec<Piece> = pieces(a.book, text)
+    let space: f32 = width_of(" ", NOTE_SIZE, REGULAR)
+    for i in 0..parts.len() {
+        if parts[i].emoji { v.stack_at("e", i, ui.Box.hug()) { mut v => emoji(a, p, mut v, "i", parts[i].text, emoji_side(NOTE_SIZE)) }; continue }
+        let t: str = parts[i].text.clone()
+        let before: u64 = 0
+        while before < t.len() && t.byte(before) == ' ' { before += 1 }
+        let end: u64 = t.len()
+        while end > before && t.byte(end - 1) == ' ' { end -= 1 }
+        if before > 0 { v.stack_at("a", i, ui.Box { w: .Fixed(space * before.to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
+        if end > before { v.stack_at("t", i, ui.Box.hug()) { mut v => v.text("t", t[before..end], ink) } }
+        if t.len() > end { v.stack_at("b", i, ui.Box { w: .Fixed(space * (t.len() - end).to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
+    }
+}

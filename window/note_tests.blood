@@ -1,0 +1,102 @@
+/// Writing more than one line, without a window.
+namespace palscape.window
+
+priv fn no_emoji() -> Book { Book.parse([]) }
+priv fn wrote(text: str, wide: f32) -> Note { let n = Note.new(wide, 3); n.set(no_emoji(), text); n }
+priv fn shown(n: Note) -> Vec<str> { [n.text[s.from..s.to].clone() for s in n.rows] }
+priv fn press(mut n: Note, key: ui.KeyIn) { let _ = n.key(no_emoji(), key, ui.Mods {}) }
+
+test "rows break at spaces and new lines, and cut words that are too long" {
+    let wide: f32 = width_of("hello wor", NOTE_SIZE, REGULAR)
+    assert shown(wrote("hello world\n\nbye", wide)) == ["hello", "world", "", "bye"]
+    assert shown(wrote("", wide)) == [""]
+    assert shown(wrote("hi\n", wide)) == ["hi", ""]
+    let long = wrote("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", wide)
+    assert long.rows.len() > 1 && std.text.join(shown(long), "") == long.text
+    // Only the caret can be in a space that ended a row, so nothing goes missing.
+    let t: str = "the quick  brown fox jumps over the lazy dog, twice, and then a few more times"
+    let n = wrote(t, wide)
+    for i in 1..n.rows.len() { assert n.rows[i].from - n.rows[i - 1].to <= 1 }
+    for s in n.rows { assert n.width(no_emoji(), s.from, s.to) <= wide + 8.0 }
+}
+
+test "typing, new lines and deleting happen at the caret" {
+    let b = no_emoji()
+    let n = wrote("", 300.0)
+    for c in ["h", "e", "y"] { n.replace(b, c) }
+    press(mut n, ui.KeyIn.Enter)
+    n.replace(b, "you")
+    assert n.text == "hey\nyou" && n.rows.len() == 2 && n.row_of(n.caret) == 1
+    press(mut n, ui.KeyIn.Up)
+    assert n.caret == 3
+    press(mut n, ui.KeyIn.Delete)
+    assert n.text == "heyyou" && n.caret == 3
+    press(mut n, ui.KeyIn.Backspace)
+    press(mut n, ui.KeyIn.Home)
+    press(mut n, ui.KeyIn.Backspace)
+    assert n.text == "heyou" && n.caret == 0
+    press(mut n, ui.KeyIn.Up)
+    press(mut n, ui.KeyIn.End)
+    assert n.caret == 5
+    n.replace(b, " a\r\nb\tc\u{7}")
+    assert n.text == "heyou a\nb c"
+}
+
+test "undo takes back a run of letters at once, and redo returns it" {
+    let b = no_emoji()
+    let n = wrote("start", 300.0)
+    for c in ["a", "b", "c"] { n.replace(b, c) }
+    press(mut n, ui.KeyIn.Space)
+    n.replace(b, "d")
+    let _ = n.key(b, ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert n.text == "startabc"
+    n.replace(b, "pasted")
+    let ctrl = ui.Mods { cmd: true }
+    let z = ui.KeyIn.Char { ch: 'z' }
+    let _ = n.key(b, z, ctrl)
+    assert n.text == "startabc"
+    let _ = n.key(b, z, ctrl)
+    assert n.text == "start"
+    let _ = n.key(b, z, ctrl)
+    assert n.text == "start"
+    let _ = n.key(b, ui.KeyIn.Char { ch: 'y' }, ctrl)
+    let _ = n.key(b, ui.KeyIn.Char { ch: 'y' }, ctrl)
+    assert n.text == "startabcpasted"
+}
+
+test "selecting works across rows, by key and by pointer" {
+    let b = no_emoji()
+    let n = wrote("one\ntwo\nthree", 300.0)
+    let _ = n.key(b, ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert n.picked() == "one\ntwo\nthree"
+    n.point(b, 0.0, 5.0, 17.0, false)
+    n.point(b, 500.0, 20.0, 17.0, true)
+    assert n.picked() == "one\ntwo"
+    let _ = n.key(b, ui.KeyIn.Left, ui.Mods {})
+    assert n.caret == 0 && n.picked() == ""
+    let _ = n.key(b, ui.KeyIn.Down, ui.Mods { shift: true })
+    assert n.picked() == "one\n"
+    n.replace(b, "X")
+    assert n.text == "Xtwo\nthree"
+    n.go(2, false)
+    n.word()
+    assert n.picked() == "Xtwo"
+}
+
+test "the box scrolls to the caret and stops at its ends" {
+    let b = no_emoji()
+    let n = wrote("1\n2\n3\n4\n5\n6", 300.0)
+    assert n.top == 0
+    n.go(n.text.len(), false)
+    assert n.top == 3
+    n.scroll(-99)
+    assert n.top == 0
+    n.scroll(99)
+    assert n.top == 3
+    n.go(0, false)
+    assert n.top == 0
+    press(mut n, ui.KeyIn.PageDown)
+    assert n.row_of(n.caret) == 3
+    n.set(b, "x")
+    assert n.top == 0 && letters("añ👨‍👩‍👧b") == 4
+}

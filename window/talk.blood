@@ -9,6 +9,8 @@ pub fn room_id() -> ui.Id { ui.key("root").child("page").child("foot").child("ro
 
 /// How wide the list of who's in a room is.
 priv const PEOPLE_W: f32 = 240.0
+/// And in a group chat.
+priv const MEMBERS_W: f32 = 170.0
 
 /// Lines a window draws. The conversation keeps more; the terminal client shows them all.
 pub const SHOWN: u64 = 200
@@ -17,19 +19,21 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     let chat = a.s.chats[c]
     let talk = a.talks[t]
     let room: bool = chat.kind is .Room
-    let wide: f32 = v.width() - if room { PEOPLE_W + 1.0 } else { 0.0 }
+    let group: bool = chat.kind is .Group
+    let wide: f32 = v.width() - if room { PEOPLE_W + 1.0 } else if group { MEMBERS_W + 1.0 } else { 0.0 }
+    let typing: str = chat.typing_now()
     let tall: f32 = v.height()
     let white = v.style(ui.Style { bg: .Some(hue(p.look.page)), clip_children: true })
     let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
     let edge = v.style(ui.Style { bg: .Some(hue(p.look.line)) })
-    v.row("page", ui.Box { h: .Fill }) { mut v =>
+    v.row("page", ui.Box { h: .Fill, pad: ui.Insets { top: if group { 42.0 } else { 0.0 } } }) { mut v =>
         v.col("main", ui.Box { h: .Fill }) { mut v =>
             if room {
                 // A short window keeps room for the words.
                 let scene_h: f32 = (tall * 0.46).round()
                 scene(a, p, chat, wide, scene_h, mut v)
                 rule(p, mut v, "under-scene")
-            } else {
+            } else if !group {
                 im_header(a, p, chat, mut v)
             }
             v.col("log", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 6.0), style: white }) { mut v =>
@@ -42,12 +46,12 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                 }
             }
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(talk.id, -dy)), _ => .Pass } }
-            if chat.typing {
-                v.row("typing", ui.Box { pad: ui.Insets.xy(8.0, 2.0), style: white }) { mut v => v.text("t", "${chat.title} is typing…", caption) }
+            if typing.len() > 0 {
+                v.row("typing", ui.Box { pad: ui.Insets.xy(8.0, 2.0), style: white }) { mut v => v.text("t", cut(typing, 10.0, REGULAR, wide - 16.0), caption) }
             }
             rule(p, mut v, "rule")
             v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
-                v.text_field("input", if room { "Chat…" } else { "Say something…" }, talk.input, field_spec(p, mut v, talk.input, false), |move c| Msg.Edit(talk.id, move c))
+                v.text_field("input", if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, talk.input, field_spec(p, mut v, talk.input, false), |move c| Msg.Edit(talk.id, move c))
                 push_button(p, mut v, "send", "Send", talk.input.value.trim().len() > 0, false, .Submit(talk.id))
             }
         }
@@ -55,16 +59,55 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
             people(a, p, chat, mut v)
         }
+        if group {
+            v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+            members(a, p, chat, mut v)
+        }
     }
+    if group { group_header(a, p, chat, mut v) }
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Submit(talk.id))
     v.key(ui.KeyIn.PageUp, ui.Mods {}, .Scroll(talk.id, talk.log_h * 0.9))
     v.key(ui.KeyIn.PageDown, ui.Mods {}, .Scroll(talk.id, -talk.log_h * 0.9))
 }
 
+/// The strip over an IM, with a button for their profile. A right-click has the rest.
 priv fn im_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
-    let .Some(b) = a.buddy(chat.title) else { header(a, p, mut v, chat.title, "Not on your buddy list"); return }
-    let who = a.s.buddies[b]
-    header(a, p, mut v, if who.number is .Some(n) { "${who.name}  #$n" } else { who.name.clone() }, standing(who, a.s.now))
+    let title: str = chat.title.clone()
+    let under: str = "Not on your buddy list"
+    if a.buddy(chat.title) is .Some(b) {
+        let who = a.s.buddies[b]
+        if who.number is .Some(n) { title = "${who.name}  #$n" }
+        under = standing(who, a.s.now)
+    }
+    if a.s.is_blocked(chat.title) { under = "Blocked" }
+    let round = v.style(ui.Style { radius: 5.0, hover_bg: .Some(sheer(WHITE, 0.2)) })
+    v.stack("head", ui.Box { h: .Fixed(42.0) }) { mut v =>
+        header(a, p, mut v, title, under)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("info", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                v.on_click(.Info(chat.title.clone()))
+                icon(p, mut v, "i", .Info, hue(WHITE))
+            }
+        }
+    }
+    menu_for(mut v, p.win, Subject.Person(chat.title.clone()))
+}
+
+/// The strip over a group chat, across its whole window. The button on it, or a right-click, has the menu.
+priv fn group_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
+    let round = v.style(ui.Style { radius: 5.0, hover_bg: .Some(sheer(WHITE, 0.2)) })
+    let title: str = cut(chat.title, 13.0, TITLE, v.width() - if chat.group.muted { 80.0 } else { 56.0 })
+    let menu = Popup { win: p.win, of: Subject.Chat(chat.id), x: v.width(), y: 36.0 }
+    v.stack("head", ui.Box { h: .Fixed(42.0) }) { mut v =>
+        header(a, p, mut v, if chat.group.muted { "$title $HUSHED" } else { title }, chat.group.count())
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("more", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                v.on_click(.Pop(menu.clone()))
+                icon(p, mut v, "i", .More, hue(WHITE))
+            }
+        }
+    }
+    menu_for(mut v, p.win, Subject.Chat(chat.id))
 }
 
 /// "5:36 PM n00b: a/s/l?", the time in a column of its own and the rest wrapped beside it.
@@ -106,6 +149,7 @@ priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<
 priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
     let white = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
     let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let dim = v.style(type_style(13.0, REGULAR, hue(p.look.faint)))
     let hover = v.style(ui.Style { hover_bg: .Some(hue(p.look.hover)), radius: 5.0, clip_children: true })
     let order: Vec<u64> = [i for i in 0..chat.people.len()]
     order.sort_by { x, y => pal.name_order(chat.people[x].name, chat.people[y].name) }
@@ -119,11 +163,43 @@ priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
                 v.row_at("who", n, ui.Box { h: .Fixed(24.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
                     if !pal.same_name(who.name, a.s.me) { v.on_click(.OpenIm(who.name.clone())) }
                     emoji(a, p, mut v, "face", who.avatar, 17.0)
-                    v.text("name", who.name, ink)
+                    v.text("name", who.name, if a.s.is_blocked(who.name) { dim } else { ink })
                 }
+                menu_for(mut v, p.win, Subject.Person(who.name.clone()))
             }
         }
         v.row("leave", ui.Box { pad: ui.Insets.all(8.0), justify: .Center }) { mut v => push_button(p, mut v, "go", "Leave Room", true, false, .Leave(id)) }
+    }
+}
+
+/// Who's in a group chat, and who's been asked.
+priv fn members(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(hue(p.look.side)) })
+    let bold = v.style(type_style(11.0, BOLD, hue(p.look.faint)))
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let dim = v.style(type_style(13.0, REGULAR, hue(p.look.muted)))
+    let hover = v.style(ui.Style { hover_bg: .Some(hue(p.look.hover)), radius: 5.0, clip_children: true })
+    let g = chat.group
+    v.scroll("people", ui.Box { w: .Fixed(MEMBERS_W), h: .Fill, pad: ui.Insets.xy(8.0, 6.0), style: side }) { mut v =>
+        v.row("in", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", "In this chat", bold) }
+        for i in 0..g.members.len() {
+            let m = g.members[i]
+            let on: bool = m.online == .Some(true)
+            v.row_at("who", i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
+                if !pal.same_name(m.name, a.s.me) { v.on_click(.OpenIm(m.name.clone())) }
+                emoji(a, p, mut v, "face", if on { m.avatar.clone() } else { ASLEEP }, 17.0)
+                v.text("name", cut(m.name, 13.0, REGULAR, MEMBERS_W - 54.0), if on && !a.s.is_blocked(m.name) { ink } else { dim })
+            }
+            menu_for(mut v, p.win, Subject.Person(m.name.clone()))
+        }
+        if g.invited.len() > 0 { v.row("asked", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets { left: 6.0, top: 4.0 } }) { mut v => v.text("t", "Invited", bold) } }
+        for i in 0..g.invited.len() {
+            v.row_at("asked", i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
+                emoji(a, p, mut v, "face", LETTER, 17.0)
+                v.text("name", cut(g.invited[i].name, 13.0, REGULAR, MEMBERS_W - 54.0), dim)
+            }
+            menu_for(mut v, p.win, Subject.Person(g.invited[i].name.clone()))
+        }
     }
 }
 

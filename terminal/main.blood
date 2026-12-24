@@ -53,6 +53,19 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8], w: u16, h: u16) ->
     .Stay
 }
 
+/// Lets whoever the typed line is for know we're typing. It stays put when the conversation on
+/// screen changes: the one we left hears we stopped, the new one only hears of what's typed there.
+pub fn App.tell_typing(mut a: App) {
+    let now: str = a.input.text()
+    let i: u64 = a.s.active
+    let to: u64 = a.s.chats[i].id
+    if to != a.drafted_to {
+        for c in 1..a.s.chats.len() { if a.s.chats[c].id == a.drafted_to { a.s.drafting(c, "") } }
+    } else if now != a.drafted { a.s.drafting(i, now) }
+    a.drafted = now
+    a.drafted_to = to
+}
+
 priv fn scroll_by(mut a: App, rows: u64, w: u16, h: u16) { a.scroll = std.num.min(a.scroll + rows, a.max_scroll(w, h)) }
 
 priv fn form_key(mut a: App, key: tui.KeyEvent) -> Act {
@@ -116,6 +129,8 @@ priv fn wait(mut sc: Screen, mut a: App, fd: i32, max_ns: i64) -> (Act, bool)
     (act, (ready & terminal.WAIT_EXTRA) != 0)
 }
 
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
 /// One connection, from sign-on until it ends. Answers true when the person quit.
 priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
     needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock }
@@ -134,10 +149,14 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
         }
         if a.s.quit { quit = true; break }
         if ended.len() > 0 { a.s.problem = ended; break }
+        a.s.now = now_ms()
         if !paint(mut sc, a) { quit = true; break }
-        let (act, readable) = wait(mut sc, mut a, c.raw_fd(), if c.wants_flush() { 10_000_000 } else { -1 })
+        let (act, readable) = wait(mut sc, mut a, c.raw_fd(), if c.wants_flush() { 10_000_000 } else if a.s.typed_to() { 1_000_000_000 } else { -1 })
         if act is .Quit { quit = true; break }
         if c.wants_flush() { c = c.flush() }
+        a.s.now = now_ms()
+        a.tell_typing()
+        let _ = a.s.fade()
         if readable {
             let (next, got) = c.read(mut rx)
             c = next
@@ -166,6 +185,7 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
         a.form.busy = true
         if !paint(mut sc, a) { return }
         a.s = pal.State.new()
+        a.s.zone = a.zone
         let quit: bool = try { session(mut sc, mut a, pal.connect(target)?) } catch { pal.NetError { why } => { a.s.problem = why; false } }
         a.form.busy = false
         if quit { return }
