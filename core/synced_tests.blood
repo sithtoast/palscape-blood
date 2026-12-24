@@ -155,7 +155,7 @@ test "nobody else can hand over a key, nor a device that isn't vouched for" {
     }
 }
 
-test "an only device asks nobody and makes no key, and a server without history is left alone" {
+test "an only device asks nobody, and a server without history is left alone" {
     provide { std.sys.Host, pq.Native } {
         let td = std.r#test.TempDir.with_prefix("palscape")?
         defer { std.r#test.TempDir.close_quiet(move td) }
@@ -166,8 +166,9 @@ test "an only device asks nobody and makes no key, and a server without history 
             h.keeps = true
             let a = client(h, "alice", "a")
             h.serve(mut a)
-            assert a.alert == "" && !a.may_ask_history() && h.accounts[0].boxes.len() == 0 && !is_there(file_of(home, 1, "a", "history"))
+            assert a.alert == "" && !a.may_ask_history() && h.accounts[0].boxes.len() == 0
             a.submit("/history")
+            h.serve(mut a)
             assert a.alert.starts_with("There's no other device")
             h.keeps = false
             let b = client(h, "bob", "b")
@@ -205,6 +206,191 @@ test "an IM the history had first still counts for the session when it comes its
             im(mut h, mut a, "bob", "second")
             h.deliver(mut n)
             assert talk(n, "alice").ends_with("|<first|<second") && h.accounts[1].boxes.view_of().all(|x| x.device != n.sealing.device)
+        }
+    }
+}
+
+priv fn asked(s: State) -> u64 { let n: u64 = 0; for l in s.chats[0].lines { if l.text.contains("Type /approve yes") { n += 1 } }; n }
+
+/// Hands `s` what waits, after it has heard that Alice's devices changed.
+priv fn news(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } { changed(mut s, "alice", 1); h.deliver(mut s) }
+
+test "the first device makes the key, once, unless there has been one" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.keeps = true
+            // History that another device left, or a backup of its key: that one still counts.
+            h.history = [Stored { info: PieceInfo { id: "c", key: "aa", at: 1 }, data: "" }]
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            assert a.sealing.sync.key == "" && !a.sealing.sync.checking && a.alert == ""
+            h.history = []
+            h.backup = true
+            a = client(h, "alice", "a")
+            h.serve(mut a)
+            assert a.sealing.sync.key == ""
+            h.backup = false
+            a = client(h, "alice", "a")
+            h.serve(mut a)
+            let key: str = a.sealing.sync.key.clone()
+            assert key.len() == 16 && a.alert == "" && a.sealing.sync.next > 0
+            let sealed: Vec<u8> = std.sys.Fs.read(file_of(home, 1, "a", "history"))?
+            assert !std.text.from_utf8_lossy(sealed[..]).contains("key")
+            a = client(h, "alice", "a")
+            h.serve(mut a)
+            assert a.sealing.sync.key == key
+            // Everyone's is their own.
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            assert b.sealing.sync.key.len() == 16 && b.sealing.sync.key != key
+        }
+    }
+}
+
+test "a device that asks gets the key once it's vouched for and approved" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.keeps = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            let n = client(h, "alice", "n")
+            h.serve(mut n)
+            assert n.sealing.sync.waiting && n.sealing.sync.key == ""
+            news(mut h, mut a)
+            // Whose it is comes first.
+            assert a.sealing.strangers.len() == 1 && a.asker() is .None && asked(a) == 0
+            a.submit("/approve yes")
+            assert talk_of(a, 0).ends_with("/device yes or /device no.")
+            h.serve(mut a)
+            h.deliver(mut n)
+            assert n.sealing.sync.key == ""
+            a.submit("/device yes")
+            h.serve(mut a)
+            assert asked(a) == 1 && a.alert == "" && (if a.asker() is .Some(x) { x.device == n.sealing.device && x.name == device_name().0 } else { false })
+            // Not now. It asks again when it signs on.
+            a.submit("/approve no")
+            h.serve(mut a)
+            h.deliver(mut n)
+            assert a.asker() is .None && n.sealing.sync.key == ""
+            n = client(h, "alice", "n")
+            h.serve(mut n)
+            h.deliver(mut a)
+            assert a.asker() is .Some(_) && asked(a) == 2
+            a.submit("/approve yes")
+            h.serve(mut a)
+            assert a.alert == "${device_name().0} can read your history on Palscape now." && a.asker() is .None && a.sealing.sync.yes is .None
+            h.deliver(mut n)
+            assert n.sealing.sync.key == a.sealing.sync.key && !n.sealing.sync.waiting
+            // Nothing of this shows as an IM, and IMs still work both ways.
+            assert a.find_chat(.Im, "alice") is .None && n.find_chat(.Im, "alice") is .None
+            im(mut h, mut b, "alice", "hi")
+            h.deliver(mut a)
+            h.deliver(mut n)
+            assert talk(a, "bob") == "<hi" && talk(n, "bob") == "<hi"
+            // The one that got it can hand it on.
+            let third = client(h, "alice", "third")
+            h.serve(mut third)
+            news(mut h, mut n)
+            n.submit("/device yes")
+            h.serve(mut n)
+            n.submit("/approve yes")
+            h.serve(mut n)
+            h.deliver(mut third)
+            assert third.sealing.sync.key == a.sealing.sync.key
+            // The first hears that it's been seen to.
+            news(mut h, mut a)
+            a.submit("/device yes")
+            h.serve(mut a)
+            assert a.asker() is .None && asked(a) == 2
+            a.submit("/approve yes")
+            assert talk_of(a, 0).ends_with("No device is asking to read your history on Palscape.")
+        }
+    }
+}
+
+test "a device that slips in while another is approved doesn't get the key" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.keeps = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            let n = client(h, "alice", "n")
+            h.serve(mut n)
+            news(mut h, mut a)
+            a.submit("/device yes")
+            h.serve(mut a)
+            // Nobody has told us of this one yet.
+            let thief = client(h, "alice", "thief")
+            h.serve(mut thief)
+            a.submit("/approve yes")
+            h.serve(mut a)
+            assert a.sealing.strangers.len() == 1 && a.sealing.sync.yes is .Some(_) && !a.sealing.sync.sent
+            h.deliver(mut thief)
+            assert thief.sealing.sync.key == "" && h.accounts[0].boxes.view_of().all(|x| x.device != thief.sealing.device)
+            // Once it's off the account, the first gets it.
+            a.submit("/device no")
+            h.serve(mut a)
+            assert a.sealing.sync.yes is .None && a.alert.ends_with("on Palscape now.")
+            h.deliver(mut n)
+            assert n.sealing.sync.key == a.sealing.sync.key && h.accounts[0].boxes.view_of().all(|x| x.device != thief.sealing.device)
+        }
+    }
+}
+
+test "only our own devices can ask, each for itself, and one that left isn't asked about" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.keeps = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            im(mut h, mut b, "alice", "hi")
+            h.deliver(mut a)
+            tell_own(mut h, mut b, "alice", Control { wants: .Some(b.sealing.device.clone()), name: .Some("Alice's iPhone") })?
+            h.deliver(mut a)
+            assert a.sealing.sync.askers.len() == 0
+            let n = client(h, "alice", "n")
+            h.serve(mut n)
+            news(mut h, mut a)
+            a.submit("/device yes")
+            h.serve(mut a)
+            a.submit("/approve no")
+            h.serve(mut a)
+            tell_own(mut h, mut n, "alice", Control { wants: .Some("another"), name: .Some("Mac") })?
+            h.deliver(mut a)
+            assert a.asker() is .None
+            n = client(h, "alice", "n")
+            h.serve(mut n)
+            h.deliver(mut a)
+            assert a.asker() is .Some(_)
+            n.submit("/forget yes")
+            h.serve(mut n)
+            changed(mut a, "alice", 1)
+            h.serve(mut a)
+            assert a.asker() is .None && a.sealing.sync.askers.len() == 0
         }
     }
 }

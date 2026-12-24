@@ -5,11 +5,12 @@ Don't use this for anything that matters yet.
 
 1. Unpack the whole folder. Keep "lib" beside palscape-blood.
 2. Run ./palscape-blood for windows, or ./palscape in a terminal.
-3. Sign on. They connect to palscape.chat. These clients can't make an account: sign up at
-   https://palscape.chat/signup, which takes an invite.
+3. Sign on. They connect to palscape.chat. No account yet? Click Get a Screen Name, or
+   press Ctrl-N in the terminal. palscape.chat takes an invite for that.
 
 IMs are encrypted end to end with people whose apps can decrypt them. Nobody has audited that either.
-Your keys are in ~/.config/palscape-blood/keys: anyone who can read that folder can read your IMs.
+Your keys are in ~/.config/palscape-blood/keys: anyone who can read that folder can read your IMs,
+and your password if you tick Save password.
 Signing on adds this computer to your account's devices. Remove This Computer in the menu under your
 name, or /forget in the terminal, takes it off again.
 

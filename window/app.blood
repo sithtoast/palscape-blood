@@ -8,8 +8,12 @@ pub enum Win { Main, Rooms, Find, Edit, Chat(u64), Info(u64) }
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
     Pick(u64), SignOn,
+    /// Making an account instead, and what that takes. `Page` opens one of the server's in the browser.
+    Joining(bool), ConfirmEdit(ui.FieldChange), InviteEdit(ui.FieldChange), Agree(bool), Save(bool), Auto(bool), Page(str),
+    /// The recovery code is on the clipboard, or somewhere safe.
+    CopyCode, SavedCode,
     Edit(u64, ui.FieldChange), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
-    OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush, Own(bool),
+    OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush, Own(bool), Approve(bool),
     Ask(Ask), AnswerEdit(ui.FieldChange), Answer, Never,
     Rooms(bool), Refresh, RoomEdit(ui.FieldChange), Enter(str), EnterTyped,
     Pop(Popup), Unpop, MoveTo(str), Move(str, str), Block(str, bool), Rename(str), Shift(str, bool), DropGroup(str),
@@ -111,6 +115,23 @@ pub struct App {
     /// The account signs on with a code too, so there's a field for it.
     code_wanted: bool = false,
     code: ui.TextField,
+    /// Making an account: the password again, the invite, and whether they agree to the house rules.
+    joining: bool = false,
+    confirm: ui.TextField,
+    invite: ui.TextField,
+    agreed: bool = false,
+    /// Whether to save the password, and to sign on with it when the program opens.
+    save: bool = false,
+    auto: bool = false,
+    /// The command line said where and who, so none of this is remembered.
+    told: bool = false,
+    /// To look for a password saved for the name that's typed, whether that's where the one in the field
+    /// came from, and to forget it.
+    seek: bool = false,
+    filled: bool = false,
+    unsave: bool = false,
+    /// The recovery code has been copied.
+    copied: bool = false,
     /// The emoji picked on the sign-on screen, an index into `AVATARS`.
     picked: Option<u64> = .None,
     stage: Stage = .SignedOff,
@@ -182,7 +203,7 @@ pub const GROUP_CHATS: str = " group chats"
 
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
-        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
+        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, confirm: ui.TextField {}, invite: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
         encrypt, dark, zone, book: move book
     }
     a.name.set(name)

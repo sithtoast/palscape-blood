@@ -9,6 +9,26 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.10.0] - 2026-12-24
+
+### Added
+- **Get a screen name** (both). Make an account right here, with an invite code or its link if the server wants one:
+  Get a Screen Name on the sign-on window, or Ctrl-N in the terminal. You then get a recovery code, which is shown
+  only once and gets you back in if you forget your password.
+- **Save password** and **sign on when it opens** (both). Both are off until you tick them. The password is kept as
+  your encryption keys are, and taking the tick out or Remove This Computer (`/forget`) deletes it. `./palscape --ask`
+  shows the sign-on screen anyway.
+- **Forgot your password?** (window) opens the server's page for that.
+- **Approving your other devices** (both). When one asks to read your encrypted history on Palscape, the buddy list
+  asks you, or type `/approve yes` in the terminal. It waits until you've said whose every new device is.
+
+### Changed
+- A sign-on that couldn't reach the server keeps the password you typed (both).
+
+### Fixed
+- Palscape's own apps waited forever for the key to your history if the account's first device was one of these
+  clients (both). The first device makes that key, and now these do too.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

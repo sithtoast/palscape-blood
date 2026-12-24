@@ -259,12 +259,16 @@ fn sealing_off(mut s: State, why: str) {
 // ── the work that needs the keys ────────────────────────────────────────────────────────────
 
 /// What to do once the keys are saved.
-enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, Kept) }
+enum Then { Send(str, str, Pending), Note(str, str), Console(str), Say(str), Line(SealedIm, bool, Kept) }
 
 /// Does what there is to do. Call it before sending what's queued. True when there may be something new
 /// to show. Costs nothing when there's nothing to do.
 pub fn State.tend(mut s: State) -> bool needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.token_due && s.online { s.token_due = false; keep_token(s.me, s.number, s.sealing.place, s.token) }
+    if s.secret_due && s.online {
+        s.secret_due = false
+        if !keep_password(s.me, s.number, s.sealing.place, s.secret ?? "") && s.secret != .Some("") { s.alert = "Couldn't save your password on this computer."; s.note(s.alert.clone()) }
+    }
     if s.sealing.erase { erase_here(mut s); return true }
     if s.sealing.phase is .On && s.now >= s.sealing.check_at { s.sealing.publish = true; s.sealing.work = true }
     if s.sealing.sync.next > 0 && s.now >= s.sealing.sync.next { s.sealing.sync.next = 0; s.sealing.sync.due = true; s.sealing.work = true }
@@ -307,6 +311,8 @@ priv fn tend_with(mut s: State, v: Vault) needs { pq.Native, std.sys.Fs, std.sys
         .Send(message, body, why) => send(mut s, message, body, why.clone()),
         .Note(who, text) => { let i: u64 = open_chat(mut s, .Im, who); note_in(mut s, i, text.clone()) },
         .Console(text) => { s.alert = text.clone(); say(mut s, text.clone()) },
+        // There's a question about it on screen, or nothing to dismiss.
+        .Say(text) => say(mut s, text.clone()),
         .Line(m, live, k) => show_opened(mut s, m, live, k),
     } }
     for line in later { s.outbox.push(line.clone()) }
@@ -579,8 +585,11 @@ fn ousted(mut s: State) {
 
 /// Another of our devices took this one off. The server takes no more encrypted IMs from it. What's kept
 /// here stays: the server's word is no reason to delete it.
-priv fn put_out(mut s: State) {
+priv fn put_out(mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     s.sealing.gone = false
+    // Signing on by itself would only add it back.
+    let _ = keep_password(s.me, s.number, s.sealing.place, "")
+    s.wiped = true
     s.sealing.phase = .Off
     send(mut s, "signOff", "{}", .Quiet)
     s.problem = "This computer was taken off your account from another device. Signing on here adds it back."
@@ -617,6 +626,8 @@ priv fn erase_here(mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std
     // It's a stranger here too, for an account with sign-in codes.
     s.token = ""
     keep_token(s.me, s.number, s.sealing.place, "")
+    let _ = keep_password(s.me, s.number, s.sealing.place, "")
+    s.wiped = true
     send(mut s, "signOff", "{}", .Quiet)
     s.problem = if clean { "This computer is off your account. Signing on here again adds it back." }
         else { "This computer is off your account, but some of its keys couldn't be deleted. They're in the \"keys\" folder beside the settings." }

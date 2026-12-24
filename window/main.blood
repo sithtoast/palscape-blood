@@ -38,19 +38,44 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NameEdit(c) => {
             let was: str = a.name.value.clone()
             let _ = a.name.apply_change(c)
-            // The code was for the other account.
-            if a.name.value != was { a.code_wanted = false; a.code.set("") }
+            // The code was for the other account, and so was a saved password.
+            if a.name.value != was { a.code_wanted = false; a.code.set(""); a.seek = true }
         },
+        .ConfirmEdit(c) => { let _ = a.confirm.apply_change(c) },
+        .InviteEdit(c) => { let _ = a.invite.apply_change(c) },
+        .Joining(want) => {
+            if !(a.stage is .SignedOff) { return }
+            end_joining(mut a)
+            a.joining = want
+            a.s.problem = ""
+            // A saved one isn't for a new account.
+            if want && a.filled { a.password = ui.TextField {}; a.filled = false }
+            if !want { a.seek = true }
+            cmds.focus(name_id())
+        },
+        .Agree(want) => a.agreed = want,
+        .Save(want) => { a.save = want; a.unsave = !want; if !want { a.auto = false } },
+        .Auto(want) => { a.auto = want; if want { a.save = true; a.unsave = false } },
+        .Page(path) => {
+            let (host, _) = split_server(a.server.value)
+            // Only a name goes there, not whatever else was typed.
+            if host.len() > 0 && pal.host_of("https://$host$path") == std.text.lower(host) { a.browse = "https://$host$path" } else { a.s.problem = "Type a server's name first." }
+        },
+        .CopyCode => { a.copy = a.s.recovery.clone(); a.copied = true },
+        .SavedCode => { a.s.recovery = ""; a.copied = false },
         .CodeEdit(c) => { let _ = a.code.apply_change(c) },
-        .PasswordEdit(c) => { let _ = a.password.apply_change(c) },
-        .ServerEdit(c) => { let _ = a.server.apply_change(c) },
+        .PasswordEdit(c) => { let was: str = a.password.value.clone(); let _ = a.password.apply_change(c); if a.password.value != was { a.filled = false } },
+        .ServerEdit(c) => { let was: str = a.server.value.clone(); let _ = a.server.apply_change(c); if a.server.value != was { a.seek = true } },
         .Encrypt(want) => a.encrypt = want,
         .Pick(i) => a.picked = .Some(i),
         .SignOn => {
             if !(a.stage is .SignedOff) { return }
             if a.name.value.trim().len() == 0 { cmds.focus(name_id()); return }
             if a.password.value.len() == 0 { cmds.focus(password_id()); return }
-            if a.code_wanted && a.typed_code().len() == 0 { cmds.focus(code_id()); return }
+            if a.joining {
+                if a.confirm.value != a.password.value { a.s.problem = "Those passwords don't match."; cmds.focus(confirm_id()); return }
+                if !a.agreed { return }
+            } else if a.code_wanted && a.typed_code().len() == 0 { cmds.focus(code_id()); return }
             a.s.problem = ""
             a.turn += 1
             a.stage = .Asked
@@ -141,6 +166,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Buzz(id) => { if a.chat_ix(id) is .Some(c) { a.s.buzz(c) }; cmds.focus(input_id()) },
         .Lock(id) => { for t in 0..a.talks.len() { if a.talks[t].id == id { a.talks[t].lock = !a.talks[t].lock } }; cmds.focus(input_id()) },
         .Hush => a.s.alert = "",
+        .Approve(yes) => { a.s.show(0); a.s.approve(yes) },
         .Own(yes) => { a.s.show(0); a.s.own_device(yes) },
         .Ask(what) => {
             a.menu = false
@@ -415,6 +441,7 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
         // Signing on again uses the new name.
         if me.len() > 0 && a.s.me != me && pal.same_name(a.name.value, me) { let now: str = a.s.me.clone(); a.name.set(now) }
         if a.s.online && a.code_wanted { a.code_wanted = false; a.code = ui.TextField {} }
+        if a.s.online && a.joining { end_joining(mut a) }
         if news { also_block(mut a); a.settle(); a.s.show(0); a.touched = true }
         if got is .Closed(why) { ended = why } else if !a.s.pulse() { ended = "The server stopped answering." }
     }
@@ -436,19 +463,45 @@ priv fn also_block(mut a: App) {
 /// 0 to 1000, to spread tries out.
 priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 1001 }
 
+priv fn end_joining(mut a: App) { a.joining = false; a.agreed = false; a.confirm = ui.TextField {}; a.invite = ui.TextField {} }
+
+/// Fills in the password saved for the name that's typed, or forgets it if they don't want it saved.
+priv fn recall(mut a: App) needs { std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
+    if !(a.stage is .SignedOff) || !(a.unsave || a.seek) { return }
+    let (host, port) = split_server(a.server.value)
+    let (who, place): (str, str) = (a.name.value.trim().clone(), "$host:$port")
+    if a.unsave { a.unsave = false; pal.drop_password(who, place) }
+    if !a.seek { return }
+    a.seek = false
+    // With a name or a server from the command line, the box isn't remembered, but the password may be here.
+    if a.joining || (!a.save && !a.told) || (!a.filled && a.password.value.len() > 0) { return }
+    let kept: str = if who.len() > 0 { pal.password_for(who, place) } else { "" }
+    if a.password.value != kept { a.password = ui.TextField {}; a.password.set(kept); a.touched = true }
+    a.filled = kept.len() > 0
+    if a.filled { a.save = true }
+}
+
+/// Whether there's all it takes to sign on without anyone there.
+priv fn can_go(a: App) -> bool { a.auto && !a.told && a.filled && a.name.value.trim().len() > 0 && a.stage is .SignedOff }
+
 /// Back to the sign-on screen.
 priv fn start_over(mut a: App) {
     // The next try starts clean but says why this one ended.
     let why: str = a.s.problem.clone()
     let off: bool = a.s.quit
-    // The password was right, so it needn't be typed again.
+    let (on, refused): (bool, bool) = (a.s.number > 0, a.s.refused)
+    if a.s.wiped { a.save = false; a.auto = false }
     a.code_wanted = a.s.code_wanted
     a.code = ui.TextField {}
     a.s = pal.State.new()
     a.s.idle_after = a.kept.idle_after
     a.s.problem = why
     if off { a.s.cues = [pal.Cue.SignOff] }
-    if !a.code_wanted { a.password = ui.TextField {} }
+    // Nothing typed for a new account is known to be wrong. Otherwise the password was right if it's only
+    // the code that's missing, and may be if nobody looked at it.
+    if !a.code_wanted && (on || (refused && !a.joining)) { a.password = ui.TextField {}; a.filled = false }
+    if on { a.seek = true }
+    a.copied = false
     a.stage = .SignedOff
     a.turn += 1
     a.talks = []
@@ -486,9 +539,12 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     let place: str = "$host:$port"
     a.s.sealing = pal.Sealing.new(place, pal.can_keep_keys())
     let who: str = a.name.value.trim().clone()
-    let code: str = if a.code_wanted { a.typed_code() } else { "" }
-    let token: str = pal.token_for(who, place)
-    a.s.sign_on(who, a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None }, code, token)
+    a.s.secret = .Some(if a.save { a.password.value.clone() } else { "" })
+    if a.joining { a.s.sign_up(who, a.password.value, AVATARS[a.picked ?? 0], a.invite.value) } else {
+        let code: str = if a.code_wanted { a.typed_code() } else { "" }
+        let token: str = pal.token_for(who, place)
+        a.s.sign_on(who, a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None }, code, token)
+    }
     a.stage = .Connected
     exchange(mut a, move c)
 }
@@ -512,7 +568,11 @@ priv fn clipboard(mut a: App, window: u64, what: Clip) needs { ui.WindowHost } {
 /// Opens or copies the link someone chose to.
 priv fn follow(mut a: App, window: u64) needs { ui.WindowHost, Native } {
     let to: str = std.mem.take(mut a.browse)
-    if to.len() > 0 && Native.browse(to) == 0 { a.s.alert = "Couldn't open a browser for $to"; a.touched = true }
+    if to.len() > 0 && Native.browse(to) == 0 {
+        let why: str = "Couldn't open a browser for $to"
+        if a.s.online { a.s.alert = why } else { a.s.problem = why }
+        a.touched = true
+    }
     let kept: str = std.mem.take(mut a.copy)
     if kept.len() > 0 { let _ = ui.engine.host_clipboard_write(window, kept) }
 }
@@ -537,7 +597,10 @@ priv fn lib_dir() -> str needs { std.sys.Process } {
 /// What to remember, now. How you signed on counts once that worked, and not when the command line said it.
 priv fn remember(mut a: App, told: bool) {
     a.kept.idle_after = a.s.idle_after
-    if told || !a.s.online { return }
+    if told { return }
+    a.kept.save = a.save
+    a.kept.auto = a.auto
+    if !a.s.online { return }
     a.kept.name = a.name.value.trim().clone()
     a.kept.server = a.server.value.trim().clone()
     a.kept.encrypt = a.encrypt
@@ -561,6 +624,12 @@ pub fn main() -> u8 {
         let a = App.new(if known { saved.name.clone() } else { c.name.clone() }, if known { saved.server.clone() } else { place }, if known { saved.encrypt } else { !c.insecure }, c.dark || saved.dark, zone, move book)
         a.kept = saved.clone()
         a.s.idle_after = saved.idle_after
+        a.told = told
+        a.save = saved.save
+        a.auto = saved.auto && !told
+        a.seek = true
+        recall(mut a)
+        if can_go(a) { a.turn += 1; a.stage = .Asked }
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let faces: [(u8, str); 7] = [
@@ -641,6 +710,9 @@ pub fn main() -> u8 {
                 if still < THERE_MS { read_front(r, mut a) }
             }
             sound(mut a)
+            let blank: u64 = a.password.value.len()
+            recall(mut a)
+            if a.password.value.len() != blank { redraw = true }
             remember(mut a, told)
             if a.kept != saved { saved = a.kept.clone(); pal.save_settings(saved) }
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }

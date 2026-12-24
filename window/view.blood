@@ -48,6 +48,7 @@ pub fn name_id() -> ui.Id { ui.key("root").child("page").child("form").child("na
 pub fn password_id() -> ui.Id { ui.key("root").child("page").child("form").child("password-row").child("password") }
 pub fn answer_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("answer") }
 pub fn code_id() -> ui.Id { ui.key("root").child("page").child("form").child("code-row").child("code") }
+pub fn confirm_id() -> ui.Id { ui.key("root").child("page").child("form").child("confirm-row").child("confirm") }
 /// The same field in "Set a Status" and "Visible To".
 pub fn status_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("words").child("answer") }
 pub fn others_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("others") }
@@ -67,7 +68,8 @@ pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
             .Chat(id) => if a.chat_ix(id) is .Some(c) && a.talk_ix(id) is .Some(t) { conversation(a, p, c, t, mut v) },
             .Info(id) => if a.info_ix(id) is .Some(i) { profile(a, p, i, mut v) },
         }
-        if a.ask is .Some(what) && a.ask_win == win { sheet(a, p, mut v, what) }
+        if win == .Main && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
+        else if a.ask is .Some(what) && a.ask_win == win { sheet(a, p, mut v, what) }
         else if win == .Main && a.s.online && a.s.requests.len() > 0 { request_sheet(a, p, mut v) }
         if a.popup is .Some(up) && up.win == win { popup(a, p, up, mut v) }
     }
@@ -184,19 +186,20 @@ pub fn masked(f: ui.TextField) -> ui.TextField { ui.TextField { value: "*".repea
 
 priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
     let busy: bool = !(a.stage is .SignedOff)
-    let ready: bool = !busy && a.name.value.trim().len() > 0 && a.password.value.len() > 0 && (!a.code_wanted || a.typed_code().len() > 0)
+    let joining: bool = a.joining
+    let ready: bool = !busy && a.name.value.trim().len() > 0 && a.password.value.len() > 0 && (if joining { a.agreed } else { !a.code_wanted || a.typed_code().len() > 0 })
     let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
     let warning = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(ORANGE)) })
     let trouble = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(RED)) })
     v.col("page", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        header(a, p, mut v, "Palscape", "sign on")
+        header(a, p, mut v, "Palscape", if joining { "get a screen name" } else { "sign on" })
         v.space()
-        emoji(a, p, mut v, "me", AVATARS[a.picked ?? 0], 64.0)
+        emoji(a, p, mut v, "me", AVATARS[a.picked ?? 0], if joining { 40.0 } else { 64.0 })
         v.spacer("gap", .Fill, .Fixed(8.0))
         v.row("picker", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
             for i in 0..AVATARS.len() {
                 // Until one is picked, the server keeps the one you have.
-                let on: bool = a.picked == .Some(i)
+                let on: bool = a.picked == .Some(i) || (joining && a.picked is .None && i == 0)
                 let look = v.style(ui.Style { radius: 4.0, bg: if on { .Some(sheer(GOLD, 0.6)) } else { .None }, hover_bg: .Some(sheer(GOLD, if on { 0.6 } else { 0.25 })) })
                 v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: look }) { mut v =>
                     v.on_click(.Pick(i))
@@ -204,17 +207,27 @@ priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.spacer("gap2", .Fill, .Fixed(16.0))
-        v.col("form", ui.Box { gap: 9.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.spacer("gap2", .Fill, .Fixed(if joining { 8.0 } else { 14.0 }))
+        v.col("form", ui.Box { gap: if joining { 6.0 } else { 8.0 }, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             v.row("name-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                label(p, mut v, "Name or #")
+                label(p, mut v, if joining { "Name" } else { "Name or #" })
                 v.text_field("name", "", a.name, field_spec(p, mut v, a.name, true), |move c| Msg.NameEdit(move c))
             }
             v.row("password-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 label(p, mut v, "Password")
                 v.text_field("password", "", masked(a.password), field_spec(p, mut v, a.password, true), |move c| Msg.PasswordEdit(move c))
             }
-            if a.code_wanted {
+            if joining {
+                v.row("confirm-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    label(p, mut v, "Confirm")
+                    v.text_field("confirm", "", masked(a.confirm), field_spec(p, mut v, a.confirm, true), |move c| Msg.ConfirmEdit(move c))
+                }
+                v.row("invite-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    label(p, mut v, "Invite")
+                    v.text_field("invite", "PALA-XXXX-XXXX", a.invite, field_spec(p, mut v, a.invite, true), |move c| Msg.InviteEdit(move c))
+                }
+            }
+            if a.code_wanted && !joining {
                 v.row("code-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     label(p, mut v, "Code")
                     v.text_field("code", "123 456", a.code, field_spec(p, mut v, a.code, true), |move c| Msg.CodeEdit(move c))
@@ -224,22 +237,74 @@ priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
                 label(p, mut v, "Server")
                 v.text_field("server", "", a.server, field_spec(p, mut v, a.server, true), |move c| Msg.ServerEdit(move c))
             }
-            v.row("encrypt-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            // One under the other, closer than the fields.
+            v.row("ticks-row", ui.Box { gap: 8.0 }) { mut v =>
                 label(p, mut v, "")
-                checkbox(p, mut v, "Encrypt connection", a.encrypt, .Encrypt(!a.encrypt))
+                v.col("ticks", ui.Box { gap: 5.0 }) { mut v =>
+                    v.row("save", ui.Box { w: .Hug }) { mut v => checkbox(p, mut v, "Save password", a.save, .Save(!a.save)) }
+                    // Only the account that's remembered can do that.
+                    if !joining && !a.told { v.row("auto", ui.Box { w: .Hug }) { mut v => checkbox(p, mut v, "Sign on at launch", a.auto, .Auto(!a.auto)) } }
+                    v.row("encrypt", ui.Box { w: .Hug }) { mut v => checkbox(p, mut v, "Encrypt connection", a.encrypt, .Encrypt(!a.encrypt)) }
+                }
+            }
+            if joining {
+                v.col("agree", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    checkbox(p, mut v, "I'm of age and agree to the rules", a.agreed, .Agree(!a.agreed))
+                    v.row("pages", ui.Box { w: .Hug, gap: 14.0 }) { mut v =>
+                        text_link(p, mut v, "rules", "Read the house rules", .Page("/rules"))
+                        text_link(p, mut v, "privacy", "Privacy", .Page("/privacy"))
+                    }
+                }
             }
         }
         v.col("notes", ui.Box { pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0 }, gap: 4.0 }) { mut v =>
             if !a.encrypt { v.text_box("open", "Your password will be sent unencrypted.", .Fill, .Hug, warning) }
             if a.s.problem.len() > 0 { v.text_box("problem", a.s.problem, .Fill, .Hug, trouble) }
         }
-        v.spacer("gap3", .Fill, .Fixed(12.0))
-        push_button(p, mut v, "go", if busy { "Connecting…" } else { "Sign On" }, ready, true, .SignOn)
+        v.spacer("gap3", .Fill, .Fixed(10.0))
+        push_button(p, mut v, "go", if busy { "Connecting…" } else if joining { "Sign Up" } else { "Sign On" }, ready, true, .SignOn)
+        v.spacer("gap5", .Fill, .Fixed(8.0))
+        text_link(p, mut v, "join", if joining { "I already have a screen name" } else { "Get a Screen Name" }, .Joining(!joining))
+        if !joining { v.spacer("gap6", .Fill, .Fixed(4.0)); text_link(p, mut v, "forgot", "Forgot your password?", .Page("/recover")) }
         v.space()
         v.text("version", "Palscape ${pal.VERSION} · Blood $BLOOD", caption)
         v.spacer("gap4", .Fill, .Fixed(6.0))
     }
     v.key(ui.KeyIn.Enter, ui.Mods {}, .SignOn)
+}
+
+/// Small blue words to click.
+priv fn text_link(p: Pen, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let look = v.style(type_style(11.0, REGULAR, hue(p.look.link)))
+    v.row(key, ui.Box { w: .Hug }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", text, look)
+    }
+}
+
+/// A new account's recovery code (RecoveryViews.swift). It stays until they say it's saved: the server won't show it again.
+priv fn recovery_sheet(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let wide: f32 = 252.0
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let small = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let big = v.style(ui.Style { text_align: .Some(.Center), bg: .Some(hue(p.look.page)), radius: 6.0, pad: ui.Insets.xy(4.0, 9.0), ..type_style(17.0, SEMIBOLD, hue(p.look.ink)) })
+    v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(wide), gap: 10.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            v.text_box("title", "Save your recovery code", .Fill, .Hug, bold)
+            note_of(a, p, mut v, "means", "If you ever forget your password, this code gets you back in at Forgot your password? on the sign-on screen. Keep it in a password manager, or write it down. It's shown only now.", ink, wide - 28.0)
+            v.text_box("code", a.s.recovery, .Fill, .Hug, big)
+            note_of(a, p, mut v, "once", "Each code works once, and you get a new one when you use it.", small, wide - 28.0)
+            v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                push_button(p, mut v, "copy", if a.copied { "Copied" } else { "Copy" }, true, false, .CopyCode)
+                push_button(p, mut v, "yes", "I've Saved It", true, true, .SavedCode)
+            }
+        }
+    }
 }
 
 priv fn label(p: Pen, mut v: ui.View<Msg>, text: str) {
@@ -279,7 +344,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
         // One question at a time: a device that's new to the account's encryption has just signed on too.
-        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) }
+        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
             let all = sections(a.s)
@@ -353,15 +418,24 @@ priv fn alert(a: App, p: Pen, mut v: ui.View<Msg>) {
 
 /// Asks about a device that joined the account.
 priv fn whose(p: Pen, mut v: ui.View<Msg>, name: str) {
+    question(p, mut v, "whose", "Is this device yours?", "$name is on your account now, and gets your encrypted IMs too.", ("Remove It", .Own(false)), ("It's Mine", .Own(true)))
+}
+
+/// Asks whether one may have the key to the synced history.
+priv fn approval(p: Pen, mut v: ui.View<Msg>, name: str) {
+    question(p, mut v, "approval", "Approve this device?", "$name would like to read your history on Palscape: the encrypted IMs your devices keep there. If it isn't yours, don't, and change your password.", ("Not Now", .Approve(false)), ("Approve", .Approve(true)))
+}
+
+priv fn question(p: Pen, mut v: ui.View<Msg>, key: str, title: str, text: str, move no: (str, Msg), move yes: (str, Msg)) {
     let back = v.style(ui.Style { bg: .Some(sheer(ORANGE, 0.14)) })
     let head = v.style(type_style(11.0, BOLD, hue(p.look.ink)))
     let ink = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
-    v.col("whose", ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
-        v.text_box("head", "Is this device yours?", .Fill, .Hug, head)
-        v.text_box("text", "$name is on your account now, and gets your encrypted IMs too.", .Fill, .Hug, ink)
+    v.col(key, ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.text_box("head", title, .Fill, .Hug, head)
+        v.text_box("text", text, .Fill, .Hug, ink)
         v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-            push_button(p, mut v, "no", "Remove It", true, false, .Own(false))
-            push_button(p, mut v, "yes", "It's Mine", true, true, .Own(true))
+            push_button(p, mut v, "no", no.0, true, false, no.1)
+            push_button(p, mut v, "yes", yes.0, true, true, yes.1)
         }
     }
 }

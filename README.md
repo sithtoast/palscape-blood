@@ -7,7 +7,7 @@ windows that look like the Mac app. They share everything but the drawing, and s
 ![The windows](docs/window.png)
 ![The terminal](docs/im.png)
 
-They do sign-on, a live buddy list with groups, [encrypted IMs](#encrypted-ims) (with offline delivery and typing), group chats, rooms,
+They do making an account, sign-on, a live buddy list with groups, [encrypted IMs](#encrypted-ims) (with offline delivery and typing), group chats, rooms,
 away messages, statuses, going idle, appearing offline, buzzes, profiles (and editing yours), finding people, Random Chat,
 blocking, warning and reporting people, and buddy requests. They work with accounts that have
 [sign-in codes](#sign-in-codes) and ones signed on in several places, and show Palscape's colors, sizes and
@@ -86,7 +86,7 @@ list quits.
 
 Your name, and in the window the server, dark mode and sounds, are remembered for next time, unless the command
 line named them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
-Windows. Your password isn't.
+Windows. Your password is only kept if you [ask for that](#your-account).
 
 Where You're Signed On, in the menu under your name, lists your account's other devices and can sign one off. In
 the terminal it's `/devices`. IMs you send or read on one show up as such on the others.
@@ -94,6 +94,18 @@ the terminal it's `/devices`. IMs you send or read on one show up as such on the
 A link in a message asks before it opens your browser, unless it goes to the server you're on.
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
+## Your account
+
+Get a Screen Name on the sign-on window, or Ctrl-N in the terminal, makes an account. palscape.chat takes an invite
+for that: paste the code or its whole link. Once you're on you get a recovery code. Save it somewhere: it's shown only
+once, and it's what gets you back in at Forgot your password? if you ever need that.
+
+Tick Save password to have it filled in next time, and Sign on at launch to go straight in. Both are off until you
+do. The password is kept beside your encryption keys and sealed the same way, so what's said of
+[those](#encrypted-ims) goes for it too: on Windows only your Windows account can read it, but on Linux any program
+you run can. It's only filled in for the name and server it was saved for. Taking the tick out deletes it, and so does
+Remove This Computer (`/forget`). It tries once each time it opens; `./palscape --ask` doesn't.
 
 ## Sign-in codes
 
@@ -127,6 +139,10 @@ is Blood's own, which its authors say isn't for production.
   copy that "Keep my encrypted IMs on Palscape", in the settings of Palscape's own apps, keeps for your other devices.
   This computer asks those devices for its key. Approve it on one of them, and the last week fills in here. Get IMs
   from Other Devices in the menu under your name, or `/history` in the terminal, asks again or looks for more.
+- **It works the other way too.** If this computer was your account's first device, it made that key. When another
+  device asks for it, the buddy list asks you to approve it, or type `/approve yes` in the terminal. If a Palscape app
+  has been waiting since before 0.10.0 and no device has the key, use Remove This Computer here, sign that app off and
+  on, then sign back on here.
 - **Encrypted IMs you've read or sent are kept there for 7 days**, sealed, because the server can't give them back.
 - **It won't quietly go back to plain IMs.** If someone could decrypt and suddenly can't, your next IM to them
   isn't sent, and the client asks you to send it again. IMs to people whose apps never could are plain, as before.
@@ -144,13 +160,13 @@ is Blood's own, which its authors say isn't for production.
 
 ## Not here
 
-- Making an account, changing your password, turning sign-in codes on or off, props, making rooms, pictures and
+- Changing your password, turning sign-in codes on or off, props, making rooms, pictures and
   the rest of the Mac app. Its controls for these are left out.
 - Writing in colors and sizes: you see other people's, and `*bold*`, `_italic_`, `__underline__` and `~strike~`
   work in what you write. The Mac app's fonts don't show, and in the terminal neither do sizes.
 - Pictures in encrypted IMs, which show as "[Picture…]".
-- Adding to your history on Palscape, handing its key to another device, or using a backup phrase. These clients only
-  [read it](#encrypted-ims).
+- Adding to your history on Palscape, or using a backup phrase. These clients only [read it](#encrypted-ims), so IMs
+  from when you had no other device aren't in it.
 - Taking an old phone off your encryption devices. You can take off the computer you're on, and a new one when it
   joins. Where You're Signed On only signs devices off.
 - Asking about a new certificate's fingerprint, as the other clients do.

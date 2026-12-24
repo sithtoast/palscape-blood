@@ -23,14 +23,22 @@ priv const SIDE_COLS: u16 = 28
 /// What a click asks for.
 pub enum Msg { OpenIm(str), Show(u64) }
 
-/// The sign-on card's fields. `field` 0 is the screen name, 1 the password, and 2 the sign-in code, which
-/// is only there once the server has asked for one.
+/// The sign-on card's fields, and the boxes to tick. Which of them are there is up to `App.fields`.
+@derive(Copy, std.Eq, std.Show)
+pub enum Field { Name, Password, Code, Confirm, Invite, Agree, Save, Auto }
+
+/// What's typed there. The code's field is only there once the server has asked for one.
 pub struct Form {
     name: tui.TextInputState,
     password: tui.TextInputState,
     code: tui.TextInputState,
     code_wanted: bool = false,
-    field: u64 = 0,
+    /// Making an account: the password again, the invite, and whether they agree to the house rules.
+    joining: bool = false,
+    confirm: tui.TextInputState,
+    invite: tui.TextInputState,
+    agreed: bool = false,
+    field: Field = .Name,
     busy: bool = false,
 }
 
@@ -53,14 +61,32 @@ pub struct App {
     /// What's remembered for next time, and whether the name typed here is.
     kept: pal.Settings = pal.Settings {},
     keep_name: bool = false,
+    /// Whether to save the password, and to sign on with it when the program opens.
+    save: bool = false,
+    auto: bool = false,
+    /// To look for a password saved for the name that's typed, whether that's where the one in the field
+    /// came from, and to forget it.
+    seek: bool = false,
+    filled: bool = false,
+    unsave: bool = false,
+}
+
+/// The fields on the card, in order. Signing on by itself is only for the account that's remembered.
+pub fn App.fields(a: App) -> Vec<Field> {
+    if a.form.joining { return [Field.Name, .Password, .Confirm, .Invite, .Agree, .Save] }
+    let out: Vec<Field> = [Field.Name, .Password]
+    if a.form.code_wanted { out.push(.Code) }
+    out.push(.Save)
+    if a.keep_name { out.push(.Auto) }
+    out
 }
 
 pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
     let form = Form {
         name: tui.TextInputState.single_line().with_text(name.clone()),
         password: tui.TextInputState.single_line().with_text(password.clone()),
-        code: tui.TextInputState.single_line(),
-        field: if name.len() > 0 { 1 } else { 0 },
+        code: tui.TextInputState.single_line(), confirm: tui.TextInputState.single_line(), invite: tui.TextInputState.single_line(),
+        field: if name.len() > 0 { .Password } else { .Name },
     }
     App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), place: place.clone(), zone }
 }
@@ -164,31 +190,62 @@ priv fn title_strip(mut v: tui.View<Msg>, a: App) {
 priv fn sign_on_card(mut v: tui.View<Msg>, a: App) {
     v.col(width: .Fill, height: .Fill, align: .Center, justify: .Center) { v =>
         v.col(width: .fixed(46), background: hue(CARD), border: .Rounded, border_color: hue(ACCENT2), padding: .xy(2, 1)) { v =>
-            v.text("Sign On", foreground: hue(HIGHLIGHT), bold: true)
+            let joining: bool = a.form.joining
+            // With more fields there's no room between them.
+            v.text(if joining { "Get a Screen Name" } else { "Sign On" }, foreground: hue(HIGHLIGHT), bold: true)
             v.spacer(.Fill, .fixed(1))
-            v.text("Screen name or Pal #", foreground: hue(MUTED))
-            edit_line(mut v, a.form.name.text(), a.form.name.caret(), a.form.field == 0, 40)
-            v.spacer(.Fill, .fixed(1))
+            v.text(if joining { "Screen name" } else { "Screen name or Pal #" }, foreground: hue(MUTED))
+            edit_line(mut v, a.form.name.text(), a.form.name.caret(), a.form.field is .Name, 40)
+            if !joining { v.spacer(.Fill, .fixed(1)) }
             v.text("Password", foreground: hue(MUTED))
-            let secret: str = ""
-            for _ in 0..a.form.password.text().char_count() { secret.push("•") }
-            // The caret always sits at the end: bullets don't line up with the bytes they hide.
-            edit_line(mut v, secret, secret.len(), a.form.field == 1, 40)
-            if a.form.code_wanted {
+            hidden_line(mut v, a.form.password, a.form.field is .Password)
+            if joining {
+                v.text("Password again", foreground: hue(MUTED))
+                hidden_line(mut v, a.form.confirm, a.form.field is .Confirm)
+                v.text("Invite code or link", foreground: hue(MUTED))
+                edit_line(mut v, a.form.invite.text(), a.form.invite.caret(), a.form.field is .Invite, 40)
+                box_line(mut v, "I'm of age and agree to the rules:", a.form.agreed, a.form.field is .Agree)
+                v.text("    ${rules_at(a.place)}", foreground: hue(MUTED))
+            }
+            if a.form.code_wanted && !joining {
                 v.spacer(.Fill, .fixed(1))
                 v.text("Sign-in code", foreground: hue(MUTED))
-                edit_line(mut v, a.form.code.text(), a.form.code.caret(), a.form.field == 2, 40)
+                edit_line(mut v, a.form.code.text(), a.form.code.caret(), a.form.field is .Code, 40)
             }
+            if !joining { v.spacer(.Fill, .fixed(1)) }
+            box_line(mut v, "Save password", a.save, a.form.field is .Save)
+            if a.keep_name && !joining { box_line(mut v, "Sign on when Palscape opens", a.auto, a.form.field is .Auto) }
             v.spacer(.Fill, .fixed(1))
             if a.form.busy {
-                v.text("Signing on…", foreground: hue(INK))
+                v.text(if joining { "Signing up…" } else { "Signing on…" }, foreground: hue(INK))
             } else if a.s.problem.len() > 0 {
                 v.text(clean(a.s.problem), foreground: hue(MINE), width: .Fill, wrap: true)
             } else {
-                v.text("Enter signs on. Tab changes field. Ctrl-C quits.", foreground: hue(MUTED), width: .Fill, wrap: true)
+                v.text(if joining { "Enter signs up. Space ticks a box." } else { "Enter signs on. Tab changes field. Ctrl-C quits." }, foreground: hue(MUTED), width: .Fill, wrap: true)
             }
+            v.text(if joining { "Ctrl-N: I already have a screen name" } else { "Ctrl-N: get a screen name" }, foreground: hue(MUTED))
         }
     }
+}
+
+/// Where the house rules are, from "palscape.chat:5190".
+priv fn rules_at(place: str) -> str {
+    let end: u64 = 0
+    while end < place.len() && place.byte(end) != ':' && place.byte(end) != ' ' { end += 1 }
+    "${clean(place[0..end])}/rules"
+}
+
+/// A password being typed.
+priv fn hidden_line(mut v: tui.View<Msg>, f: tui.TextInputState, focused: bool) {
+    let secret: str = ""
+    for _ in 0..f.text().char_count() { secret.push("•") }
+    // The caret always sits at the end: bullets don't line up with the bytes they hide.
+    edit_line(mut v, secret, secret.len(), focused, 40)
+}
+
+priv fn box_line(mut v: tui.View<Msg>, text: str, on: bool, focused: bool) {
+    let bg: tui.Color = hue(if focused { LINE } else { CARD })
+    v.text("${if on { "[x]" } else { "[ ]" }} $text", foreground: hue(INK), background: bg, width: .Fill)
 }
 
 /// One line being typed, with its own caret, showing the end of anything too long to fit.

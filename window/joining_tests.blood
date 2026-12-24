@@ -1,0 +1,128 @@
+/// Making an account, and the password saved for next time.
+namespace palscape.window
+
+priv fn fresh() -> App { App.new("", "palscape.chat", true, false, 0, Book.parse([])) }
+
+priv fn click(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, move m, mut cmds) }
+
+priv fn seen(a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 280.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(.Main, a, mut v) })
+    w
+}
+
+test "signing up needs matching passwords and an agreement" {
+    let a = fresh()
+    click(mut a, .Joining(true))
+    a.name.set("bob")
+    a.password.set("hunter22")
+    a.confirm.set("hunter2")
+    click(mut a, .SignOn)
+    assert a.stage is .SignedOff && a.s.problem.contains("don't match")
+    a.confirm.set("hunter22")
+    click(mut a, .SignOn)
+    assert a.stage is .SignedOff
+    let w = seen(a)
+    // All of it fits the window, the longest it gets.
+    let .Some(r) = w.rect_of(ui.key("root").child("page").child("join")) else { assert false; return }
+    assert r.y + r.h < 540.0
+    assert w.rect_of(confirm_id()) is .Some(_)
+    click(mut a, .Agree(true))
+    click(mut a, .SignOn)
+    assert a.stage is .Asked
+}
+
+test "a new account that's refused keeps what was typed" {
+    let a = fresh()
+    click(mut a, .Joining(true))
+    a.password.set("hunter22")
+    a.confirm.set("hunter22")
+    a.agreed = true
+    a.s.refused = true
+    a.s.problem = "That name is taken."
+    start_over(mut a)
+    assert a.joining && a.agreed && a.password.value == "hunter22" && a.confirm.value == "hunter22" && a.s.problem.len() > 0
+    click(mut a, .Joining(false))
+    assert !a.joining && a.confirm.value == "" && !a.agreed && a.s.problem == ""
+    // Signing on isn't so patient.
+    a.s.refused = true
+    start_over(mut a)
+    assert a.password.value == ""
+}
+
+test "the recovery code covers the buddy list until it's saved" {
+    let a = fresh()
+    a.s.online = true
+    a.s.recovery = "K7QM-2XPA-9DRT-4HVN"
+    let code = ui.key("root").child("sheet").child("card").child("code")
+    assert seen(a).rect_of(code) is .Some(_)
+    click(mut a, .CopyCode)
+    assert a.copy == "K7QM-2XPA-9DRT-4HVN" && a.copied
+    click(mut a, .Menu(false))
+    assert seen(a).rect_of(code) is .Some(_)
+    click(mut a, .SavedCode)
+    assert seen(a).rect_of(code) is .None && a.s.recovery == ""
+}
+
+test "the server's pages open, and nothing else that was typed as one" {
+    let a = fresh()
+    click(mut a, .Page("/rules"))
+    assert a.browse == "https://palscape.chat/rules"
+    a.browse = ""
+    a.server.set("localhost:15190")
+    click(mut a, .Page("/recover"))
+    assert a.browse == "https://localhost/recover"
+    a.browse = ""
+    for bad in ["", "evil.example/x", "me@evil.example", "a b/"] { a.server.set(bad); click(mut a, .Page("/rules")); assert a.browse == "" }
+}
+
+test "a saved password fills in for its own name and server, signs on once, and goes when it's not wanted" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            // Kept as signing on does.
+            let s = pal.State.new()
+            s.sealing = pal.Sealing.new("palscape.chat:5190", false)
+            s.secret = .Some("hunter22")
+            s.apply(pal.decode("{\"welcome\":{\"name\":\"bob\",\"number\":7}}")?)
+            let _ = s.tend()
+            let a = fresh()
+            a.save = true
+            a.auto = true
+            a.name.set("bob")
+            a.seek = true
+            recall(mut a)
+            assert a.password.value == "hunter22" && can_go(a)
+            // Neither another server nor another name gets to see it.
+            a.server.set("evil.example")
+            a.seek = true
+            recall(mut a)
+            assert a.password.value == "" && !can_go(a)
+            a.server.set("palscape.chat")
+            a.seek = true
+            recall(mut a)
+            assert a.password.value == "hunter22"
+            click(mut a, .Joining(true))
+            assert a.password.value == ""
+            click(mut a, .Joining(false))
+            recall(mut a)
+            assert a.password.value == "hunter22"
+            // What someone typed isn't replaced.
+            a.password.set("typed")
+            a.filled = false
+            a.seek = true
+            recall(mut a)
+            assert a.password.value == "typed" && !can_go(a)
+            click(mut a, .Save(false))
+            assert !a.auto
+            recall(mut a)
+            assert pal.password_for("bob", "palscape.chat:5190") == ""
+            remember(mut a, false)
+            assert !a.kept.save && !a.kept.auto
+        }
+    }
+}

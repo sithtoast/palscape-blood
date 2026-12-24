@@ -5,13 +5,13 @@ Don't use this for anything that matters yet.
 
 1. Unzip the whole folder. Keep "lib" beside palscape-blood.exe.
 2. Open palscape-blood.exe.
-3. Sign on. Server starts as palscape.chat, and you can type another. This client can't make an
-   account: sign up at https://palscape.chat/signup, which takes an invite.
+3. Sign on. Server starts as palscape.chat, and you can type another. No account
+   yet? Click Get a Screen Name. palscape.chat takes an invite for that.
 
 IMs are encrypted end to end with people whose apps can decrypt them. Nobody has audited that either.
 Your keys are in %APPDATA%\Palscape Blood\Keys, protected so that only your Windows account can read
 them. Signing on adds this computer to your account's devices. Remove This Computer, in the menu under
-your name, takes it off again.
+your name, takes it off again. If you tick Save password, that's kept with your keys.
 
 To fill in your name, make a shortcut and add this after the path in Target:
    --name YourName

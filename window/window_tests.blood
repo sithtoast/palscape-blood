@@ -478,6 +478,23 @@ test "a new device is answered for from the buddy list" {
     assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"removeKeys\":{\"device\":\"d2\"}") && a.s.alert == "Taking Tablet off your account…"
 }
 
+test "a device that wants the history is asked about after the ones nobody has vouched for" {
+    let a = online()
+    a.s.sealing.strangers = [pal.Stranger { device: "d1", name: "Phone" }]
+    a.s.sealing.sync = pal.Sync { key: "k", askers: [pal.Stranger { device: "d1", name: "Phone" }, pal.Stranger { device: "d2", name: "Tablet" }] }
+    let (whose, approval) = (ui.key("root").child("page").child("whose"), ui.key("root").child("page").child("approval"))
+    let w = drawn(.Main, a)
+    assert w.rect_of(whose) is .Some(_) && w.rect_of(approval) is .None
+    a.s.sealing.strangers = []
+    w = drawn(.Main, a)
+    assert w.rect_of(whose) is .None && w.rect_of(approval) is .Some(_)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Approve(false), mut cmds)
+    assert a.s.asker() is .Some(x) && x.name == "Tablet"
+    on(mut a, .Approve(true), mut cmds)
+    assert a.s.asker() is .None && a.s.sealing.sync.yes is .Some(_) && drawn(.Main, a).rect_of(approval) is .None
+}
+
 test "removing this computer asks first" {
     let a = online()
     let cmds = ui.Cmds.new<Msg>()

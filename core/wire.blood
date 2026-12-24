@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.9.0"
+pub const VERSION: str = "0.10.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -26,6 +26,9 @@ pub struct SignOn {
     /// for having sent one before.
     @std.Json(omit_empty: true) code: Option<str> = .None,
     @std.Json(rename: "deviceToken", omit_empty: true) token: Option<str> = .None,
+    /// For a new account: that they're old enough and agree to the house rules, and what let them in.
+    @std.Json(omit_empty: true) agreed: Option<bool> = .None,
+    @std.Json(omit_empty: true) invite: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -169,9 +172,25 @@ pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$messag
 /// The sign-on request. Capabilities the client doesn't implement are left out, so the server
 /// never sends it their events.
 pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "", sealing: bool = false, code: str = "", token: str = "") -> str {
+    request(id, "signOn", std.json.encode(SignOn {
+        code: if code.len() > 0 { .Some(code.clone()) } else { .None },
+        // The server takes either one.
+        token: if code.len() == 0 && token.len() > 0 { .Some(token.clone()) } else { .None },
+        ..introduction(name, password, avatar, device, sealing)
+    }))
+}
+
+/// Makes an account and signs on to it. `avatar` is its emoji.
+pub fn sign_up_line(id: u64, name: str, password: str, avatar: str, invite: str, device: str = "", sealing: bool = false) -> str {
+    let who = introduction(name, password, .Some(avatar.clone()), device, sealing)
+    who.capabilities.push("recovery")
+    request(id, "register", std.json.encode(SignOn { agreed: .Some(true), invite: if invite.len() > 0 { .Some(invite.clone()) } else { .None }, ..who }))
+}
+
+priv fn introduction(name: str, password: str, avatar: Option<str>, device: str, sealing: bool) -> SignOn {
     let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings"]
     if sealing { capabilities.push("e2e"); capabilities.push("history") }
-    request(id, "signOn", std.json.encode(SignOn {
+    SignOn {
         name: name.clone(),
         password: password.clone(),
         version: PROTOCOL_VERSION,
@@ -179,10 +198,17 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, devi
         capabilities,
         avatar: avatar.clone(),
         device: if device.len() > 0 { .Some(device.clone()) } else { .None },
-        code: if code.len() > 0 { .Some(code.clone()) } else { .None },
-        // The server takes either one.
-        token: if code.len() == 0 && token.len() > 0 { .Some(token.clone()) } else { .None },
-    }))
+    }
+}
+
+/// The code in what someone typed or pasted, which may be the link to an invite's page.
+pub fn invite_in(typed: str) -> str {
+    let t: str = typed.trim().clone()
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if !t.contains("/") { return t }
+    let from: u64 = 0
+    for i in 0..t.len() { if t.byte(i) == '/' || t.byte(i) == '=' { from = i + 1 } }
+    t[from..].clone()
 }
 
 // ── what we receive ─────────────────────────────────────────────────────────────────────────
@@ -501,6 +527,9 @@ struct ControlSay { text: str = "", control: Control }
 struct PieceInfo { id: str, key: str, at: u64 }
 @derive(std.Json)
 pub struct HistoryList { chunks: Vec<PieceInfo> = [] }
+/// The key to it, sealed with a phrase only the member has, if they made one.
+@derive(std.Json)
+struct BackupBox { wrapped: Option<str> = .None }
 @derive(std.Json)
 pub struct Piece { id: str, data: str }
 @derive(std.Json)
@@ -531,6 +560,8 @@ pub struct ImList { list: Vec<Im> }
 pub struct RoomList { list: Vec<RoomInfo>, categories: Vec<str> = [] }
 @derive(std.Json)
 pub struct GroupList { list: Vec<Group> }
+@derive(std.Json)
+pub struct RecoveryBox { code: str }
 @derive(std.Json)
 pub struct StatsBox { current: Stats }
 @derive(std.Json)
@@ -620,7 +651,11 @@ pub enum Event {
     WarnSent(WarnSent),
     Warned(Warned),
     Level(u64),
+    /// What gets a member back in without the password. It's only ever sent once.
+    Recovery(str),
     HistoryList(HistoryList),
+    /// Whether there's a backup of the key to the synced history.
+    HistoryBackup(bool),
     HistoryPiece(Piece),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
@@ -694,6 +729,8 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "warnSent" { return .WarnSent(v.decode<WarnSent>()?) }
     if name == "warned" { return .Warned(v.decode<Warned>()?) }
     if name == "warningLevel" { let l = v.decode<Level>()?; return .Level(l.level) }
+    if name == "recoveryCode" { let r = v.decode<RecoveryBox>()?; return .Recovery(r.code) }
+    if name == "historyBackup" { let b = v.decode<BackupBox>()?; return .HistoryBackup(b.wrapped is .Some(_)) }
     if name == "historyList" { return .HistoryList(v.decode<HistoryList>()?) }
     if name == "historyChunk" { let b = v.decode<PieceBox>()?; return .HistoryPiece(b.chunk) }
     if name == "ok" { return .Ok }

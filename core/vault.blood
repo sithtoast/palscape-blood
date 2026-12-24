@@ -214,3 +214,46 @@ fn keep_token(name: str, number: u64, place: str, token: str) needs { pq.Native,
     } catch { VaultError { .. } => () }
     v.close()
 }
+
+// ── saved passwords ─────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+struct Login { name: str, number: u64, password: str }
+@derive(std.Json)
+struct Logins { list: Vec<Login> = [] }
+
+priv fn logins(v: Vault) -> Vec<Login> needs { std.sys.Fs } fails { VaultError } {
+    let .Some(text) = v.load("passwords")? else { return [] }
+    let all: Logins = try { std.json.Cursor.new(text[..]).decode<Logins>()? } catch { std.json.Bad { .. } => return [] }
+    all.list
+}
+
+/// The password saved for `who`, a screen name or a number, or "".
+pub fn password_for(who: str, place: str) -> str needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let v: Vault = try { open_vault(NOBODY, place)? } catch { VaultError { .. } => return "" }
+    let all: Vec<Login> = try { logins(v)? } catch { VaultError { .. } => [] }
+    v.close()
+    for l in all { if same_name(l.name, who.trim()) || "${l.number}" == who.trim() { return l.password.clone() } }
+    ""
+}
+
+/// Saves one, or forgets it when it's "". Answers whether that worked.
+fn keep_password(name: str, number: u64, place: str, password: str) -> bool needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let v: Vault = try { open_vault(NOBODY, place)? } catch { VaultError { .. } => return false }
+    let done: bool = try {
+        let was: Vec<Login> = logins(v)?
+        let list: Vec<Login> = [l.clone() for l in was if l.number != number && !same_name(l.name, name)]
+        if password.len() > 0 { list.push(Login { name: name.clone(), number, password: password.clone() }) }
+        // Most sign-ons have nothing to change.
+        if password.len() > 0 || list.len() != was.len() { let text: str = std.json.encode(Logins { list }); v.save("passwords", text, true)? }
+        true
+    } catch { VaultError { .. } => false }
+    v.close()
+    done
+}
+
+/// Forgets the one for `who`, a screen name or a number.
+pub fn drop_password(who: str, place: str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let number: u64 = try { std.num.parse_u64(who.trim())? } catch { _ => 0 }
+    let _ = keep_password(who.trim(), number, place, "")
+}

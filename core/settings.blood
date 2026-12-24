@@ -1,4 +1,4 @@
-/// What's remembered between runs, in `settings.json`. Never the password.
+/// What's remembered between runs, in `settings.json`. A saved password isn't in it: it's kept with the keys.
 namespace pal
 
 @derive(std.Json, std.Eq, std.Show)
@@ -12,12 +12,16 @@ pub struct Settings {
     @std.Json(rename: "idleMinutes") idle_after: u64 = IDLE_AFTER,
     /// The window client's sounds: "chiptune", "soft" or "off".
     sounds: str = "chiptune",
+    /// Whether to keep the password, and to sign on with it as soon as the program opens.
+    @std.Json(rename: "savePassword") save: bool = false,
+    @std.Json(rename: "signOnAtLaunch") auto: bool = false,
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.
 pub fn settings_in(text: [u8]) -> Settings {
     let s: Settings = try { std.json.Cursor.new(text).decode<Settings>()? } catch { std.json.Bad { .. } => Settings {} }
     if s.idle_after > MAX_IDLE { s.idle_after = IDLE_AFTER }
+    if !s.save { s.auto = false }
     s
 }
 

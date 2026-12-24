@@ -1,0 +1,109 @@
+/// Making an account, and the password saved for next time.
+namespace pal
+
+test "making an account sends what the server needs, and signing on doesn't" {
+    let s = State.new()
+    s.device = "run"
+    s.sign_up("n00b", "hunter22", "🐸", " https://palscape.chat/join/PALA-7K3M-QX9D/ ")
+    let line: str = s.outbox[0].clone()
+    for part in ["{\"id\":1,\"register\":{", "\"avatar\":\"🐸\"", "\"agreed\":true", "\"invite\":\"PALA-7K3M-QX9D\"", "\"recovery\"", "\"device\":\"run\"", "\"client\":\"Palscape Blood $VERSION\""] { assert line.contains(part) }
+    s.sign_up("n00b", "hunter22", "🐸", "  ")
+    assert !s.outbox[1].contains("invite")
+    s.sign_on("n00b", "hunter22", .None, "123456", "t0k")
+    assert s.outbox[2].contains("\"signOn\"") && s.outbox[2].contains("\"code\":\"123456\"")
+    for part in ["agreed", "invite", "recovery", "deviceToken"] { assert !s.outbox[2].contains(part) }
+}
+
+test "an invite can be typed or pasted, as a code or as a link" {
+    for (typed, code) in [("PALA-7K3M-QX9D", "PALA-7K3M-QX9D"), (" pala 7k3m qx9d ", "pala 7k3m qx9d"), ("https://palscape.chat/join/PALA-7K3M-QX9D", "PALA-7K3M-QX9D"), ("palscape.chat/join/PALA-7K3M-QX9D/", "PALA-7K3M-QX9D"), ("https://palscape.chat/signup?code=PALA-7K3M-QX9D", "PALA-7K3M-QX9D"), ("", ""), ("/", "")] {
+        assert invite_in(typed) == code
+    }
+}
+
+test "a refusal says why, and a new account's recovery code stays until it's saved" {
+    let s = State.new()
+    s.sealing.place = "palscape.chat:5190"
+    s.sign_up("n00b", "hunter22", "🐸", "")
+    s.apply(decode("{\"re\":1,\"signOnFailed\":{\"reason\":\"That name is taken.\",\"code\":\"nameTaken\"}}")?)
+    assert s.refused && !s.online && !s.code_wanted && s.problem == "That name is taken."
+    let t = State.new()
+    t.sealing.place = "palscape.chat:5190"
+    t.sign_up("n00c", "hunter22", "🐸", "")
+    t.apply(decode("{\"re\":1,\"welcome\":{\"name\":\"n00c\",\"number\":10003}}")?)
+    t.apply(decode("{\"recoveryCode\":{\"code\":\"K7QM-2XPA-9DRT-4HVN\"}}")?)
+    assert t.online && t.recovery == "K7QM-2XPA-9DRT-4HVN"
+    assert t.chats[0].lines.view_of().any(|l| l.text.contains("K7QM-2XPA-9DRT-4HVN")) && t.chats[0].lines.view_of().any(|l| l.text.contains("palscape.chat/recover"))
+    // Getting a dropped connection back doesn't lose it.
+    assert t.dropped(0) && t.recovery.len() > 0
+}
+
+test "only an account that keeps its password signs on by itself" {
+    assert settings_in("{\"signOnAtLaunch\":true}").auto == false
+    let s = settings_in("{\"savePassword\":true,\"signOnAtLaunch\":true}")
+    assert s.save && s.auto
+    assert !settings_in("{}").save && !settings_in("{}").auto
+}
+
+/// `who` on again, with `secret` to keep.
+priv fn on_with(mut h: Hub, who: str, secret: Option<str>) -> State needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sealing = Sealing.new("a", true)
+    s.secret = secret.clone()
+    h.welcome(mut s, who)
+    h.serve(mut s)
+    s
+}
+
+test "a saved password comes back by name or number, only here, and nothing in the files shows it" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            assert password_for("alice", "a") == ""
+            let a = on_with(mut h, "alice", .Some("hunter 22 🎮"))
+            for who in ["alice", " ALICE ", "1"] { assert password_for(who, "a") == "hunter 22 🎮" }
+            assert password_for("alice", "b") == "" && password_for("bob", "a") == "" && password_for("", "a") == ""
+            let sealed: Vec<u8> = std.sys.Fs.read(file_of(home, 0, "a", "passwords"))?
+            assert !std.text.from_utf8_lossy(sealed[..]).contains("hunter")
+            // A new screen name takes it along.
+            hear(mut a, "{\"renamed\":{\"number\":1,\"from\":\"alice\",\"to\":\"alicia\"}}")
+            h.serve(mut a)
+            assert password_for("alicia", "a") == "hunter 22 🎮" && password_for("alice", "a") == ""
+            // Bob's is his own, and a sign-on that says nothing leaves both.
+            let _ = on_with(mut h, "bob", .Some("b0b"))
+            let _ = on_with(mut h, "bob", .None)
+            assert password_for("bob", "a") == "b0b" && password_for("1", "a").len() > 0
+            // One that says not to keep it forgets it, and so does taking the tick out.
+            let _ = on_with(mut h, "bob", .Some(""))
+            assert password_for("bob", "a") == "" && password_for("1", "a").len() > 0
+            drop_password("ALICIA", "a")
+            assert password_for("1", "a") == ""
+        }
+    }
+}
+
+test "taking this computer off the account, from here or elsewhere, forgets the password" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            let a = on_with(mut h, "alice", .Some("pw"))
+            a.submit("/forget yes")
+            h.serve_queued(mut a)
+            assert a.wiped && password_for("alice", "a") == ""
+            let b = on_with(mut h, "bob", .Some("pw"))
+            assert password_for("bob", "a") == "pw" && !b.wiped
+            h.accounts[1].devices = []
+            changed(mut b, "bob", 2)
+            h.serve_queued(mut b)
+            assert b.wiped && b.problem.contains("taken off") && password_for("bob", "a") == ""
+        }
+    }
+}

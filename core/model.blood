@@ -153,6 +153,9 @@ pub enum Pending {
     Sealed { to: str, text: str, number: u64 },
     /// Asking our other devices for the key to the synced history, what there is of it, and a piece of it.
     Plea,
+    Backup,
+    /// Handing it to one of them, by name.
+    Approve(str),
     Listing,
     Piece,
     /// Taking this computer off the account.
@@ -253,6 +256,15 @@ pub struct State {
     /// What the server gave this computer so it needs none, and whether that's still to be saved.
     token: str = "",
     token_due: bool = false,
+    /// The password to save for next time once we're on, or "" to forget the one that is. `None` leaves it.
+    secret: Option<str> = .None,
+    secret_due: bool = false,
+    /// The server turned the sign-on down.
+    refused: bool = false,
+    /// This computer was taken off the account, so nothing here should sign on by itself any more.
+    wiped: bool = false,
+    /// A new account's recovery code, until they say it's saved.
+    recovery: str = "",
     /// Whether the server says where else we're signed on, and has warnings and reports.
     can_seats: bool = false,
     can_warn: bool = false,
@@ -297,6 +309,13 @@ pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str>
     s.pending.insert(id, .Quiet)
     s.token = token.clone()
     s.outbox.push(sign_on_line(id, name, password, avatar, s.device, s.sealing.able, code, token))
+}
+
+/// Queues making an account, which signs on to it too. The first request on a connection, like `sign_on`.
+pub fn State.sign_up(mut s: State, name: str, password: str, avatar: str, invite: str) {
+    let id: u64 = take_id(mut s)
+    s.pending.insert(id, .Quiet)
+    s.outbox.push(sign_up_line(id, name, password, avatar, invite_in(invite), s.device, s.sealing.able))
 }
 
 /// Adds a note to conversation `i`.
@@ -392,13 +411,14 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.visible_to = []
             sealed_welcome(mut s, w)
             if s.cut() { returned(mut s); return }
+            s.secret_due = s.secret is .Some(_)
             cue(mut s, .SignOn)
             s.im_at = s.now
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
             if w.motd.len() > 0 { note_in(mut s, 0, w.motd.clone()) }
             note_in(mut s, 0, "Type /help for commands.")
         },
-        .SignOnFailed(r) => { s.online = false; s.problem = r.reason.clone(); s.code_wanted = r.code == "codeNeeded" || r.code == "badCode" },
+        .SignOnFailed(r) => { s.online = false; s.refused = true; s.problem = r.reason.clone(); s.code_wanted = r.code == "codeNeeded" || r.code == "badCode" },
         .Fault(e) => on_fault(mut s, e, why),
         .Buddies(list) => { s.buddies = list; sort_buddies(mut s) },
         .Presence(p) => on_presence(mut s, move p),
@@ -463,7 +483,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             leave_people(mut s.chats[i].people, l.name)
             note_in(mut s, i, "${l.name} left.")
         },
-        .Sent(r) => if why is .Sealed { to, text, number } { on_letter_sent(mut s, to, text, number, r) } else if why is .Im { chat, text } {
+        .Sent(r) => if why is .Sealed { to, text, number } { on_letter_sent(mut s, to, text, number, r) } else if why is .Approve(name) { approved(mut s, name) } else if why is .Im { chat, text } {
             let i: u64 = open_chat(mut s, .Im, chat)
             let me: str = s.me.clone()
             s.im_at = std.num.max(s.im_at, r.at)
@@ -606,7 +626,12 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .WarnSent(w) => about(mut s, w.name, "You warned ${w.name}. Their warning level is now ${w.level}%."),
         .Warned(w) => on_warned(mut s, w),
         .Level(n) => s.warning = n,
+        .Recovery(code) => {
+            s.recovery = code
+            for l in recovery_words(s) { note_in(mut s, 0, l.clone()) }
+        },
         .HistoryList(l) => on_history_list(mut s, l),
+        .HistoryBackup(there) => on_history_backup(mut s, there),
         .HistoryPiece(p) => on_history_piece(mut s, p),
         .Unknown(_) => (),
     }
@@ -664,6 +689,8 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Eject(name) => { s.alert = "$name is still signed on: ${e.message}"; s.note(s.alert.clone()) },
         .Hushed => (),
         .Plea => on_plea_fault(mut s, e),
+        .Backup => s.sealing.sync.checking = false,
+        .Approve(name) => on_approve_fault(mut s, name, e),
         .Listing => on_history_fault(mut s, e, false),
         .Piece => on_history_fault(mut s, e, true),
         // Not in it any more, so there's nothing to wait for.
@@ -1103,7 +1130,7 @@ priv fn on_renamed(mut s: State, r: Renamed, why: Pending) {
         s.infos[i].name = r.to.clone()
         if s.infos[i].profile is .Some(p) { s.infos[i].profile = .Some(Profile { name: r.to.clone(), ..p.clone() }) }
     }
-    if mine { s.me = r.to.clone(); if s.token.len() > 0 { s.token_due = true } }
+    if mine { s.me = r.to.clone(); if s.token.len() > 0 { s.token_due = true }; if s.secret is .Some(p) && p.len() > 0 { s.secret_due = true } }
     let taken: bool = news && s.find_chat(.Im, r.to) is .Some(_)
     for c in 1..s.chats.len() {
         if s.chats[c].kind is .Im && same_name(s.chats[c].title, r.from) && !taken {
@@ -1230,6 +1257,10 @@ priv fn command(mut s: State, t: str) {
         match std.text.lower(rest) { "yes" => s.own_device(true), "no" => s.own_device(false), _ => s.note("/device yes says the new device on your account is yours. /device no takes it off.") }
         return
     }
+    if word == "/approve" {
+        match std.text.lower(rest) { "yes" => s.approve(true), "no" => s.approve(false), _ => s.note("/approve yes lets the device that asked read your history on Palscape. /approve no doesn't.") }
+        return
+    }
     if word == "/forget" { if std.text.lower(rest) == "yes" { s.forget() } else { for h in FORGET { s.note(h.clone()) } }; return }
     if word == "/history" { s.ask_history(); return }
     if word == "/safety" { safety_command(mut s, rest); return }
@@ -1293,7 +1324,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 24] = [
+priv const HELP: [str; 25] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room  /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1304,6 +1335,7 @@ priv const HELP: [str; 24] = [
     "/move NAME to GROUP   put a buddy in another group",
     "/safety NAME  whether your IMs are encrypted, and the number to compare",
     "/history      get encrypted IMs from your other devices",
+    "/device yes   a new device is yours     /approve yes   let it read your history",
     "/forget       take this computer off your account",
     "/devices      where you're signed on    /devices off 2   sign one off",
     "/warn NAME    raise their warning level    /report NAME  tell the operators",
@@ -1319,6 +1351,14 @@ priv const HELP: [str; 24] = [
     "/me waves     do something         /quit         sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up scrolls.",
 ]
+
+/// What the terminal says about the recovery code.
+priv fn recovery_words(s: State) -> [str; 3] {
+    let at: u64 = 0
+    for i in 0..s.sealing.place.len() { if s.sealing.place.byte(i) == ':' { at = i } }
+    let host: str = if at > 0 { s.sealing.place[0..at].clone() } else { "the server's website" }
+    ["Save your recovery code: ${s.recovery}", "If you ever forget your password, it gets you back in at $host/recover.", "Keep it in a password manager, or write it down. It's shown only now."]
+}
 
 // ── shared by both apps ─────────────────────────────────────────────────────────────────────
 

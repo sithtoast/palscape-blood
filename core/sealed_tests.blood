@@ -6,7 +6,7 @@ struct Box { device: str, im: SealedIm }
 struct Their { keys: Publish, once: Vec<PublicKey> }
 struct Account { name: str, number: u64, devices: Vec<Their> = [], boxes: Vec<Box> = [] }
 /// A client that's on, which of its accounts it is, and which device once it said so.
-struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false, history: Vec<Stored> = [], keeps: bool = false, fetched: Vec<str> = [] }
+struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false, history: Vec<Stored> = [], keeps: bool = false, fetched: Vec<str> = [], backup: bool = false }
 struct Stored { info: PieceInfo, data: str }
 
 @derive(std.Json)
@@ -19,8 +19,12 @@ priv struct Asked {
     @std.Json(rename: "ackEncrypted") ack: Option<AckOffline> = .None,
     im: Option<SendIm> = .None,
     @std.Json(rename: "listHistory") list: Option<ListSince> = .None,
+    @std.Json(rename: "getHistoryBackup") backup: Option<Nothing> = .None,
     @std.Json(rename: "getHistory") piece: Option<PieceRef> = .None,
 }
+
+@derive(std.Json)
+struct Nothing {}
 
 fn hub() -> Hub { Hub { accounts: [Account { name: "alice", number: 1 }, Account { name: "bob", number: 2 }] } }
 
@@ -123,6 +127,8 @@ fn Hub.answer(mut h: Hub, mut s: State, line: str) {
     } else if q.list is .Some(l) {
         assert h.keeps
         hear(mut s, "$re\"historyList\":{\"used\":0,\"quota\":1,\"chunks\":${std.json.encode([x.info.clone() for x in h.history if x.info.at > (l.since ?? 0)])}}}")
+    } else if q.backup is .Some(_) {
+        hear(mut s, if h.backup { "$re\"historyBackup\":{\"wrapped\":\"AAAA\"}}" } else { "$re\"historyBackup\":{}}" })
     } else if q.piece is .Some(p) {
         h.fetched.push(p.id.clone())
         let got: str = for x in h.history { if x.info.id == p.id { break std.json.encode(Piece { id: x.info.id.clone(), data: x.data.clone() }) } } else { "" }

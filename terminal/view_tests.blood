@@ -77,7 +77,7 @@ test "typing, Tab and Enter work the sign-on card" {
     for c in name { assert press(mut a, c) is .Stay }
     // Enter without a password moves to it rather than signing on.
     assert press(mut a, terminal.KEY_ENTER) is .Stay
-    assert a.form.name.text() == "bob" && a.form.field == 1
+    assert a.form.name.text() == "bob" && a.form.field is .Password
     let secret: [u32; 2] = ['p', 'w']
     for c in secret { let _ = press(mut a, c) }
     assert press(mut a, terminal.KEY_ENTER) is .Connect
@@ -190,12 +190,12 @@ test "the name that got you on is remembered, but not one from the command line"
 
 test "a sign-in code gets its own field, and the password stays" {
     let a = App.new("bob", "pw", "localhost:5190", 0)
-    a.form.field = 1
+    a.form.field = .Password
     assert press(mut a, terminal.KEY_ENTER) is .Connect && a.form.typed_code() == ""
     a.s.sign_on("bob", "pw")
     a.s.apply(pal.decode("{\"re\":1,\"signOnFailed\":{\"reason\":\"Enter the code from your authenticator app.\",\"code\":\"codeNeeded\"}}")?)
     a.start_over()
-    assert a.form.field == 2 && a.form.password.text() == "pw"
+    assert a.form.field is .Code && a.form.password.text() == "pw"
     let t = tui.TestApp.new<Msg>(80, 24)
     let _ = t.draw { v => draw(mut v, a) }
     assert t.contains("Sign-in code") && t.contains("your authenticator")
@@ -203,16 +203,17 @@ test "a sign-in code gets its own field, and the password stays" {
     let typed: [u32; 7] = ['1', '2', '3', ' ', '4', '5', '6']
     for c in typed { let _ = press(mut a, c) }
     assert press(mut a, terminal.KEY_ENTER) is .Connect && a.form.typed_code() == "123456"
-    // Tab goes round all three.
-    let _ = press(mut a, terminal.KEY_TAB)
-    assert a.form.field == 0
+    // Tab goes round them all.
+    for _ in 0..2 { let _ = press(mut a, terminal.KEY_TAB) }
+    assert a.form.field is .Name
     // Another account may not have one.
     let _ = press(mut a, 'x')
     assert !a.form.code_wanted && a.form.typed_code() == ""
     // A wrong password clears it, as ever.
     a.s.problem = "Wrong password."
+    a.s.refused = true
     a.start_over()
-    assert a.form.password.is_empty() && a.form.field == 1
+    assert a.form.password.is_empty() && a.form.field is .Password
 }
 
 test "styles show, and wrap with their text" {
@@ -227,4 +228,72 @@ test "styles show, and wrap with their text" {
     let link: str = ""
     for r in rows { for p in r.parts { if p.has(pal.BOLD) { bold.push(p.text); bold.push("|") }; if p.link.len() > 0 { link = p.link.clone() } } }
     assert bold.contains("bold") && bold.contains("wrap") && bold.ends_with("waves|") && !bold.contains("*") && link == "https://x.com"
+}
+
+priv fn write(mut a: App, text: str) { for i in 0..text.len() { let _ = press(mut a, text.byte(i).to_u32()) } }
+
+test "Ctrl-N makes an account, once it has everything" {
+    let a = App.new("", "", "palscape.chat:5190", 0)
+    a.keep_name = true
+    let ctrl_n = terminal.Event.Key { code: 'n', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    let _ = a.on_event(ctrl_n, "", 80, 24)
+    assert a.form.joining && a.form.field is .Name
+    write(mut a, "bob")
+    let _ = press(mut a, terminal.KEY_TAB)
+    write(mut a, "hunter22")
+    let _ = press(mut a, terminal.KEY_TAB)
+    write(mut a, "hunter2")
+    assert press(mut a, terminal.KEY_ENTER) is .Stay && a.s.problem.contains("don't match") && a.form.field is .Confirm
+    write(mut a, "2")
+    assert press(mut a, terminal.KEY_ENTER) is .Stay && a.form.field is .Agree && !a.form.agreed
+    let _ = press(mut a, ' ')
+    assert a.form.agreed
+    let t = tui.TestApp.new<Msg>(80, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    for part in ["Get a Screen Name", "Invite code", "[x] I'm of age and agree to the rules:", "palscape.chat/rules", "[ ] Save password", "Ctrl-N: I already"] { assert t.contains(part) }
+    assert !t.contains("hunter22")
+    assert press(mut a, terminal.KEY_ENTER) is .Connect
+    // The name was taken: everything else stays.
+    a.s.refused = true
+    a.s.problem = "That name is taken."
+    a.start_over()
+    assert a.form.joining && a.form.agreed && a.form.password.text() == "hunter22" && a.form.confirm.text() == "hunter22"
+    // Once it worked, it's an account like any other.
+    a.s.number = 5
+    a.start_over()
+    assert !a.form.joining && a.form.confirm.is_empty() && a.form.field is .Password
+}
+
+test "the boxes go together, and only a saved password signs on by itself" {
+    let a = App.new("bob", "", "palscape.chat:5190", 0)
+    a.keep_name = true
+    a.form.field = .Auto
+    let _ = press(mut a, ' ')
+    assert a.auto && a.save && !a.can_go()
+    a.form.password = tui.TextInputState.single_line().with_text("pw")
+    a.filled = true
+    assert a.can_go() && a.remember() && a.kept.auto && a.kept.save
+    // Typing over it makes it someone's to send.
+    a.form.field = .Password
+    let _ = press(mut a, 'x')
+    assert !a.can_go()
+    a.form.field = .Save
+    let _ = press(mut a, ' ')
+    assert !a.save && !a.auto && a.unsave && a.remember() && !a.kept.auto
+    // Not with a name from the command line.
+    a.keep_name = false
+    assert a.fields() == [Field.Name, .Password, .Save]
+}
+
+test "a sign-on nobody answered keeps the password, and a computer that's off the account forgets it" {
+    let a = App.new("bob", "pw", "palscape.chat:5190", 0)
+    a.save = true
+    a.auto = true
+    a.s.problem = "Couldn't connect."
+    a.start_over()
+    assert a.form.password.text() == "pw"
+    a.s.number = 5
+    a.s.wiped = true
+    a.start_over()
+    assert a.form.password.is_empty() && !a.save && !a.auto
 }
