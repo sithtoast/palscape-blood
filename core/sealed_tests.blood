@@ -1,0 +1,663 @@
+/// Encrypted IMs from typing to reading, with real key files and a small server that keeps to the rules
+/// of the real one's Hub.swift.
+namespace pal
+
+priv struct Box { device: str, im: SealedIm }
+priv struct Their { keys: Publish, once: Vec<PublicKey> }
+priv struct Account { name: str, number: u64, devices: Vec<Their> = [], boxes: Vec<Box> = [] }
+/// A client that's on, which of its accounts it is, and which device once it said so.
+priv struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false }
+
+@derive(std.Json)
+priv struct Asked {
+    id: u64 = 0,
+    @std.Json(rename: "publishKeys") publish: Option<PublishBox> = .None,
+    @std.Json(rename: "getKeys") get: Option<NameRef> = .None,
+    @std.Json(rename: "encryptedIM") sealed: Option<SendSealedBox> = .None,
+    @std.Json(rename: "removeKeys") remove: Option<DeviceRef> = .None,
+    @std.Json(rename: "ackEncrypted") ack: Option<AckOffline> = .None,
+    im: Option<SendIm> = .None,
+}
+
+priv fn hub() -> Hub { Hub { accounts: [Account { name: "alice", number: 1 }, Account { name: "bob", number: 2 }] } }
+
+priv fn Hub.at(h: Hub, who: str) -> u64 { for i in 0..h.accounts.len() { if same_name(h.accounts[i].name, who) || "${h.accounts[i].number}" == who { break i } } else { 99 } }
+
+priv fn hear(mut s: State, line: str) { try { s.apply(decode(line)?) } catch { std.json.Bad { .. } => assert false } }
+
+/// Signs `s` on, or back on.
+priv fn Hub.welcome(h: Hub, mut s: State, who: str) {
+    let a: u64 = h.at(who)
+    s.now += 1000
+    s.outbox.clear()
+    hear(mut s, "{\"welcome\":{\"name\":\"${h.accounts[a].name}\",\"number\":${h.accounts[a].number},\"protocolVersion\":2,\"capabilities\":[\"e2e\"]}}")
+}
+
+priv fn client(h: Hub, who: str, place: str) -> State {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sealing = Sealing.new(place, true)
+    h.welcome(mut s, who)
+    s
+}
+
+/// Lets `s` and the server talk until neither has anything to say.
+priv fn Hub.serve(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    for _ in 0..20 {
+        let _ = s.tend()
+        let lines: Vec<str> = std.mem.take(mut s.outbox)
+        if lines.len() == 0 { return }
+        for line in lines { h.answer(mut s, line) }
+    }
+    assert false
+}
+
+/// Answers what's queued already.
+priv fn Hub.serve_queued(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let lines: Vec<str> = std.mem.take(mut s.outbox)
+    for line in lines { h.answer(mut s, line) }
+    h.serve(mut s)
+}
+
+priv fn Hub.answer(mut h: Hub, mut s: State, line: str) {
+    let q: Asked = try { std.json.Cursor.new(line).decode<Asked>()? } catch { std.json.Bad { .. } => { assert false; return } }
+    let me: u64 = h.at("${s.number}")
+    let re: str = "{\"re\":${q.id},"
+    if q.publish is .Some(p) {
+        let list: Vec<Their> = [d.clone() for d in h.accounts[me].devices if d.keys.device != p.keys.device]
+        let once: Vec<PublicKey> = for d in h.accounts[me].devices { if d.keys.device == p.keys.device { break d.once.clone() } } else { [] }
+        // The real one takes them back without a word. We must never do this.
+        for k in p.keys.once { assert !once.view_of().any(|x| x.id == k.id); once.push(k.clone()) }
+        let left: u64 = once.len()
+        list.push(Their { keys: p.keys.clone(), once })
+        h.accounts[me].devices = list
+        hear(mut s, "$re\"keysPublished\":{\"device\":\"${p.keys.device}\",\"oneTimePrekeys\":$left}}")
+        let waited: Vec<SealedIm> = [b.im.clone() for b in h.accounts[me].boxes if b.device == p.keys.device]
+        if waited.len() > 0 { hear(mut s, "{\"encryptedIMs\":${std.json.encode(SealedList { list: waited })}}") }
+    } else if q.get is .Some(g) {
+        h.asked += 1
+        let a: u64 = h.at(g.name)
+        if a == 99 { hear(mut s, "$re\"error\":{\"code\":\"noSuchUser\",\"message\":\"There's no one called ${g.name} on Palscape.\"}}"); return }
+        let devices: Vec<DeviceKeys> = []
+        for d in 0..h.accounts[a].devices.len() {
+            let t = h.accounts[a].devices[d].clone()
+            let once: Option<PublicKey> = if t.once.len() > 0 { .Some(t.once[0].clone()) } else { .None }
+            if t.once.len() > 0 { let _ = h.accounts[a].devices[d].once.try_remove(0) }
+            devices.push(DeviceKeys { device: t.keys.device.clone(), name: t.keys.name.clone(), identity: t.keys.identity.clone(), signed: t.keys.signed.clone(), once })
+        }
+        hear(mut s, "$re\"keys\":${std.json.encode(KeysOf { name: h.accounts[a].name.clone(), number: h.accounts[a].number, devices })}}")
+    } else if q.sealed is .Some(b) {
+        let m = b.message.clone()
+        let to: u64 = h.at(m.to)
+        let device: str = h.device_of(s)
+        let due: Vec<str> = [d.keys.device.clone() for d in h.accounts[me].devices if d.keys.device != device]
+        if to != me { for d in h.accounts[to].devices { due.push(d.keys.device.clone()) } }
+        if due.len() != m.envelopes.len() || m.envelopes.view_of().any(|e| !due.contains(e.device)) || (to != me && h.accounts[to].devices.len() == 0) {
+            hear(mut s, "$re\"error\":{\"code\":\"e2eDevicesChanged\",\"message\":\"Changed.\"}}")
+            return
+        }
+        let id: str = "m${h.next}"
+        let at: u64 = 1790000000000 + h.next * 1000
+        h.next += 1
+        for e in m.envelopes {
+            let whose: u64 = if h.accounts[me].devices.view_of().any(|d| d.keys.device == e.device) { me } else { to }
+            let identity: Option<str> = for d in h.accounts[me].devices { if d.keys.device == device { break .Some(d.keys.identity.clone()) } } else { .None }
+            h.accounts[whose].boxes.push(Box { device: e.device.clone(), im: SealedIm {
+                id: id.clone(), at, from: h.accounts[me].name.clone(), from_number: h.accounts[me].number, from_device: device.clone(), from_identity: identity,
+                to: h.accounts[to].name.clone(), to_number: h.accounts[to].number, body: m.body.clone(), commitment: m.commitment.clone(), envelope: e.data.clone(),
+            } })
+        }
+        hear(mut s, "$re\"sent\":{\"id\":\"$id\",\"at\":$at}}")
+    } else if q.remove is .Some(r) {
+        let left: Vec<Their> = [d.clone() for d in h.accounts[me].devices if d.keys.device != r.device]
+        if left.len() == h.accounts[me].devices.len() { hear(mut s, "$re\"error\":{\"code\":\"badRequest\",\"message\":\"There's no such device.\"}}"); return }
+        h.accounts[me].devices = left
+        hear(mut s, "$re\"ok\":{}}")
+    } else if q.ack is .Some(a) {
+        let device: str = h.device_of(s)
+        h.accounts[me].boxes = [b.clone() for b in h.accounts[me].boxes if b.device != device || !a.ids.contains(b.im.id)]
+        hear(mut s, "$re\"ok\":{}}")
+    } else if q.im is .Some(m) {
+        h.plain.push(m.text.clone())
+        let at: u64 = 1790000000000 + h.next * 1000
+        h.next += 1
+        hear(mut s, "$re\"sent\":{\"id\":\"p$at\",\"at\":$at}}")
+    }
+}
+
+/// The device whose identity `s` has.
+priv fn Hub.device_of(h: Hub, s: State) -> str { for a in h.accounts { for d in a.devices { if d.keys.identity == s.sealing.me { return d.keys.device.clone() } } }; "" }
+
+/// Hands `s` what waits for it, as if just sent.
+priv fn Hub.deliver(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let device: str = h.device_of(s)
+    for b in h.accounts[h.at("${s.number}")].boxes { if b.device == device { hear(mut s, "{\"encryptedIM\":${std.json.encode(SealedBox { message: b.im.clone() })}}") } }
+    h.serve(mut s)
+}
+
+priv fn im(mut h: Hub, mut s: State, to: str, text: str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } { s.submit("/im $to"); s.submit(text); h.serve(mut s) }
+
+/// Everything the server's own conversation says.
+priv fn talk_of(s: State, i: u64) -> str { std.text.join([l.text.clone() for l in s.chats[i].lines], "|") }
+
+/// What was said in the IM with `who`: ">" ours, "<" theirs, "*" notes.
+priv fn talk(s: State, who: str) -> str {
+    let .Some(i) = s.find_chat(.Im, who) else { return "none" }
+    std.text.join([match l.kind { .Mine => ">${l.text}", .Note => "*${l.text}", _ => "<${l.text}" } for l in s.chats[i].lines], "|")
+}
+
+
+/// Alice on one computer and Bob on another, signed on.
+priv fn two() -> (Hub, State, State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let h = hub()
+    let a = client(h, "alice", "a")
+    h.serve(mut a)
+    let b = client(h, "bob", "b")
+    h.serve(mut b)
+    (h, a, b)
+}
+
+/// Where a device's file is.
+priv fn file_of(home: str, account: u64, place: str, kind: str) -> str { if std.os.target() is .Windows { "$home\\Palscape Blood\\Keys\\$account@$place.$kind" } else { "$home/palscape-blood/keys/$account@$place.$kind" } }
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+priv fn changed(mut s: State, who: str, number: u64) { hear(mut s, "{\"e2eDevicesChanged\":{\"name\":\"$who\",\"number\":$number}}") }
+
+test "IMs between two people are encrypted, both ways, and their safety numbers match" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            im(mut h, mut a, "bob", "it's me")
+            assert talk(a, "bob") == ">hi|>it's me" && h.plain.len() == 0
+            h.deliver(mut b)
+            assert talk(b, "alice") == "<hi|<it's me"
+            im(mut h, mut b, "alice", "hey 🎮")
+            h.deliver(mut a)
+            assert talk(a, "bob") == ">hi|>it's me|<hey 🎮"
+            assert h.accounts[0].boxes.len() == 0 && h.accounts[1].boxes.len() == 0
+            assert a.lock(1) is .Shut && b.lock(1) is .Shut
+            assert a.safety(1).len() == 71 && a.safety(1) == b.safety(1)
+            // The last thing typed goes out before signing off.
+            a.submit("bye")
+            a.submit("/quit")
+            let _ = a.tend()
+            assert a.outbox.len() == 2 && a.outbox[0].contains("encryptedIM") && a.outbox[1].contains("signOff")
+            a.quit = false
+            h.serve_queued(mut a)
+            // Nothing more is asked for each message.
+            let asked: u64 = h.asked
+            for i in 0..5 { im(mut h, mut a, "bob", "$i") }
+            assert h.asked == asked && a.alert == "" && b.alert == ""
+        }
+    }
+}
+
+test "what waited is read after a restart, and what was read is still there after the next" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, _) = two()
+            im(mut h, mut a, "bob", "one")
+            im(mut h, mut a, "bob", "two")
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            assert talk(b, "alice") == "<one|<two" && b.chats[1].unread == 2 && h.accounts[1].boxes.len() == 0
+            assert [l.late for l in b.chats[1].lines] == [true, true]
+            im(mut h, mut b, "alice", "three")
+            let again = client(h, "bob", "b")
+            h.serve(mut again)
+            assert talk(again, "alice") == "none"
+            again.submit("/im alice")
+            h.serve(mut again)
+            assert talk(again, "alice") == "<one|<two|>three" && again.chats[1].unread == 0
+            // The session went on too.
+            let a2 = client(h, "alice", "a")
+            h.serve(mut a2)
+            im(mut h, mut a2, "bob", "four")
+            h.deliver(mut again)
+            assert talk(again, "alice") == "<one|<two|>three|<four"
+            // This one came while Bob was on.
+            assert !again.chats[1].lines[3].late
+            // A week later they're gone.
+            let late = client(h, "bob", "b")
+            late.now += 8 * DAY
+            h.serve(mut late)
+            late.submit("/im alice")
+            h.serve(mut late)
+            assert talk(late, "alice") == ""
+        }
+    }
+}
+
+test "a second device gets everything, and everyone is told about it" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            h.deliver(mut b)
+            let was: str = a.safety(1)
+            let b2 = client(h, "bob", "b2")
+            h.serve(mut b2)
+            changed(mut a, "bob", 2)
+            h.serve(mut a)
+            assert talk(a, "bob").ends_with("|*bob added a device (${device_name().0}). Their safety number changed.")
+            assert a.safety(1) != was
+            im(mut h, mut a, "bob", "both of you")
+            h.deliver(mut b)
+            h.deliver(mut b2)
+            assert talk(b, "alice") == "<hi|<both of you" && talk(b2, "alice") == "<both of you"
+            // What one of Bob's says, the other one shows as his. It hasn't met the new one, so it asks, and warns him.
+            im(mut h, mut b2, "alice", "from the new one")
+            h.deliver(mut b)
+            assert talk(b, "alice") == "<hi|<both of you|>from the new one"
+            assert b.sealing.strangers.len() == 1 && talk_of(b, 0).contains("Another device is on your account now")
+            h.deliver(mut a)
+            assert talk(a, "bob").ends_with("<from the new one")
+            b.submit("/im alice")
+            b2.submit("/im alice")
+            h.serve(mut b)
+            h.serve(mut b2)
+            assert a.safety(1) == b.safety(1) && a.safety(1) == b2.safety(1)
+        }
+    }
+}
+
+test "devices that changed without a word cost another try, not the message" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            let b2 = client(h, "bob", "b2")
+            h.serve(mut b2)
+            im(mut h, mut a, "bob", "again")
+            h.deliver(mut b)
+            h.deliver(mut b2)
+            assert talk(b, "alice") == "<hi|<again" && talk(b2, "alice") == "<again" && a.sealing.letters.len() == 0
+        }
+    }
+}
+
+test "someone without encryption gets plain IMs, and losing it isn't taken quietly" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, _) = two()
+            h.accounts.push(Account { name: "carl", number: 3 })
+            im(mut h, mut a, "carl", "hi carl")
+            assert h.plain.len() == 1 && talk(a, "carl") == ">hi carl" && a.lock(1) is .Open && a.safety(1) == ""
+            im(mut h, mut a, "bob", "secret")
+            h.accounts[1].devices = []
+            changed(mut a, "bob", 2)
+            h.serve(mut a)
+            assert a.lock(2) is .Open && talk(a, "bob").contains("*bob removed a device")
+            im(mut h, mut a, "bob", "still secret")
+            assert h.plain.len() == 1 && talk(a, "bob").contains("*Not sent (\"still secret\"): bob could read encrypted IMs before")
+            im(mut h, mut a, "bob", "not secret")
+            assert h.plain.len() == 2 && h.plain[1] == "not secret"
+            im(mut h, mut a, "nobody", "hello?")
+            assert talk(a, "nobody") == "*Not sent (\"hello?\"): There's no one called nobody on Palscape."
+            // The server's own account reads them itself.
+            hear(mut a, "{\"host\":{\"name\":\"Palscape\",\"number\":9}}")
+            h.accounts.push(Account { name: "Palscape", number: 9 })
+            im(mut h, mut a, "Palscape", "help")
+            assert h.plain.len() == 3 && a.lock(a.active) is .Unknown
+        }
+    }
+}
+
+test "a dropped connection loses nothing and repeats nothing" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            b.submit("/im alice")
+            h.serve(mut b)
+            // It got one, and the connection died before it could say so.
+            hear(mut b, "{\"encryptedIM\":${std.json.encode(SealedBox { message: h.accounts[1].boxes[0].im.clone() })}}")
+            let _ = b.tend()
+            assert talk(b, "alice") == "<hi" && b.dropped(0)
+            h.welcome(mut b, "bob")
+            h.serve(mut b)
+            assert talk(b, "alice") == "<hi" && h.accounts[1].boxes.len() == 0
+            // One was on its way, the other hadn't left.
+            a.submit("maybe")
+            let _ = a.tend()
+            a.submit("never")
+            let _ = a.tend()
+            assert a.dropped(0) && a.sealing.letters.len() == 0
+            assert talk(a, "bob").contains("*Not sent (\"maybe\"): the connection dropped, so it may not have arrived.")
+            assert talk(a, "bob").contains("*Not sent (\"never\"): the connection dropped.")
+            h.welcome(mut a, "alice")
+            h.serve(mut a)
+            im(mut h, mut a, "bob", "back")
+            h.deliver(mut b)
+            assert talk(b, "alice") == "<hi|<back"
+        }
+    }
+}
+
+test "what can't be decrypted says so once, and the next one works" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            im(mut h, mut a, "bob", "there")
+            h.accounts[1].boxes[0].im.commitment = h.accounts[1].boxes[1].im.commitment.clone()
+            h.deliver(mut b)
+            assert talk(b, "alice") == "*A message from alice couldn't be decrypted on this device.|<there" && h.accounts[1].boxes.len() == 0
+        }
+    }
+}
+
+test "a sender the server swaps isn't believed without a word" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            h.deliver(mut b)
+            // Someone with other keys says they're Alice's device.
+            let m = client(h, "alice", "fake")
+            let own: str = h.accounts[0].devices[0].keys.device.clone()
+            h.serve(mut m)
+            im(mut h, mut m, "bob", "it's still me")
+            let n: u64 = h.accounts[1].boxes.len()
+            h.accounts[1].boxes[n - 1].im.from_device = own.clone()
+            let theirs: Publish = h.accounts[0].devices[1].keys.clone()
+            h.accounts[0].devices = [Their { keys: Publish { device: own, ..theirs }, once: [] }]
+            h.deliver(mut b)
+            assert talk(b, "alice").contains("*alice's keys changed on ")
+        }
+    }
+}
+
+test "prekeys are topped up, and never published twice" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            assert h.accounts[0].devices[0].once.len() >= ONCE_BATCH - 2
+            let left: Vec<PublicKey> = [k.clone() for k in h.accounts[0].devices[0].once if k.id > 46]
+            h.accounts[0].devices[0].once = left.clone()
+            let a2 = client(h, "alice", "a")
+            // The server checks that none comes back.
+            h.serve(mut a2)
+            assert h.accounts[0].devices[0].once.len() > ONCE_BATCH
+            // Without a restart too, now and then.
+            a2.now += CHECK_EVERY
+            h.accounts[0].devices[0].once = [k.clone() for k in left if k.id > 50]
+            h.serve(mut a2)
+            assert h.accounts[0].devices[0].once.len() >= ONCE_BATCH
+            im(mut h, mut b, "alice", "hi")
+            h.deliver(mut a2)
+            assert talk(a2, "bob") == "<hi"
+        }
+    }
+}
+
+test "keys are for their owner only, and a damaged file makes a new device" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, _) = two()
+            im(mut h, mut a, "bob", "hi")
+            for kind in ["key", "device", "read"] {
+                let path: str = file_of(home, 1, "a", kind)
+                assert is_there(path)
+                if !(std.os.target() is .Windows) { assert (std.sys.Fs.stat(path)?.mode & 0o077) == 0 }
+            }
+            let sealed: Vec<u8> = std.sys.Fs.read(file_of(home, 1, "a", "read"))?
+            assert !std.text.from_utf8_lossy(sealed[..]).contains("bob")
+            let was: str = a.sealing.me.clone()
+            std.sys.Fs.write(file_of(home, 1, "a", "device"), [1, 2, 3])?
+            let a2 = client(h, "alice", "a")
+            h.serve(mut a2)
+            assert a2.sealing.me != was && is_there("${file_of(home, 1, "a", "device")}.broken")
+            im(mut h, mut a2, "bob", "new keys")
+            assert talk(a2, "bob") == ">hi|>new keys"
+        }
+    }
+}
+
+test "when keys can't be kept nothing leaves unencrypted, and nothing is lost" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut b, "alice", "waiting")
+            im(mut h, mut a, "bob", "hi")
+            let path: str = file_of(home, 1, "a", "key")
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.create_dir(path)?
+            a.submit("secret")
+            h.serve(mut a)
+            assert h.plain.len() == 0 && talk(a, "bob").contains("*Not sent (\"secret\"): it couldn't be encrypted.")
+            assert a.alert.starts_with("Encrypted IMs are off") && a.lock(1) is .Unknown
+            h.deliver(mut a)
+            assert h.accounts[0].boxes.len() == 1
+        }
+    }
+}
+
+test "/safety says what there is to compare" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            a.submit("/safety bob")
+            h.serve(mut a)
+            let lines: str = talk(a, "bob")
+            assert lines.starts_with("*Encrypted end to end.") && lines.contains("*Your safety number with bob:|*    ${halves(a.safety(1))[0]}|*    ${halves(a.safety(1))[1]}|")
+            b.submit("/safety")
+            assert b.chats[0].lines[b.chats[0].lines.len() - 1].text.starts_with("Whose?")
+            b.submit("/safety nobody")
+            h.serve(mut b)
+            assert talk(b, "nobody") == "*There's no one called nobody on Palscape."
+        }
+    }
+}
+
+test "a computer taken off the account leaves nothing behind" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            h.deliver(mut b)
+            a.submit("/forget")
+            assert h.accounts[0].devices.len() == 1 && a.outbox.len() == 0 && a.problem == ""
+            a.submit("/forget yes")
+            assert a.alert == "Taking this computer off your account…"
+            h.serve_queued(mut a)
+            assert h.accounts[0].devices.len() == 0 && a.problem.starts_with("This computer is off your account.")
+            for kind in ["key", "device", "read", "lock"] { assert !is_there(file_of(home, 1, "a", kind)) && is_there(file_of(home, 2, "b", "key")) }
+            changed(mut b, "alice", 1)
+            h.serve(mut b)
+            assert talk(b, "alice").contains("*alice removed a device") && b.lock(1) is .Open
+            // Signing on again makes a new one, and it works.
+            let was: str = a.sealing.device.clone()
+            let a2 = client(h, "alice", "a")
+            h.serve(mut a2)
+            assert h.accounts[0].devices.len() == 1 && a2.sealing.device != was
+            im(mut h, mut a2, "bob", "me again")
+            h.deliver(mut b)
+            assert talk(b, "alice").ends_with("<me again")
+            // Another device got there first.
+            h.accounts[0].devices = []
+            a2.forget()
+            h.serve_queued(mut a2)
+            assert a2.problem.starts_with("This computer is off your account.") && !is_there(file_of(home, 1, "a", "key"))
+            // Not while something's on its way, and not when the connection drops before the answer.
+            b.submit("/im alice")
+            b.sealing.letters.push(Letter { to: "alice", text: "x" })
+            b.forget()
+            assert b.outbox.len() == 0 || !b.outbox[b.outbox.len() - 1].contains("removeKeys")
+            b.sealing.letters = []
+            b.forget()
+            assert b.dropped(0) && b.alert.starts_with("This computer is still on your account") && !b.sealing.erase && is_there(file_of(home, 2, "b", "key"))
+        }
+    }
+}
+
+test "a new device on the account is asked about until someone answers" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, _) = two()
+            im(mut h, mut a, "bob", "hi")
+            a.sealing.loud = true
+            let phone = client(h, "alice", "phone")
+            h.serve(mut phone)
+            let id: str = phone.sealing.device.clone()
+            // The new one doesn't ask about the one that was there first.
+            assert phone.sealing.strangers.len() == 0
+            changed(mut a, "alice", 1)
+            h.serve(mut a)
+            assert a.sealing.strangers.len() == 1 && a.sealing.strangers[0].device == id
+            assert talk(a, "bob").contains("Is it yours? Type /device yes, or /device no to take it off.")
+            let said: u64 = a.chats[0].lines.len()
+            changed(mut a, "alice", 1)
+            h.serve(mut a)
+            assert a.chats[0].lines.len() == said
+            // Nobody answered, so it asks again next time. A yes is remembered.
+            let again = client(h, "alice", "a")
+            h.serve(mut again)
+            assert again.sealing.strangers.len() == 1
+            again.submit("/device yes")
+            h.serve(mut again)
+            assert again.sealing.strangers.len() == 0 && h.accounts[0].devices.len() == 2
+            let third = client(h, "alice", "a")
+            h.serve(mut third)
+            changed(mut third, "alice", 1)
+            h.serve(mut third)
+            assert third.sealing.strangers.len() == 0
+        }
+    }
+}
+
+test "a device that isn't ours is taken off, and can start over if it was" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "hi")
+            let phone = client(h, "alice", "phone")
+            h.serve(mut phone)
+            im(mut h, mut phone, "bob", "from my phone")
+            h.deliver(mut b)
+            im(mut h, mut b, "alice", "hey both")
+            h.deliver(mut phone)
+            assert talk(phone, "bob").contains("<hey both")
+            changed(mut a, "alice", 1)
+            h.serve(mut a)
+            a.submit("/device no")
+            assert a.alert == "Taking Palscape Blood on Linux off your account…" || a.alert == "Taking Palscape Blood on Windows off your account…"
+            h.serve_queued(mut a)
+            h.serve(mut a)
+            assert h.accounts[0].devices.len() == 1 && a.sealing.strangers.len() == 0 && a.alert.contains("is off your account. If it wasn't yours")
+            // It hears of it while it's on: it signs off, and keeps what it had.
+            changed(mut phone, "alice", 1)
+            h.serve(mut phone)
+            assert phone.problem.starts_with("This computer was taken off your account")
+            assert is_there(file_of(home, 1, "phone", "key"))
+            // Bob's app forgets it. When it signs on again it's a device again, with sessions that work both ways.
+            changed(mut b, "alice", 1)
+            h.serve(mut b)
+            let back = client(h, "alice", "phone")
+            h.serve(mut back)
+            assert h.accounts[0].devices.len() == 2 && back.problem == ""
+            // Alice's first computer asks about it again.
+            changed(mut a, "alice", 1)
+            h.serve(mut a)
+            assert a.sealing.strangers.len() == 1 && a.alert == "" && talk_of(a, 0).ends_with("or /device no to take it off.")
+            changed(mut b, "alice", 1)
+            h.serve(mut b)
+            im(mut h, mut back, "bob", "me again")
+            h.deliver(mut b)
+            assert talk(b, "alice").ends_with("<me again")
+            im(mut h, mut b, "alice", "welcome back")
+            h.deliver(mut back)
+            assert talk(back, "bob").ends_with("<welcome back")
+        }
+    }
+}
+
+test "running out of prekeys starts sessions over without losing a word" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let (h, a, b) = two()
+            im(mut h, mut a, "bob", "one")
+            h.deliver(mut b)
+            im(mut h, mut b, "alice", "two")
+            h.deliver(mut a)
+            // The server has none of Alice's left, as after an upgrade, but Bob goes on with the session they had.
+            h.accounts[0].devices[0].once = []
+            im(mut h, mut b, "alice", "three")
+            let a2 = client(h, "alice", "a")
+            h.serve(mut a2)
+            assert talk(a2, "bob").ends_with("<three") && h.accounts[0].devices[0].once.len() > 0
+            im(mut h, mut a2, "bob", "four")
+            h.deliver(mut b)
+            assert talk(b, "alice").ends_with("<four")
+            im(mut h, mut b, "alice", "five")
+            h.deliver(mut a2)
+            assert talk(a2, "bob").ends_with("<five")
+        }
+    }
+}

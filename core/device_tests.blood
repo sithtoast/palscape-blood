@@ -1,0 +1,182 @@
+/// Against Palscape's own test vectors (its Tests/Fixtures/e2e.json), and against ourselves.
+namespace pal
+
+@derive(std.Json)
+priv struct Vectors { @std.Json(rename: "aliceIdentity") alice: str, bob: Bob, messages: Vec<SealedIm>, texts: Vec<str>, @std.Json(rename: "safetyNumber") safety: Safety }
+@derive(std.Json)
+priv struct Seed { id: u32, seed: str }
+@derive(std.Json)
+priv struct Bob {
+    id: str, @std.Json(rename: "identityKey") classical: str, @std.Json(rename: "quantumIdentityKey") quantum: str, @std.Json(rename: "identityPublic") public: str,
+    @std.Json(rename: "signedPrekey") signed: Seed, @std.Json(rename: "signedPrekeyPublic") signed_public: str, @std.Json(rename: "oneTimePrekey") once: Seed,
+}
+@derive(std.Json)
+priv struct Safety { me: u64, them: u64, mine: Vec<str>, theirs: Vec<str>, expected: str }
+
+priv fn vectors() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    // Tests run in the workspace's folder.
+    let text: Vec<u8> = std.sys.Fs.read("core/fixtures/e2e.json")?
+    std.json.Cursor.new(text[..]).decode<Vectors>()?
+}
+
+test "Palscape's own messages open, whatever order they come in" {
+    provide { std.sys.Host, pq.Native } {
+        let v = vectors()?
+        let bob = Device { id: v.bob.id.clone(), classical: v.bob.classical.clone(), quantum: v.bob.quantum.clone(), signed: [Prekey { id: v.bob.signed.id, seed: v.bob.signed.seed.clone(), made: 0 }], once: [Prekey { id: v.bob.once.id, seed: v.bob.once.seed.clone(), made: 0 }] }
+        let me = bob.identity()?
+        assert b64(me.public[..]) == v.bob.public
+        assert b64(kem_public(unb64(v.bob.signed.seed)?[..])?[..]) == v.bob.signed_public
+        bob.peers.push(Peer { account: 10001, device: "alice-mac", name: "Alice's Mac", identity: v.alice })
+        for i in 0..v.messages.len() {
+            let p = bob.open_im(me, v.messages[i])?
+            assert p.text == v.texts[i]
+        }
+        assert bob.once.len() == 0
+        // Each only once.
+        assert snag(mut bob, me, v.messages[0]) == .Some(Snag.CannotDecrypt)
+    }
+}
+
+test "the safety number is Palscape's, from either side" {
+    provide { std.sys.Host } {
+        let s = vectors()?.safety
+        assert safety_number(s.me, s.mine, s.them, s.theirs)? == s.expected
+        assert safety_number(s.them, s.theirs, s.me, s.mine)? == s.expected
+    }
+}
+
+priv fn snag(mut d: Device, me: Identity, m: SealedIm) -> Option<Snag> needs { pq.Native } { try { let _ = d.open_im(me, m)?; .None } catch { e => .Some(e) } }
+
+/// A device with its keys on "the server".
+priv struct Side { d: Device, me: Identity, number: u64, once: u64 = 0 }
+
+priv fn side(number: u64) -> Side needs { pq.Native, std.sys.Random } fails { Snag } { let d = new_device(1000)?; let me = d.identity()?; Side { d, me, number } }
+
+/// What the server says about it, giving out one one-time prekey.
+priv fn Side.keys(mut s: Side) -> DeviceKeys needs { pq.Native, std.sys.Random } fails { Snag } {
+    let p = s.d.publication(s.me, "Test", "Linux")?
+    let once: PublicKey = p.once[s.once].clone()
+    s.once += 1
+    DeviceKeys { device: p.device.clone(), name: p.name.clone(), identity: p.identity.clone(), signed: p.signed.clone(), once: .Some(once) }
+}
+
+/// `a` says something to `b`: the IM as `b` gets it.
+priv fn says(mut a: Side, b: Side, keys: DeviceKeys, text: str) -> SealedIm needs { pq.Native, std.sys.Random } fails { Snag } {
+    let s = a.d.seal_im(a.me, std.json.encode(Say { text: text.clone() }), "them", [(b.number, keys.clone())])?
+    assert s.envelopes.len() == 1 && s.envelopes[0].device == b.d.id
+    SealedIm { id: text.clone(), at: 0, from: "", from_number: a.number, from_device: a.d.id.clone(), to: "", to_number: b.number, body: s.body.clone(), commitment: s.commitment.clone(), envelope: s.envelopes[0].data.clone() }
+}
+
+priv fn heard(mut b: Side, m: SealedIm) -> str needs { pq.Native } fails { Snag } { let p = b.d.open_im(b.me, m)?; p.text.clone() }
+
+priv fn pair() -> (Side, Side, DeviceKeys, DeviceKeys) needs { pq.Native, std.sys.Random } fails { Snag } {
+    let a = side(1)?
+    let b = side(2)?
+    let ka = a.keys()?
+    let kb = b.keys()?
+    assert a.d.update(2, [kb.clone()]).len() == 0 && b.d.update(1, [ka.clone()]).len() == 0
+    (a, b, ka, kb)
+}
+
+test "a conversation goes back and forth, late lines and all" {
+    provide { std.sys.Host, pq.Native } {
+        let (a, b, ka, kb) = pair()?
+        let one = says(mut a, b, kb, "one")?
+        let two = says(mut a, b, kb, "two")?
+        assert heard(mut b, two)? == "two"
+        assert b.d.once.len() == ONCE_BATCH - 1
+        let three = says(mut b, a, ka, "three")?
+        assert heard(mut a, three)? == "three"
+        // The rest don't carry the start any more: they're much shorter.
+        let four = says(mut a, b, kb, "four")?
+        assert four.envelope.len() < one.envelope.len() / 2
+        assert heard(mut b, four)? == "four" && heard(mut b, one)? == "one"
+        for i in 0..6 {
+            let x = says(mut a, b, kb, "a $i 🎮")?
+            let y = says(mut b, a, ka, "b $i")?
+            assert heard(mut a, y)? == "b $i" && heard(mut b, x)? == "a $i 🎮"
+        }
+        assert snag(mut b.d, b.me, four) == .Some(Snag.CannotDecrypt)
+        // What's kept is enough to go on with.
+        b.d = std.json.Cursor.new(std.json.encode(b.d)).decode<Device>()?
+        let last = says(mut a, b, kb, "still here")?
+        assert heard(mut b, last)? == "still here"
+    }
+}
+
+test "two first messages that cross are both read, and so is what follows" {
+    provide { std.sys.Host, pq.Native } {
+        let (a, b, ka, kb) = pair()?
+        let x = says(mut a, b, kb, "hi b")?
+        let y = says(mut b, a, ka, "hi a")?
+        assert heard(mut a, y)? == "hi a" && heard(mut b, x)? == "hi b"
+        for i in 0..3 {
+            let x = says(mut a, b, kb, "a $i")?
+            assert heard(mut b, x)? == "a $i"
+            let y = says(mut b, a, ka, "b $i")?
+            assert heard(mut a, y)? == "b $i"
+        }
+    }
+}
+
+test "nothing changed on the way is accepted, and it doesn't spoil what's kept" {
+    provide { std.sys.Host, pq.Native } {
+        let (a, b, _, kb) = pair()?
+        let m = says(mut a, b, kb, "pay 10")?
+        let other = says(mut a, b, kb, "pay 99")?
+        let was: str = std.json.encode(b.d)
+        // A bit of the prekey ids, a ciphertext, either signature, the ratchet key and the sealed key.
+        for at in [5u64, 100, 2300, 2400, 5700, 6850] {
+            let bad: Vec<u8> = unb64(m.envelope)?
+            bad[at] = bad[at] ^ 1
+            assert snag(mut b.d, b.me, SealedIm { envelope: b64(bad[..]), ..m.clone() }) is .Some(_)
+        }
+        assert snag(mut b.d, b.me, SealedIm { body: other.body.clone(), ..m.clone() }) is .Some(_)
+        assert snag(mut b.d, b.me, SealedIm { commitment: other.commitment.clone(), ..m.clone() }) == .Some(Snag.BadCommitment)
+        assert snag(mut b.d, b.me, SealedIm { from_device: "nobody", ..m.clone() }) == .Some(Snag.NoSession)
+        for cut in [0u64, 1, 2, 9, 2000, 6847, 6860] { let e: Vec<u8> = unb64(m.envelope)?; assert snag(mut b.d, b.me, SealedIm { envelope: b64(e[0..cut]), ..m.clone() }) is .Some(_) }
+        assert std.json.encode(b.d) == was
+        assert heard(mut b, m)? == "pay 10"
+    }
+}
+
+test "a prekey nobody signed starts nothing" {
+    provide { std.sys.Host, pq.Native } {
+        let (a, _, _, kb) = pair()?
+        let c = side(3)?
+        let kc = c.keys()?
+        let bad = DeviceKeys { signed: kc.signed.clone(), ..kb.clone() }
+        let got: Option<Snag> = try { let _ = initiate(a.me, bad)?; .None } catch { e => .Some(e) }
+        assert got == .Some(Snag.BadSignature)
+    }
+}
+
+priv fn names(v: Vec<Change>) -> str { std.text.join([match x { .Added(n) => "+$n", .Changed(n) => "!$n", .Removed(n) => "-$n" } for x in v], " ") }
+
+test "new, changed and missing devices are news, after the first look" {
+    provide { std.sys.Host, pq.Native } {
+        let (a, _, _, kb) = pair()?
+        let c = side(2)?
+        let kc = c.keys()?
+        assert names(a.d.update(2, [kb.clone(), DeviceKeys { name: "Tab", ..kc.clone() }])) == "+Tab"
+        assert names(a.d.update(2, [kb.clone(), DeviceKeys { name: "Tab", ..kc.clone() }])) == ""
+        assert names(a.d.update(2, [DeviceKeys { identity: kc.identity.clone(), ..kb.clone() }, kc.clone()])) == "!Test"
+        assert names(a.d.update(2, [])) == "-Test -Test"
+    }
+}
+
+test "one-time prekeys go to the server once, and signed ones last a week" {
+    provide { std.sys.Host, pq.Native } {
+        let a = side(1)?
+        let first = a.d.publication(a.me, "Test", "Linux")?
+        assert first.once.len() == ONCE_BATCH && first.signed.id == 1 && first.once[0].id == 2
+        assert signed_by(a.me.public[..], prekey_signed(1, unb64(first.signed.key)?[..])[..], unb64(first.signed.signature ?? "")?[..])
+        a.d.published = first.once[ONCE_BATCH - 1].id
+        assert a.d.publication(a.me, "Test", "Linux")?.once.len() == 0
+        assert !a.d.rotate(1000 + 6 * DAY)? && a.d.rotate(1001 + 7 * DAY)? && a.d.signed.len() == 2
+        a.d.more_prekeys(ONCE_BATCH, 0)?
+        let next = a.d.publication(a.me, "Test", "Linux")?
+        assert next.once.len() == ONCE_BATCH && next.signed.id == 52 && next.once[0].id == 53
+        assert a.d.rotate(1001 + 40 * DAY)? && a.d.signed.len() == 1
+    }
+}

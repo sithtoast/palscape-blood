@@ -1,0 +1,26 @@
+Palscape for Windows, written in Blood: @VERSION@
+
+A proof of concept. Blood is an early pre-alpha, and its authors say its encryption is unaudited.
+Don't use this for anything that matters yet.
+
+1. Unzip the whole folder. Keep "lib" beside palscape-blood.exe.
+2. Open palscape-blood.exe.
+3. Sign on. Server starts as palscape.chat, and you can type another. This client can't make an
+   account: sign up at https://palscape.chat/signup, which takes an invite.
+
+IMs are encrypted end to end with people whose apps can decrypt them. Nobody has audited that either.
+Your keys are in %APPDATA%\Palscape Blood\Keys, protected so that only your Windows account can read
+them. Signing on adds this computer to your account's devices. Remove This Computer, in the menu under
+your name, takes it off again.
+
+To fill in your name, make a shortcut and add this after the path in Target:
+   --name YourName
+
+- The program isn't signed, so Windows may warn you the first time.
+- If it says VCRUNTIME140.dll is missing, install Microsoft's Visual C++ runtime:
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+- It needs 64-bit Windows 10 or 11 and a graphics card with Direct3D 12. It has only been tested on
+  Windows 11.
+
+Source and changes: https://github.com/sithtoast/palscape-blood
+Licenses: LICENSE.txt, "licenses", and the OFL and Unicode files in lib\fonts.

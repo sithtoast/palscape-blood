@@ -1,7 +1,10 @@
 /// `pal`: the Palscape protocol, what the client knows, and its connection.
 Package {
     name: "pal"
+    // No C of its own: this lets its tests use the C in `pq`.
+    ffi: Ffi {}
     deps: [
+        Dep { name: "pq", allow_ffi: true }
         Dep { name: "tls", caps: [.Fs] }
         Dep { name: "tls.io", caps: [.Fs, .Net] }
     ]

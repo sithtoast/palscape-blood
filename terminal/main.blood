@@ -157,13 +157,15 @@ priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 100
 /// One connection, until it ends. Answers true when the person quit. Otherwise `a.s` either waits to
 /// get it back or says what's wrong.
 priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs }
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native }
 {
     let rx = std.bytes.Bytes.new()
     let c: pal.Conn = conn
     let quit: bool = false
     let ended: str = ""
     loop {
+        a.s.now = now_ms()
+        let _ = a.s.tend()
         let queued: Vec<str> = std.mem.take(mut a.s.outbox)
         for line in queued {
             let (next, sent) = c.send(line)
@@ -171,6 +173,7 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
             if sent is .Closed(why) { ended = why; break }
         }
         if a.s.quit { quit = true; break }
+        if a.s.problem.len() > 0 { break }
         if ended.len() > 0 { break }
         a.s.now = now_ms()
         if !paint(mut sc, a) { quit = true; break }
@@ -244,7 +247,7 @@ priv fn regain(mut sc: Screen, mut a: App, target: pal.Target) -> Option<pal.Con
 }
 
 priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks }
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks, pq.Native }
 {
     let device: str = pal.run_id()
     // A password from the environment signs on straight away.
@@ -264,6 +267,8 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
         a.touched_at = now_ms()
         a.rung = 0
         a.s.device = device.clone()
+        a.s.sealing = pal.Sealing.new("${target.host}:${target.port}", pal.can_keep_keys())
+        a.s.sealing.loud = true
         let first = dial(mut sc, mut a, target)
         if move first is .Some(conn) {
             let secret: str = a.form.password.text()
@@ -288,7 +293,7 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks, pq.Native } {
         std.sys.Process.ignore_sigpipe()
         let c: Cli = try { cli.parse_versioned<Cli>("palscape", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let target = pal.Target { host: c.host.clone(), port: c.port, tls: !c.insecure, cert: if c.cert.len() > 0 { .Some(c.cert.clone()) } else { .None } }

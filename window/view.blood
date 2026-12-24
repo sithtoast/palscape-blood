@@ -247,6 +247,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         my_header(a, p, mut v)
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
+        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
             let all = sections(a.s)
@@ -315,6 +316,21 @@ priv fn alert(a: App, p: Pen, mut v: ui.View<Msg>) {
     v.row("alert", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
         v.text_box("text", a.s.alert, .Fill, .Hug, ink)
         v.button_box("shut", "×", .Fixed(16.0), .Fixed(16.0), shut, .Hush)
+    }
+}
+
+/// Asks about a device that joined the account.
+priv fn whose(p: Pen, mut v: ui.View<Msg>, name: str) {
+    let back = v.style(ui.Style { bg: .Some(sheer(ORANGE, 0.14)) })
+    let head = v.style(type_style(11.0, BOLD, hue(p.look.ink)))
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
+    v.col("whose", ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.text_box("head", "Is this device yours?", .Fill, .Hug, head)
+        v.text_box("text", "$name is on your account now, and gets your encrypted IMs too.", .Fill, .Hug, ink)
+        v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            push_button(p, mut v, "no", "Remove It", true, false, .Own(false))
+            push_button(p, mut v, "yes", "It's Mine", true, true, .Own(true))
+        }
     }
 }
 
@@ -435,6 +451,7 @@ priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
         .Away => ("Set Away Message", "Away message", "I'm Away"),
         .Status => ("Set a Status", "", "Set"),
         .VisibleTo => ("Visible To", "", ""),
+        .Forget => ("Remove This Computer?", "", "Remove"),
         .AddBuddy => ("Add Buddy", "Screen name or #", "Add"),
         .NewGroup => ("New Group", "Group name", "Add"),
         .Rename => ("Rename Group", "Group name", "Rename"),
@@ -451,14 +468,16 @@ priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
     let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
     let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
     v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
-        v.key(ui.KeyIn.Enter, ui.Mods {}, .Answer)
+        // Nothing to undo this one with, so it takes a click.
+        if !(what is .Forget) { v.key(ui.KeyIn.Enter, ui.Mods {}, .Answer) }
         v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
         v.col("card", ui.Box { w: .Fixed(if picking || form { 260.0 } else { 240.0 }), gap: if form { 9.0 } else { 12.0 }, pad: ui.Insets.all(if picking || form { 14.0 } else { 16.0 }), style: card }) { mut v =>
             v.text_box("title", title, .Fill, .Hug, bold)
             if what is .NewChat { v.text_box("means", "They get an invitation to join, and messages wait for anyone who's away.", .Fill, .Hug, caption) }
             if what is .VisibleTo { v.text_box("means", "While you appear offline, these people still see you online, and can buzz you. Everyone else sees you signed off.", .Fill, .Hug, caption) }
+            if what is .Forget { for i in 0..3 { v.col_ix(i, ui.Box {}) { mut v => v.text_box("means", pal.FORGET[i], .Fill, .Hug, caption) } } }
             if what is .Status { status_form(a, p, mut v) } else if what is .VisibleTo { visible_form(a, p, mut v) }
-            if !form && !(what is .Invite(_)) { v.text_field("answer", hint, a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c)) }
+            if !form && !(what is .Invite(_) | .Forget) { v.text_field("answer", hint, a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c)) }
             if picking {
                 picker(a, p, mut v)
                 v.text_field("others", "Others, by name or #, with commas", a.others, field_spec(p, mut v, a.others, true), |move c| Msg.OthersEdit(move c))

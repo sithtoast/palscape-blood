@@ -1,0 +1,13 @@
+/// The C functions. Callers give buffers of exactly the sizes in kem.c and dsa.c.
+namespace pq
+
+pub shareable extern service Native {
+    fn kem_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8], @ptr seed: [u8]) -> i32 = "palscape_kem_keypair";
+    fn kem_enc(@ptr mut ct: [u8], @ptr mut ss: [u8], @ptr pk: [u8], @ptr coins: [u8]) -> i32 = "palscape_kem_enc";
+    fn kem_dec(@ptr mut ss: [u8], @ptr ct: [u8], @ptr sk: [u8]) -> i32 = "palscape_kem_dec";
+    fn dsa_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8], @ptr seed: [u8]) -> i32 = "palscape_dsa_keypair";
+    fn dsa_sign(@ptr mut sig: [u8], m: [u8], @ptr rnd: [u8], @ptr sk: [u8]) -> i32 = "palscape_dsa_sign";
+    fn dsa_verify(@ptr sig: [u8], m: [u8], @ptr pk: [u8]) -> i32 = "palscape_dsa_verify";
+    fn protect(secret: [u8], mut out: [u8]) -> i64 = "palscape_protect";
+    fn unprotect(kept: [u8], mut out: [u8]) -> i64 = "palscape_unprotect";
+}

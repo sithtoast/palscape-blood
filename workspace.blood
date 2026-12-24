@@ -1,5 +1,5 @@
-/// `core` is the client, `terminal` and `window` draw it. `pkg` holds copies of Blood's own
+/// `core` is the client, `terminal` and `window` draw it. `pq` is the C part of its encryption. `pkg` holds copies of Blood's own
 /// packages (see vendor.sh).
 Workspace {
-    members: ["core", "terminal", "window", "pkg/**"]
+    members: ["core", "terminal", "window", "pq", "pkg/**"]
 }

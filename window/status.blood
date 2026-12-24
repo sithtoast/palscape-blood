@@ -101,6 +101,7 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(Line { text: "My Profile", msg: Msg.Info(s.me.clone()) })
     out.push(Line { text: "Show Me as Idle…", msg: Msg.Pop(Popup { win: .Main, of: .Idle, x: 44.0, y: 38.0 }) })
     out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
+    if s.is_device() { out.push(Line { text: "Remove This Computer…", msg: Msg.Ask(.Forget) }) }
     out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
     out
 }

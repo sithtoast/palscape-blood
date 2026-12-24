@@ -1,0 +1,217 @@
+/// A session between two devices: Signal's double ratchet with a key encapsulation where that has
+/// Diffie-Hellman (Palscape's docs/E2E.md, "The ratchet"). Each side takes a step at its first message
+/// after hearing a new ratchet key from the other, so they take turns.
+namespace pal
+
+/// How a session began. The first messages all carry it, until the other side answers.
+@derive(std.Json)
+pub struct Start {
+    signed: u32,
+    /// 0 when they had no one-time prekeys left.
+    once: u32,
+    ct1: str,
+    ct2: str = "",
+    signature: str,
+}
+
+/// The key of a message that hasn't come yet.
+@derive(std.Json)
+pub struct Skipped { chain: str, n: u32, key: str }
+
+/// Everything's base64. "" is not there yet.
+@derive(std.Json)
+pub struct Session {
+    /// Who started it. Both identities go into every message, theirs first.
+    ours: bool,
+    /// The chain it started with, to know a session that began again from a late message.
+    began: str,
+    root: str,
+    send_chain: str = "",
+    send_n: u32 = 0,
+    previous: u32 = 0,
+    send_kem: str = "",
+    start: Option<Start> = .None,
+    recv_chain: str = "",
+    recv_id: str = "",
+    recv_n: u32 = 0,
+    /// Our ratchet key's seed, and the newest of theirs.
+    our_key: str = "",
+    their_key: str = "",
+    /// We've heard a new key from them, so our next message takes a step.
+    step_next: bool = false,
+    skipped: Vec<Skipped> = [],
+}
+
+const MAX_SKIPPED: u64 = 1000
+
+/// An envelope, read. All before `sealed` is the header, which the encryption covers too.
+struct Envelope { start: Option<Start>, n: u32, previous: u32, kem: Vec<u8>, key: Vec<u8>, header: Vec<u8>, sealed: Vec<u8> }
+
+/// The next `n` bytes.
+priv fn take(d: Vec<u8>, mut at: u64, n: u64) -> Vec<u8> fails { Snag } {
+    if d.len() - at < n { fail .BadEnvelope }
+    let from: u64 = at
+    at += n
+    d[from..at].to_vec()
+}
+
+fn read_envelope(d: Vec<u8>) -> Envelope fails { Snag } {
+    let at: u64 = 0
+    let first: Vec<u8> = take(d, mut at, 2)?
+    // Every message belongs to a chain that began with a start or with a step, never both.
+    if first[0] != 1 || (first[1] != 1 && first[1] != 2) { fail .BadEnvelope }
+    let start: Option<Start> = .None
+    if first[1] == 1 {
+        let signed: u32 = u32_in(take(d, mut at, 4)?[..])
+        let once: u32 = u32_in(take(d, mut at, 4)?[..])
+        let ct1: str = b64(take(d, mut at, KEM_CIPHERTEXT)?[..])
+        let ct2: str = if once == 0 { "" } else { b64(take(d, mut at, KEM_CIPHERTEXT)?[..]) }
+        start = .Some(Start { signed, once, ct1, ct2, signature: b64(take(d, mut at, SIGNATURE)?[..]) })
+    }
+    let n: u32 = u32_in(take(d, mut at, 4)?[..])
+    let previous: u32 = u32_in(take(d, mut at, 4)?[..])
+    let kem: Vec<u8> = if first[1] == 2 { take(d, mut at, KEM_CIPHERTEXT)? } else { [] }
+    let key: Vec<u8> = take(d, mut at, KEM_PUBLIC)?
+    if d.len() - at < 16 { fail .BadEnvelope }
+    Envelope { start, n, previous, kem, key, header: d[0..at].to_vec(), sealed: d[at..].to_vec() }
+}
+
+/// What the signature on a start covers. `key` is the initiator's first ratchet key.
+priv fn start_signed(responder: [u8], s: Start, key: [u8]) -> Vec<u8> fails { Snag } {
+    let out: Vec<u8> = joined(START, responder)
+    append_u32(mut out, s.signed)
+    append_u32(mut out, s.once)
+    append(mut out, unb64(s.ct1)?[..])
+    append(mut out, unb64(s.ct2)?[..])
+    append(mut out, key)
+    out
+}
+
+/// Both identities, the initiator's first.
+priv fn Session.associated(s: Session, me: [u8], them: [u8]) -> Vec<u8> { if s.ours { joined(me, them) } else { joined(them, me) } }
+
+/// Starts a session with a device from the keys it published, once their signature checks out.
+fn initiate(me: Identity, d: DeviceKeys) -> Session needs { pq.Native, std.sys.Random } fails { Snag } {
+    let them: Vec<u8> = unb64(d.identity)?
+    let prekey: Vec<u8> = unb64(d.signed.key)?
+    let signature: Vec<u8> = unb64(d.signed.signature ?? "")?
+    if !signed_by(them[..], prekey_signed(d.signed.id, prekey[..])[..], signature[..]) { fail .BadSignature }
+    let (secrets, ct1) = encapsulate(prekey[..])?
+    let start = Start { signed: d.signed.id, once: 0, ct1: b64(ct1[..]), signature: "" }
+    if d.once is .Some(k) {
+        // Nobody signed this one. One the server made up would only teach it this second secret.
+        if k.id == 0 { fail .BadKey }
+        let (more, ct2) = encapsulate(unb64(k.key)?[..])?
+        append(mut secrets, more[..])
+        start.once = k.id
+        start.ct2 = b64(ct2[..])
+    }
+    let (root, chain) = start_keys(secrets[..], me.public[..], them[..])?
+    let seed: Vec<u8> = random(32)?
+    start.signature = b64(me.sign(start_signed(them[..], start, kem_public(seed[..])?[..])?[..])?[..])
+    Session { ours: true, began: chain_id(ct1[..]), root: b64(root[..]), send_chain: b64(chain[..]), start: .Some(start), our_key: b64(seed[..]) }
+}
+
+/// Answers a start, with the seeds of the prekeys it used. The first message still has to be read.
+fn respond(me: Identity, them: [u8], e: Envelope, signed: str, once: str) -> Session needs { pq.Native } fails { Snag } {
+    let .Some(start) = e.start else { fail .NoSession }
+    if !signed_by(them, start_signed(me.public[..], start, e.key[..])?[..], unb64(start.signature)?[..]) { fail .BadSignature }
+    let ct1: Vec<u8> = unb64(start.ct1)?
+    let secrets: Vec<u8> = decapsulate(unb64(signed)?[..], ct1[..])?
+    if start.once != 0 { append(mut secrets, decapsulate(unb64(once)?[..], unb64(start.ct2)?[..])?[..]) }
+    let (root, chain) = start_keys(secrets[..], them, me.public[..])?
+    let began: str = chain_id(ct1[..])
+    Session { ours: false, began: began.clone(), root: b64(root[..]), recv_chain: b64(chain[..]), recv_id: began }
+}
+
+/// The envelope for the next message.
+fn Session.encrypt(mut s: Session, me: [u8], them: [u8], plain: [u8]) -> Vec<u8> needs { pq.Native, std.sys.Random } fails { Snag } {
+    if s.step_next {
+        let (secret, sent) = encapsulate(unb64(s.their_key)?[..])?
+        let (root, chain) = turn(unb64(s.root)?[..], secret[..])?
+        s.root = b64(root[..])
+        s.send_chain = b64(chain[..])
+        s.previous = s.send_n
+        s.send_n = 0
+        s.send_kem = b64(sent[..])
+        s.our_key = b64(random(32)?[..])
+        s.step_next = false
+    }
+    if s.send_chain.len() == 0 || s.our_key.len() == 0 { fail .NoSession }
+    let out: Vec<u8> = [1u8, if s.start is .Some(_) { 1u8 } else { 2u8 }]
+    if s.start is .Some(t) {
+        append_u32(mut out, t.signed)
+        append_u32(mut out, t.once)
+        append(mut out, unb64(t.ct1)?[..])
+        append(mut out, unb64(t.ct2)?[..])
+        append(mut out, unb64(t.signature)?[..])
+    }
+    append_u32(mut out, s.send_n)
+    append_u32(mut out, s.previous)
+    append(mut out, unb64(s.send_kem)?[..])
+    append(mut out, kem_public(unb64(s.our_key)?[..])?[..])
+    let (next, key) = step(unb64(s.send_chain)?[..])
+    let sealed: Vec<u8> = seal_with(key[..], joined(s.associated(me, them)[..], out[..])[..], plain)?
+    s.send_chain = b64(next[..])
+    s.send_n += 1
+    append(mut out, sealed[..])
+    out
+}
+
+/// Reads a message, giving the session as it is after. The one it was stays good if this fails.
+fn Session.decrypt(was: Session, me: [u8], them: [u8], e: Envelope) -> (Session, Vec<u8>) needs { pq.Native } fails { Snag } {
+    let s: Session = was.clone()
+    let aad: Vec<u8> = joined(s.associated(me, them)[..], e.header[..])
+    let id: str = match e.start { .Some(t) => chain_id(unb64(t.ct1)?[..]), .None => chain_id(e.kem[..]) }
+    // Only the one who answered hears the chain that started it.
+    if e.start is .Some(_) && (s.ours || id != s.began) { fail .NoSession }
+    for i in 0..s.skipped.len() {
+        if s.skipped[i].chain != id || s.skipped[i].n != e.n { continue }
+        let plain: Vec<u8> = unseal_with(unb64(s.skipped[i].key)?[..], aad[..], e.sealed[..])?
+        let _ = s.skipped.try_remove(i)
+        s.answered()
+        return (s, plain)
+    }
+    if id != s.recv_id {
+        // They took a step, to our newest key.
+        if e.kem.len() == 0 || s.our_key.len() == 0 { fail .CannotDecrypt }
+        s.skip_to(e.previous)?
+        let secret: Vec<u8> = decapsulate(unb64(s.our_key)?[..], e.kem[..])?
+        let (root, chain) = turn(unb64(s.root)?[..], secret[..])?
+        s.root = b64(root[..])
+        s.recv_chain = b64(chain[..])
+        s.recv_id = id
+        s.recv_n = 0
+        s.their_key = b64(e.key[..])
+        s.step_next = true
+    } else if s.their_key.len() == 0 {
+        s.their_key = b64(e.key[..])
+        s.step_next = true
+    }
+    if e.n < s.recv_n { fail .CannotDecrypt }
+    s.skip_to(e.n)?
+    let (next, key) = step(unb64(s.recv_chain)?[..])
+    let plain: Vec<u8> = unseal_with(key[..], aad[..], e.sealed[..])?
+    s.recv_chain = b64(next[..])
+    s.recv_n = e.n + 1
+    s.answered()
+    (s, plain)
+}
+
+/// They have our messages, so they don't need the start any more.
+priv fn Session.answered(mut s: Session) { if s.recv_id.len() > 0 && s.recv_id != s.began { s.start = .None } }
+
+/// Keeps the keys of the messages before number `n` on the chain we're reading.
+priv fn Session.skip_to(mut s: Session, n: u32) fails { Snag } {
+    if s.recv_chain.len() == 0 || n <= s.recv_n { return }
+    if (n - s.recv_n).to_u64() > MAX_SKIPPED { fail .TooManySkipped }
+    let chain: Vec<u8> = unb64(s.recv_chain)?
+    while s.recv_n < n {
+        let (next, key) = step(chain[..])
+        s.skipped.push(Skipped { chain: s.recv_id.clone(), n: s.recv_n, key: b64(key[..]) })
+        chain = next
+        s.recv_n += 1
+    }
+    s.recv_chain = b64(chain[..])
+    while s.skipped.len() > MAX_SKIPPED { let _ = s.skipped.try_remove(0) }
+}

@@ -1,0 +1,13 @@
+/// `pq`: the parts of end-to-end encryption Blood doesn't have. ML-KEM-768 and ML-DSA-65 come from the
+/// pq-code-package project's C libraries, which vendor.sh puts in pkg/.
+Package {
+    name: "pq"
+    ffi: Ffi {
+        symbols: [
+            "palscape_kem_keypair", "palscape_kem_enc", "palscape_kem_dec", "palscape_dsa_keypair", "palscape_dsa_sign",
+            "palscape_dsa_verify", "palscape_protect", "palscape_unprotect",
+        ]
+        common: Link { c_sources: ["kem.c", "dsa.c", "protect.c"] }
+        windows: Link { libs: ["crypt32"] }
+    }
+}

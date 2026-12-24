@@ -1,0 +1,199 @@
+/// This computer as an end-to-end encryption device: its keys, its sessions with other devices, and the
+/// identities it has seen for them. vault.blood keeps it, sealed.blood says when it does what.
+namespace pal
+
+@derive(std.Json)
+pub struct Prekey { id: u32, seed: str, made: u64 }
+
+/// Another device: its identity as we first saw it, and the session we send with.
+@derive(std.Json)
+pub struct Peer {
+    account: u64,
+    device: str,
+    name: str,
+    identity: str,
+    session: Option<Session> = .None,
+    /// One they began while ours was still on its way to them. The other apps drop their own for the one
+    /// that arrives, so we go on sending with ours, and only read with theirs.
+    crossed: Option<Session> = .None,
+}
+
+@derive(std.Json)
+pub struct Device {
+    id: str,
+    /// The identity's two seeds.
+    classical: str,
+    quantum: str,
+    signed: Vec<Prekey> = [],
+    once: Vec<Prekey> = [],
+    next: u32 = 1,
+    /// The server has had every one-time prekey up to this one. It gives each out once, so it must never
+    /// get one again: whoever got it second would be using a key we've thrown away.
+    published: u32 = 0,
+    peers: Vec<Peer> = [],
+    /// Whose devices we've looked at, so the first look isn't news and later ones are.
+    looked: Vec<u64> = [],
+    /// Accounts that had devices and then none. The next IM to one waits for a second look.
+    wary: Vec<u64> = [],
+    /// Devices that joined our own account and that nobody has said are ours.
+    strange: Vec<str> = [],
+}
+
+pub enum Change { Added(str), Changed(str), Removed(str) }
+
+priv const DAY: u64 = 86400000
+/// A signed prekey is used for a week, and answers late starts for a month.
+priv const SIGNED_DAYS: u64 = 7
+priv const OLD_DAYS: u64 = 30
+const ONCE_BATCH: u64 = 50
+/// The server keeps 100. Some more of ours may still be on their way back to us.
+priv const ONCE_KEPT: u64 = 200
+
+fn new_device(now: u64) -> Device needs { std.sys.Random } fails { Snag } {
+    let hex: str = std.enc.hex_32(std.crypto.sha256(random(32)?[..]))
+    let id: str = hex[0..32].clone()
+    let d = Device { id, classical: b64(random(32)?[..]), quantum: b64(random(32)?[..]) }
+    let _ = d.rotate(now)?
+    d.more_prekeys(ONCE_BATCH, now)?
+    d
+}
+
+fn Device.identity(d: Device) -> Identity needs { pq.Native } fails { Snag } { identity_from(unb64(d.classical)?[..], unb64(d.quantum)?[..])? }
+
+priv fn Device.prekey(mut d: Device, now: u64) -> Prekey needs { std.sys.Random } fails { Snag } {
+    let id: u32 = d.next
+    d.next += 1
+    Prekey { id, seed: b64(random(32)?[..]), made: now }
+}
+
+/// Whether the signed prekey is due for a new one.
+fn Device.stale(d: Device, now: u64) -> bool { let n: u64 = d.signed.len(); n == 0 || now > d.signed[n - 1].made + SIGNED_DAYS * DAY }
+
+/// Makes a new signed prekey when it's time, and forgets the ones too old to matter.
+fn Device.rotate(mut d: Device, now: u64) -> bool needs { std.sys.Random } fails { Snag } {
+    if !d.stale(now) { return false }
+    let fresh: Prekey = d.prekey(now)?
+    d.signed = [p.clone() for p in d.signed if now <= p.made + OLD_DAYS * DAY]
+    d.signed.push(fresh)
+    true
+}
+
+fn Device.more_prekeys(mut d: Device, n: u64, now: u64) needs { std.sys.Random } fails { Snag } {
+    for _ in 0..n { let p: Prekey = d.prekey(now)?; d.once.push(p) }
+    while d.once.len() > ONCE_KEPT { let _ = d.once.try_remove(0) }
+}
+
+/// What to publish: who we are, the signed prekey, and the one-time prekeys the server hasn't had.
+fn Device.publication(d: Device, me: Identity, name: str, platform: str) -> Publish needs { pq.Native, std.sys.Random } fails { Snag } {
+    let s: Prekey = d.signed[d.signed.len() - 1].clone()
+    let key: Vec<u8> = kem_public(unb64(s.seed)?[..])?
+    let signature: Vec<u8> = me.sign(prekey_signed(s.id, key[..])[..])?
+    let once: Vec<PublicKey> = [PublicKey { id: p.id, key: b64(kem_public(unb64(p.seed)?[..])?[..]) } for p in d.once if p.id > d.published]
+    Publish {
+        device: d.id.clone(), name: name.clone(), platform: platform.clone(), identity: b64(me.public[..]),
+        signed: PublicKey { id: s.id, key: b64(key[..]), signature: .Some(b64(signature[..])) }, once,
+    }
+}
+
+// ── other devices ───────────────────────────────────────────────────────────────────────────
+
+fn Device.peer_at(d: Device, account: u64, device: str) -> Option<u64> {
+    for i in 0..d.peers.len() { if d.peers[i].account == account && d.peers[i].device == device { break .Some(i) } } else { .None }
+}
+
+/// Brings what we know of an account's devices up to date, and says what's different. A device that comes
+/// back with another identity starts over.
+fn Device.update(mut d: Device, account: u64, now_has: Vec<DeviceKeys>) -> Vec<Change> {
+    let first: bool = !d.looked.contains(account)
+    if first { d.looked.push(account) }
+    let changes: Vec<Change> = []
+    let kept: Vec<Peer> = []
+    for p in d.peers {
+        if p.account == account && !now_has.view_of().any(|k| k.device == p.device) { changes.push(Change.Removed(p.name.clone())) } else { kept.push(p.clone()) }
+    }
+    d.peers = kept
+    for k in now_has {
+        if k.device == d.id { continue }
+        let fresh = Peer { account, device: k.device.clone(), name: k.name.clone(), identity: k.identity.clone() }
+        match d.peer_at(account, k.device) {
+            .Some(i) => if d.peers[i].identity != k.identity { d.peers[i] = fresh; changes.push(Change.Changed(k.name.clone())) } else { d.peers[i].name = k.name.clone() },
+            .None => { d.peers.push(fresh); changes.push(Change.Added(k.name.clone())) },
+        }
+    }
+    if first { [] } else { changes }
+}
+
+/// Starts new sessions with everyone: they may have forgotten this device and their half of the old ones.
+/// Those can still be read with, in case they haven't.
+fn Device.restart(mut d: Device) {
+    for i in 0..d.peers.len() { if d.peers[i].session is .Some(_) { d.peers[i].crossed = d.peers[i].session.clone(); d.peers[i].session = .None } }
+}
+
+// ── messages ────────────────────────────────────────────────────────────────────────────────
+
+/// Encrypts one IM for each device, starting sessions where there are none. `update` has seen them all.
+fn Device.seal_im(mut d: Device, me: Identity, payload: str, to: str, devices: Vec<(u64, DeviceKeys)>) -> SendSealed needs { pq.Native, std.sys.Random } fails { Snag } {
+    let sealed: Sealed = seal_body(payload)?
+    let envelopes: Vec<EnvelopeFor> = []
+    for (account, k) in devices {
+        if k.device == d.id { continue }
+        let .Some(i) = d.peer_at(account, k.device) else { fail .NoSession }
+        if d.peers[i].identity != k.identity { fail .BadKey }
+        let s: Session = match d.peers[i].session { .Some(old) => old.clone(), .None => initiate(me, k)? }
+        let data: Vec<u8> = s.encrypt(me.public[..], unb64(k.identity)?[..], sealed.key[..])?
+        d.peers[i].session = .Some(s)
+        envelopes.push(EnvelopeFor { device: k.device.clone(), data: b64(data[..]) })
+    }
+    SendSealed { to: to.clone(), body: b64(sealed.body[..]), commitment: b64(sealed.commitment[..]), envelopes }
+}
+
+/// Opens an IM sent to this device. Nothing changes when it can't be. A device we don't know is `NoSession`.
+fn Device.open_im(mut d: Device, me: Identity, m: SealedIm) -> Payload needs { pq.Native } fails { Snag } {
+    let e: Envelope = read_envelope(unb64(m.envelope)?)?
+    let .Some(i) = d.peer_at(m.from_number, m.from_device) else { fail .NoSession }
+    let them: Vec<u8> = unb64(d.peers[i].identity)?
+    let main: Option<Session> = d.peers[i].session.clone()
+    let crossed: Option<Session> = d.peers[i].crossed.clone()
+    let body: Vec<u8> = unb64(m.body)?
+    let commitment: Vec<u8> = unb64(m.commitment)?
+    if e.start is .Some(t) {
+        let id: str = chain_id(unb64(t.ct1)?[..])
+        if main is .Some(s) && !s.ours && s.began == id {
+            let (after, p) = read_with(s, me, them, e, body, commitment)?
+            d.peers[i].session = .Some(after)
+            return p
+        }
+        if crossed is .Some(s) && s.began == id {
+            let (after, p) = read_with(s, me, them, e, body, commitment)?
+            d.peers[i].crossed = .Some(after)
+            return p
+        }
+        let once: str = if t.once == 0 { "" } else { seed_of(d.once, t.once)? }
+        let (after, p) = read_with(respond(me, them[..], e, seed_of(d.signed, t.signed)?, once)?, me, them, e, body, commitment)?
+        let waiting: bool = main is .Some(s) && s.ours && s.start is .Some(_)
+        if waiting { d.peers[i].crossed = .Some(after) } else { d.peers[i].session = .Some(after); d.peers[i].crossed = .None }
+        if t.once != 0 { d.once = [k.clone() for k in d.once if k.id != t.once] }
+        return p
+    }
+    if main is .None && crossed is .Some(s) {
+        let (after, p) = read_with(s, me, them, e, body, commitment)?
+        d.peers[i].crossed = .Some(after)
+        return p
+    }
+    let .Some(s) = main else { fail .NoSession }
+    let (after, p) = read_with(s, me, them, e, body, commitment)?
+    d.peers[i].session = .Some(after)
+    p
+}
+
+priv fn read_with(s: Session, me: Identity, them: Vec<u8>, e: Envelope, body: Vec<u8>, commitment: Vec<u8>) -> (Session, Payload) needs { pq.Native } fails { Snag } {
+    let (after, key) = s.decrypt(me.public[..], them[..], e)?
+    let plain: Vec<u8> = open_body(key[..], body[..], commitment[..])?
+    let p: Payload = try { std.json.Cursor.new(plain[..]).decode<Payload>()? } catch { std.json.Bad { .. } => fail Snag.CannotDecrypt }
+    (after, p)
+}
+
+priv fn seed_of(keys: Vec<Prekey>, id: u32) -> str fails { Snag } {
+    for k in keys { if k.id == id { return k.seed.clone() } }
+    fail .UnknownPrekey
+}

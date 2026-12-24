@@ -96,14 +96,16 @@ fn give_up_waiting(mut s: State) {
         let .Some(why) = s.pending.remove(id) else { continue }
         match why {
             .Im { chat, text } => s.unsure.push(Unsure { chat: chat.clone(), text: text.clone() }),
+            .Sealed { to, text, .. } => { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent (\"$text\"): $MAYBE_LOST") },
             .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
             .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
-            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status => on_fault(mut s, late, why),
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) => on_fault(mut s, late, why),
             .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
-            .Quiet | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed => (),
+            .Quiet | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
         }
     }
+    sealed_dropped(mut s)
     s.outbox.clear()
     for i in 0..s.chats.len() { s.chats[i].typers = []; s.chats[i].told = false }
 }
@@ -118,7 +120,7 @@ fn refuse(mut s: State, message: str, why: Pending) {
         if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         return
     }
-    for m in ["typing", "groupChatTyping", "markGroupChatRead", "getStats", "setStatus", "move", "ackOffline", "signOff"] { if m == message { return } }
+    for m in ["typing", "groupChatTyping", "markGroupChatRead", "getStats", "setStatus", "move", "ackOffline", "ackEncrypted", "signOff"] { if m == message { return } }
     on_fault(mut s, Refusal { message: NOT_CONNECTED, code: "notConnected" }, why)
 }
 

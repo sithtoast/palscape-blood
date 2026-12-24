@@ -9,7 +9,11 @@ pub enum ChatKind { Im, Room, Group }
 pub enum LineKind { Mine, Theirs, Auto, Buzz, Note }
 
 /// A group chat's lines keep the server's id and order. A note there takes the order of the line before it.
-pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0 }
+/// `late` marks an IM that waited for us to sign on.
+pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0, late: bool = false }
+
+/// Said under a late one.
+pub const LATE: str = "Sent while you were offline"
 
 /// Someone in a room: where they stand, and what's in the balloon over their head.
 pub struct Person {
@@ -139,6 +143,16 @@ pub enum Pending {
     Buzz { chat: str },
     /// A change to how others see us. The answer is said in a note.
     Status,
+    /// Our keys, with this many one-time prekeys the server hadn't had.
+    Publish { fresh: u64 },
+    /// The devices of `who`, a screen name or a number.
+    Keys { who: str },
+    /// An encrypted IM, to the account with that number.
+    Sealed { to: str, text: str, number: u64 },
+    /// Taking this computer off the account.
+    Forget,
+    /// Taking another device off it, by name.
+    Oust(str),
     Quiet,
 }
 
@@ -220,6 +234,7 @@ pub struct State {
     idle_after: u64 = IDLE_AFTER,
     /// How many times anyone buzzed us, ever.
     buzzes: u64 = 0,
+    sealing: Sealing = Sealing {},
 }
 
 pub fn State.new() -> State {
@@ -245,7 +260,7 @@ priv fn send(mut s: State, message: str, body: str, move why: Pending) {
 pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str> = .None) {
     let id: u64 = take_id(mut s)
     s.pending.insert(id, .Quiet)
-    s.outbox.push(sign_on_line(id, name, password, avatar, s.device))
+    s.outbox.push(sign_on_line(id, name, password, avatar, s.device, s.sealing.able))
 }
 
 /// Adds a note to conversation `i`.
@@ -333,6 +348,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.custom = .None
             s.invisible = false
             s.visible_to = []
+            sealed_welcome(mut s, w)
             if s.cut() { returned(mut s); return }
             s.im_at = s.now
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
@@ -343,12 +359,12 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Fault(e) => on_fault(mut s, e, why),
         .Buddies(list) => { s.buddies = list; sort_buddies(mut s) },
         .Presence(p) => on_presence(mut s, move p),
-        .Im(m) => on_im(mut s, m),
+        .Im(m) => on_im(mut s, m, false),
         .OfflineMessages(list) => {
             let ids: Vec<str> = []
             for m in list {
                 ids.push(m.id.clone())
-                on_im(mut s, m)
+                on_im(mut s, m, true)
             }
             let body: str = std.json.encode(AckOffline { ids })
             send(mut s, "ackOffline", body, .Quiet)
@@ -403,7 +419,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             leave_people(mut s.chats[i].people, l.name)
             note_in(mut s, i, "${l.name} left.")
         },
-        .Sent(r) => if why is .Im { chat, text } {
+        .Sent(r) => if why is .Sealed { to, text, number } { on_letter_sent(mut s, to, text, number, r) } else if why is .Im { chat, text } {
             let i: u64 = open_chat(mut s, .Im, chat)
             let me: str = s.me.clone()
             s.im_at = std.num.max(s.im_at, r.at)
@@ -512,6 +528,11 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.avatar = to.clone()
             for i in 0..s.infos.len() { if s.infos[i].profile is .Some(p) && same_name(p.name, me) { s.infos[i].profile = .Some(Profile { avatar: to.clone(), ..p.clone() }) } }
             for c in 1..s.chats.len() { for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, me) { s.chats[c].people[w].avatar = to.clone() } } }
+        } else if why is .Oust(_) {
+            ousted(mut s)
+        } else if why is .Forget {
+            s.sealing.erase = true
+            s.sealing.work = true
         } else if why is .Leave { room } {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         } else if why is .Buzz { chat } {
@@ -521,6 +542,11 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Buzz(b) => on_buzz(mut s, b),
         .Custom(c) => on_custom(mut s, c, why is .Status),
         .Hiding(h) => on_hiding(mut s, h, why is .Status),
+        .Published(p) => on_published(mut s, p, why),
+        .Keys(k) => on_keys(mut s, k, why),
+        .DevicesChanged(d) => on_devices_changed(mut s, d),
+        .Sealed(list, live) => on_sealed(mut s, list, live),
+        .Host(h) => s.sealing.host = h.name.clone(),
         .Unknown(_) => (),
     }
 }
@@ -563,6 +589,14 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         },
         .Info { id } => for i in 0..s.infos.len() { if s.infos[i].id == id { s.infos[i].trouble = e.message.clone() } },
         .Rejoin { room } => if s.find_chat(.Room, room) is .Some(i) { s.chats[i].people = []; note_in(mut s, i, "You're not in this room any more: ${e.message}") },
+        // It's off already: another device did it.
+        .Forget if e.code == "badRequest" => { s.sealing.erase = true; s.sealing.work = true },
+        .Oust(_) if e.code == "badRequest" => ousted(mut s),
+        .Oust(name) => { s.sealing.ousting = []; s.sealing.work = true; s.alert = "$name is still on your account: ${e.message}"; say(mut s, s.alert.clone()) },
+        .Forget => { s.alert = "This computer is still on your account: ${e.message}"; s.note(s.alert.clone()) },
+        .Publish { .. } => sealing_off(mut s, e.message),
+        .Keys { who } => on_keys_fault(mut s, who, e),
+        .Sealed { to, text, .. } => on_letter_fault(mut s, to, text, e),
         .Missed => own_up(mut s, "the connection dropped, so it may not have arrived."),
         // Not in it any more, so there's nothing to wait for.
         .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
@@ -573,14 +607,14 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
     }
 }
 
-priv fn on_im(mut s: State, m: Im) {
+priv fn on_im(mut s: State, m: Im, late: bool) {
     // It can come twice: live or as an offline message, and again when we catch up.
     if m.id.len() > 0 && !s.seen.insert(m.id.clone()) { return }
     s.im_at = std.num.max(s.im_at, m.at)
     let i: u64 = open_chat(mut s, .Im, m.from)
     heard_typing(mut s, i, m.from, false)
     let kind: LineKind = if m.auto_response == .Some(true) { .Auto } else { .Theirs }
-    add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at })
+    add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at, late })
 }
 
 priv fn on_presence(mut s: State, move p: Presence) {
@@ -639,6 +673,7 @@ pub fn State.submit(mut s: State, typed: str) {
 }
 
 priv fn send_im(mut s: State, to: str, text: str) {
+    if sealed_letter(mut s, to, text) { return }
     let body: str = std.json.encode(SendIm { to: to.clone(), text: text.clone() })
     send(mut s, "im", body, .Im { chat: to.clone(), text: text.clone() })
 }
@@ -779,7 +814,7 @@ priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
 pub fn State.look_at(mut s: State, i: u64) {
     s.chats[i].unread = 0
     if s.cut() { return }
-    if s.chats[i].kind is .Im { ask_past(mut s, i) }
+    if s.chats[i].kind is .Im { ask_past(mut s, i); sealed_look(mut s, i) }
     if !(s.chats[i].kind is .Group) { return }
     let chat: str = s.chats[i].group.id.clone()
     if !s.chats[i].group.loaded {
@@ -1120,6 +1155,12 @@ priv fn command(mut s: State, t: str) {
         for h in HELP { s.note(h.clone()) }
         return
     }
+    if word == "/device" {
+        match std.text.lower(rest) { "yes" => s.own_device(true), "no" => s.own_device(false), _ => s.note("/device yes says the new device on your account is yours. /device no takes it off.") }
+        return
+    }
+    if word == "/forget" { if std.text.lower(rest) == "yes" { s.forget() } else { for h in FORGET { s.note(h.clone()) } }; return }
+    if word == "/safety" { safety_command(mut s, rest); return }
     if word == "/me" { s.note("Say what you're doing, for example: /me waves"); return }
     if word == "/rooms" { send(mut s, "listRooms", "{}", .Quiet); return }
     if word == "/away" {
@@ -1180,7 +1221,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 19] = [
+priv const HELP: [str; 21] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room  /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1189,6 +1230,8 @@ priv const HELP: [str; 19] = [
     "/invite NAME  ask someone in       /name NAME    /mute    /who",
     "/add NAME     add a buddy          /remove NAME  remove one",
     "/move NAME to GROUP   put a buddy in another group",
+    "/safety NAME  whether your IMs are encrypted, and the number to compare",
+    "/forget       take this computer off your account",
     "/info NAME    read a profile       /block NAME   /unblock NAME",
     "/profile      your own             /profile help   how to change it",
     "/rename NAME  your screen name     /avatar EMOJI   your emoji",

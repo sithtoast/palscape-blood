@@ -9,6 +9,22 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.7.0] - 2026-12-24
+
+### Added
+- **Encrypted IMs** (both). IMs are encrypted end to end with anyone whose app can decrypt them, Palscape's own
+  included, and what was sent while you were off is too. The lock over an IM, or `/safety` in the terminal, says
+  whether they are and shows the safety number to compare. Nobody has audited this: don't rely on it.
+  - Signing on adds this computer to your account's devices, which your buddies' apps mention.
+  - You're told when someone's devices change.
+  - When a device joins your own account, it asks whether it's yours. **Remove It**, or `/device no` in the terminal,
+    takes it off. It asks again at each sign-on until you answer.
+  - If someone who could decrypt suddenly can't, the next IM isn't sent until you send it again.
+  - The keys, and the encrypted IMs of the last 7 days, are kept on this computer.
+- **IMs that waited say so** (both): "Sent while you were offline", encrypted or not.
+- **Remove This Computer** (both), in the menu under your name or `/forget` in the terminal: takes this computer off
+  your account's devices, deletes its keys and the encrypted IMs kept here, and signs you off. It asks first.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

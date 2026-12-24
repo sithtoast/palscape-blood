@@ -1,0 +1,156 @@
+/// Where this computer keeps its end-to-end encryption keys and the encrypted IMs it has read: beside the
+/// settings, for each account on each server. Everything is sealed with a key of its own. Windows keeps
+/// that one so only your Windows account can read it. On Linux it's in a file only you may open, so
+/// there the sealing adds little: whoever can read your files can read these.
+namespace pal
+
+/// The files of one account, for as long as nobody else may touch them. A session that moved in two
+/// programs at once would be ruined, so each change loads it fresh and saves it.
+struct Vault { at: str, name: str, key: Vec<u8>, lock: std.os.Fd }
+
+/// Why the files can't be used.
+struct VaultError { why: str }
+
+priv fn trouble(e: std.sys.IoError) -> VaultError { VaultError { why: std.text.show(e.kind) } }
+
+/// The folder for keys, made if it isn't there.
+priv fn keys_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some((home, ours)) = settings_dir() else { return .None }
+    let keys: str = if std.os.target() is .Windows { "$ours\\Keys" } else { "$ours/keys" }
+    for (d, mode) in [(home, 0o755u32), (ours, 0o755), (keys.clone(), 0o700)] { try { std.sys.Fs.create_dir_mode(d, mode)? } catch { std.sys.IoError { .. } => () } }
+    let there: bool = try { std.sys.Fs.exists(keys)? } catch { std.sys.IoError { .. } => false }
+    if there { .Some(keys) } else { .None }
+}
+
+/// Whether this computer can be an encryption device. If it can't, the server shouldn't think so.
+pub fn can_keep_keys() -> bool needs { std.sys.Env, std.sys.Fs } { keys_dir() is .Some(_) }
+
+/// "10002@palscape.chat_5190"
+fn vault_name(account: u64, place: str) -> str {
+    let letters: Vec<u8> = joined(std.text.lower(place), "")
+    let safe: Vec<u8> = [if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' { b } else { '_' } for b in letters]
+    "$account@${std.text.from_utf8_lossy(safe[..])}"
+}
+
+fn open_vault(account: u64, place: str) -> Vault needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let .Some(dir) = keys_dir() else { fail VaultError { why: "there's no folder to keep them in" } }
+    let name: str = vault_name(account, place)
+    let at: str = if std.os.target() is .Windows { "$dir\\$name" } else { "$dir/$name" }
+    let lock: std.os.Fd = try { std.sys.Fs.open("$at.lock", std.sys.OpenHow.ReadWriteCreateNoFollow)? } catch { e => fail trouble(e) }
+    let key: Result<Vec<u8>, VaultError> = try { std.sys.Fs.lock(lock, .Exclusive)?; .Ok(vault_key(at)?) } catch {
+        std.sys.IoError { .. } => .Err(VaultError { why: "another program is using them" }),
+        VaultError { why } => .Err(VaultError { why }),
+    }
+    match key {
+        .Ok(k) => Vault { at, name, key: k, lock },
+        .Err(e) => { std.sys.Fs.close_quiet(move lock); fail e },
+    }
+}
+
+fn Vault.close(move v: Vault) needs { std.sys.Fs } { let Vault { lock, .. } = v; std.sys.Fs.close_quiet(move lock) }
+
+/// Deletes everything kept for an account here. False when something is still there.
+fn erase_vault(account: u64, place: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = keys_dir() else { return true }
+    let name: str = vault_name(account, place)
+    let at: str = if std.os.target() is .Windows { "$dir\\$name" } else { "$dir/$name" }
+    let lock: std.os.Fd = try { std.sys.Fs.open("$at.lock", std.sys.OpenHow.ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return false }
+    let clean: bool = try { std.sys.Fs.lock(lock, .Exclusive)?; true } catch { std.sys.IoError { .. } => false }
+    // The key first: without it the others can't be read.
+    if clean { for kind in ["key", "key.broken", "device", "device.broken", "read", "read.broken"] { if !erased("$at.$kind") { clean = false } } }
+    std.sys.Fs.close_quiet(move lock)
+    clean && erased("$at.lock")
+}
+
+priv fn erased(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.remove(path)?; true } catch { e => e.kind is .NotFound } }
+
+/// The key the files are sealed with, made the first time.
+priv fn vault_key(at: str) -> Vec<u8> needs { pq.Native, std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let room: Vec<u8> = Vec.filled(1024, 0u8)
+    let kept: Option<Vec<u8>> = read_file("$at.key")?
+    if kept is .Some(blob) {
+        let n: i64 = pq.Native.unprotect(blob[..], mut room[..])
+        if n == 32 { return room[0..32].to_vec() }
+        // Windows won't give it back, as when the files came from another account. What it sealed is lost.
+        set_aside("$at.key")
+    }
+    let key: Vec<u8> = try { random(32)? } catch { _ => fail VaultError { why: "the system gave no random bytes" } }
+    let n: i64 = pq.Native.protect(key[..], mut room[..])
+    if n <= 0 { fail VaultError { why: "Windows couldn't protect them" } }
+    write_file("$at.key", room[0..n.to_u64()], true)?
+    key
+}
+
+/// What's in one of the files, or nothing when it isn't there. One that can't be read is put aside.
+fn Vault.load(v: Vault, kind: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { VaultError } {
+    let .Some(sealed) = read_file("${v.at}.$kind")? else { return .None }
+    if sealed.len() > 12 {
+        let plain: Option<Vec<u8>> = try { .Some(unseal(v.key[..], sealed[0..12], "${v.name}.$kind", sealed[12..])?) } catch { _ => .None }
+        if plain is .Some(_) { return plain }
+    }
+    set_aside("${v.at}.$kind")
+    .None
+}
+
+/// `surely` waits until it's on the disk. A session that went back in time would use a key twice.
+fn Vault.save(v: Vault, kind: str, plain: [u8], surely: bool) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let sealed: Vec<u8> = try {
+        let nonce: Vec<u8> = random(12)?
+        joined(nonce[..], seal(v.key[..], nonce[..], "${v.name}.$kind", plain)?[..])
+    } catch { _ => fail VaultError { why: "the system gave no random bytes" } }
+    write_file("${v.at}.$kind", sealed[..], surely)?
+}
+
+priv fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { VaultError } {
+    try { .Some(std.sys.Fs.read(path)?) } catch { e => if e.kind is .NotFound { .None } else { fail trouble(e) } }
+}
+
+/// Only its owner may open it.
+priv fn write_file(path: str, bytes: [u8], surely: bool) needs { std.sys.Fs } fails { VaultError } {
+    let f = try { std.sys.AtomicFile.create(path, 0o600)? } catch { e => fail trouble(e) }
+    let wrote: Option<VaultError> = try { f.write_all(bytes)?; .None } catch { e => .Some(trouble(e)) }
+    if wrote is .Some(e) { std.sys.AtomicFile.abort(move f); fail e }
+    try { if surely { std.sys.AtomicFile.commit_durable(move f, .Stable)? } else { std.sys.AtomicFile.commit(move f)? } } catch { e => fail trouble(e) }
+}
+
+/// Out of the way, but not gone.
+priv fn set_aside(path: str) needs { std.sys.Fs } { try { std.sys.Fs.rename(path, "$path.broken")? } catch { std.sys.IoError { .. } => () } }
+
+// ── what's in them ──────────────────────────────────────────────────────────────────────────
+
+/// An encrypted IM this computer read or sent. The server can't give these back.
+@derive(std.Json)
+pub struct Kept { id: str, at: u64, with: str, number: u64, mine: bool, text: str }
+
+@derive(std.Json)
+struct Reading { list: Vec<Kept> = [] }
+
+/// As long as the server keeps the others.
+const KEEP_DAYS: u64 = 7
+
+/// The device, and whether it's new here.
+fn Vault.device(v: Vault, now: u64) -> (Device, bool) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    if v.load("device")? is .Some(text) {
+        let old: Option<Device> = try { .Some(std.json.Cursor.new(text[..]).decode<Device>()?) } catch { std.json.Bad { .. } => .None }
+        if old is .Some(d) { return (d, false) }
+        set_aside("${v.at}.device")
+    }
+    (try { new_device(now)? } catch { _ => fail VaultError { why: "the system gave no random bytes" } }, true)
+}
+
+fn Vault.save_device(v: Vault, d: Device) needs { std.sys.Fs, std.sys.Random } fails { VaultError } { let text: str = std.json.encode(d); v.save("device", text, true)? }
+
+fn Vault.reading(v: Vault, now: u64) -> Vec<Kept> needs { std.sys.Fs } fails { VaultError } {
+    let .Some(text) = v.load("read")? else { return [] }
+    let all: Reading = try { std.json.Cursor.new(text[..]).decode<Reading>()? } catch { std.json.Bad { .. } => return [] }
+    [k.clone() for k in all.list if k.at + KEEP_DAYS * DAY > now]
+}
+
+/// Adds to them. The oldest go.
+fn Vault.keep(v: Vault, more: Vec<Kept>, now: u64) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    if more.len() == 0 { return }
+    let list: Vec<Kept> = v.reading(now)?
+    for k in more { if !list.view_of().any(|x| x.id == k.id) { list.push(k.clone()) } }
+    let text: str = std.json.encode(Reading { list })
+    v.save("read", text, false)?
+}

@@ -27,7 +27,7 @@ done
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/src" "$tmp/out"
-cp -r core terminal window pkg lib workspace.blood "$tmp/src/"
+cp -r core pq terminal window pkg lib workspace.blood "$tmp/src/"
 docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
     dnf -yq --setopt=install_weak_deps=False --enablerepo=crb install clang lld unzip \
         wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel >/dev/null
@@ -49,6 +49,7 @@ cp LICENSE "$dir/$name/LICENSE.txt"
 cp pkg/LICENSE "$dir/$name/licenses/Blood.txt"
 cp pkg/THIRD-PARTY-NOTICES.md "$dir/$name/licenses/Blood-third-party.md"
 cp "$tmp/out/Unicode.txt" "$dir/$name/licenses/"
+for l in mlkem mldsa; do cp "pkg/$l-native/LICENSE" "$dir/$name/licenses/$l-native.txt"; done
 for l in MIT APACHE; do cp "$dir/tools/wgpu-$l.txt" "$dir/$name/licenses/wgpu-native-$l.txt"; done
 sed "s/@VERSION@/$version/" tools/linux-readme.txt > "$dir/$name/README.txt"
 chmod -R u=rwX,go=rX "$dir/$name"

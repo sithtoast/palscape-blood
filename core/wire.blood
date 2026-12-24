@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.6.0"
+pub const VERSION: str = "0.7.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -111,18 +111,51 @@ pub struct SetVisibleTo { name: str, visible: bool }
 @derive(std.Json)
 pub struct RandomPartner { @std.Json(omit_empty: true) interest: Option<str> = .None }
 
+// ── end-to-end encrypted IMs ────────────────────────────────────────────────────────────────
+
+/// A prekey for others to start a session with. Only a signed one has a signature.
+@derive(std.Json)
+pub struct PublicKey { id: u32, key: str, @std.Json(omit_empty: true) signature: Option<str> = .None }
+/// This connection is that device, with these keys.
+@derive(std.Json)
+pub struct Publish {
+    device: str,
+    name: str,
+    platform: str,
+    identity: str,
+    @std.Json(rename: "signedPrekey") signed: PublicKey,
+    @std.Json(rename: "oneTimePrekeys") once: Vec<PublicKey>,
+}
+@derive(std.Json)
+pub struct PublishBox { keys: Publish }
+@derive(std.Json)
+pub struct EnvelopeFor { device: str, data: str }
+/// An IM for every device of `to`, and every other one of ours.
+@derive(std.Json)
+pub struct SendSealed { to: str, body: str, commitment: str, envelopes: Vec<EnvelopeFor> }
+@derive(std.Json)
+pub struct SendSealedBox { message: SendSealed }
+/// Takes one of our devices off the account.
+@derive(std.Json)
+pub struct DeviceRef { device: str }
+/// What's inside one. The bytes of its JSON are what the commitment is for.
+@derive(std.Json)
+pub struct Say { text: str }
+
 /// One request line, newline included. `body` is already JSON.
 pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$message\":$body}\n" }
 
 /// The sign-on request. Capabilities the client doesn't implement are left out, so the server
 /// never sends it their events.
-pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "") -> str {
+pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "", sealing: bool = false) -> str {
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible"]
+    if sealing { capabilities.push("e2e") }
     request(id, "signOn", std.json.encode(SignOn {
         name: name.clone(),
         password: password.clone(),
         version: PROTOCOL_VERSION,
         client: "Palscape Blood $VERSION",
-        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible"],
+        capabilities,
         avatar: avatar.clone(),
         device: if device.len() > 0 { .Some(device.clone()) } else { .None },
     }))
@@ -324,6 +357,49 @@ pub struct HistoryIm {
 @derive(std.Json)
 pub struct History { messages: Vec<HistoryIm>, more: bool = false }
 
+/// One of someone's devices, with a one-time prekey if it had one left. Nobody else gets that one.
+@derive(std.Json)
+pub struct DeviceKeys {
+    device: str,
+    name: str = "",
+    identity: str,
+    @std.Json(rename: "signedPrekey") signed: PublicKey,
+    @std.Json(rename: "oneTimePrekey") once: Option<PublicKey> = .None,
+}
+@derive(std.Json)
+pub struct KeysOf { name: str, number: u64, devices: Vec<DeviceKeys> }
+/// How many one-time prekeys the server has for us now.
+@derive(std.Json)
+pub struct Published { @std.Json(rename: "oneTimePrekeys") left: u64 = 0 }
+@derive(std.Json)
+pub struct HostRef { name: str }
+@derive(std.Json)
+pub struct DevicesChanged { name: str, number: u64 }
+/// An encrypted IM for this device: sent to us, or by another device of ours.
+@derive(std.Json)
+pub struct SealedIm {
+    id: str,
+    at: u64,
+    from: str,
+    @std.Json(rename: "fromNumber") from_number: u64,
+    @std.Json(rename: "fromDevice") from_device: str,
+    @std.Json(rename: "fromIdentity") from_identity: Option<str> = .None,
+    to: str,
+    @std.Json(rename: "toNumber") to_number: u64,
+    body: str,
+    commitment: str,
+    envelope: str,
+}
+@derive(std.Json)
+pub struct SealedBox { message: SealedIm }
+@derive(std.Json)
+pub struct SealedList { list: Vec<SealedIm> }
+/// What an encrypted IM says. We only need to know that a picture or a note between devices is there.
+@derive(std.Json)
+pub struct Payload { text: str = "", picture: Option<Marker> = .None, control: Option<Marker> = .None }
+@derive(std.Json)
+pub struct Marker {}
+
 @derive(std.Json)
 pub struct PresenceList { list: Vec<Presence> }
 @derive(std.Json)
@@ -403,6 +479,14 @@ pub enum Event {
     /// Your own status, and who can see you.
     Custom(Option<CustomStatus>),
     Hiding(Hiding),
+    /// The server has our keys. Encrypted IMs that waited come next.
+    Published(Published),
+    Keys(KeysOf),
+    DevicesChanged(DevicesChanged),
+    /// True when it was just sent, false for what waited.
+    Sealed(Vec<SealedIm>, bool),
+    /// The server's own account.
+    Host(HostRef),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -461,6 +545,12 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "buzz" { return .Buzz(v.decode<Buzz>()?) }
     if name == "customStatus" { let b = v.decode<CustomBox>()?; return .Custom(b.status) }
     if name == "invisibility" { return .Hiding(v.decode<Hiding>()?) }
+    if name == "host" { return .Host(v.decode<HostRef>()?) }
+    if name == "keysPublished" { return .Published(v.decode<Published>()?) }
+    if name == "keys" { return .Keys(v.decode<KeysOf>()?) }
+    if name == "e2eDevicesChanged" { return .DevicesChanged(v.decode<DevicesChanged>()?) }
+    if name == "encryptedIM" { let b = v.decode<SealedBox>()?; return .Sealed([b.message.clone()], true) }
+    if name == "encryptedIMs" { let l = v.decode<SealedList>()?; return .Sealed(l.list, false) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

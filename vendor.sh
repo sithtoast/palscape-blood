@@ -2,6 +2,7 @@
 # Copies the Blood packages this workspace uses into pkg/, from the release that matches the
 # compiler. They can't come from `source: .Blood`: on Linux `ui` only builds as a member of the
 # workspace that uses it (https://github.com/anomalyco/blood/issues/229).
+# It also gets two C libraries for end-to-end encryption, which pq/ builds.
 # Usage: ./vendor.sh [an existing Blood checkout at that release]
 # BLOOD_VERSION picks another release: tools/build-windows.sh needs 0.0.21.
 set -eu
@@ -9,8 +10,8 @@ cd "$(dirname "$0")"
 src=${1:-}
 version=${BLOOD_VERSION:-0.0.20}
 if [ -z "$src" ]; then
-    src=$(mktemp -d); trap 'rm -rf "$src"' EXIT
-    git clone -q --depth 1 -b "v$version" https://github.com/anomalyco/blood "$src"
+    src=$(mktemp -d); src_tmp=$src; trap 'rm -rf "$src"' EXIT
+    git -c advice.detachedHead=false clone -q --depth 1 -b "v$version" https://github.com/anomalyco/blood "$src"
 fi
 rm -rf pkg; mkdir pkg
 cp "$src/LICENSE" "$src/THIRD-PARTY-NOTICES.md" pkg/
@@ -34,3 +35,13 @@ git apply tools/ui-right-click.patch
 # Desktops know every window as palscape-blood. On Wayland each had its title for a name, so taskbars
 # didn't group them. Linux only, and it fits on top of ui-icon.patch.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi
+
+# ML-KEM and ML-DSA: each release's exact commit, and only the library itself.
+native() {
+    git -c advice.detachedHead=false clone -q --depth 1 -b "$2" "https://github.com/pq-code-package/$1" "$native_src/$1"
+    [ "$(git -C "$native_src/$1" rev-parse HEAD)" = "$3" ] || { echo "$1 $2 isn't the commit it was" >&2; exit 1; }
+    mkdir "pkg/$1"; cp -r "$native_src/$1/$4" "$native_src/$1/LICENSE" "pkg/$1/"
+}
+native_src=$(mktemp -d); trap 'rm -rf "$native_src" ${src_tmp:-}' EXIT
+native mlkem-native v2.1.0 4d69d6b0358e678e3a694ea1bb8404a41770f68e mlkem
+native mldsa-native v2.1.0 c9999d77599a9f0f0281ad745ad59a83f177b22c mldsa

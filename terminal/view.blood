@@ -99,6 +99,7 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
             })
             first = false
         }
+        if l.late { rows.push(Row { kind: .Note, time: "", from: "", text: pal.LATE }) }
     }
     rows
 }
@@ -266,6 +267,8 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
                 v.text("${c.people.len()} here", foreground: hue(STRIP_INK), background: hue(ACCENT2))
                 v.text(clean(c.topic), foreground: hue(STRIP_INK), background: hue(ACCENT2), width: .Fill, italic: true)
             }
+            if a.s.lock(a.s.active) is .Shut { v.text("encrypted", foreground: hue(STRIP_INK), background: hue(ACCENT2)) }
+            if a.s.lock(a.s.active) is .Open { v.text("not encrypted", foreground: hue(STRIP_INK), background: hue(ACCENT2), italic: true) }
             if c.kind is .Group { v.text("${c.group.count()}${if c.group.muted { " · muted" } else { "" }}", foreground: hue(STRIP_INK), background: hue(ACCENT2)) }
         }
         v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>

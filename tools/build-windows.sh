@@ -38,7 +38,7 @@ fi
 
 # The source, with the packages that match this compiler.
 mkdir "$tmp/src"
-cp -r core terminal window workspace.blood vendor.sh "$tmp/src/"
+cp -r core pq terminal window workspace.blood vendor.sh "$tmp/src/"
 mkdir "$tmp/src/tools"; cp tools/ui-icon.patch tools/ui-display-gpu.patch tools/ui-right-click.patch tools/add-icon.ps1 icon/palscape-blood.ico "$tmp/src/tools/"
 BLOOD_VERSION=$BLOOD "$tmp/src/vendor.sh"
 # 0.0.21 refuses this flag even in a build that isn't for Linux.

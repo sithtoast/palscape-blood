@@ -467,6 +467,30 @@ test "a status is drafted from a preset, a typed emoji or plain words" {
     assert a.answer.value == "Lunch" && a.draft.emoji == "🍔" && a.draft.busy && a.drafted().until == .Some(a.s.now + 60000)
 }
 
+test "a new device is answered for from the buddy list" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.sealing.strangers = [pal.Stranger { device: "d1", name: "Phone" }, pal.Stranger { device: "d2", name: "Tablet" }]
+    a.s.outbox.clear()
+    on(mut a, .Own(true), mut cmds)
+    assert a.s.outbox.len() == 0 && a.s.sealing.strangers.len() == 1
+    on(mut a, .Own(false), mut cmds)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"removeKeys\":{\"device\":\"d2\"}") && a.s.alert == "Taking Tablet off your account…"
+}
+
+test "removing this computer asks first" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.sealing.device = "d1"
+    on(mut a, .Ask(.Forget), mut cmds)
+    a.s.outbox.clear()
+    on(mut a, .Menu(false), mut cmds)
+    assert a.ask is .None && a.s.outbox.len() == 0
+    on(mut a, .Ask(.Forget), mut cmds)
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .None && a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"removeKeys\":{\"device\":\"d1\"}")
+}
+
 test "Visible To changes at once and stays open" {
     let a = online()
     a.s.can_hide = true

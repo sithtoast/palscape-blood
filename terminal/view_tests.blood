@@ -95,6 +95,13 @@ test "times are in the local zone" {
     assert pal.hhmm(0, -18000) == "19:00"
 }
 
+test "an IM that waited says so under it" {
+    let c = pal.Chat { id: 1, kind: .Im, title: "amy" }
+    c.lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "call me", at: 1, late: true })
+    c.lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "hi", at: 2 })
+    assert [r.text.clone() for r in wrap_chat(c, 60, 0)] == ["call me", pal.LATE, "hi"]
+}
+
 test "wrapping loses no words" (seed: u64, mut random: std.Tape) {
     let words: Vec<str> = []
     for _ in 0..random.pick(30) { words.push("abcdefghij"[0..1 + random.pick(9)].clone()) }

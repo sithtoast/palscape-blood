@@ -9,7 +9,7 @@ pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), Encrypt(bool),
     Pick(u64), SignOn,
     Edit(u64, ui.FieldChange), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
-    OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush,
+    OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush, Own(bool),
     Ask(Ask), AnswerEdit(ui.FieldChange), Answer, Never,
     Rooms(bool), Refresh, RoomEdit(ui.FieldChange), Enter(str), EnterTyped,
     Pop(Popup), Unpop, MoveTo(str), Move(str, str), Block(str, bool), Rename(str), Shift(str, bool), DropGroup(str),
@@ -23,6 +23,8 @@ pub enum Msg {
     /// A status from the menu, by its place in `pal.PRESETS`, and what "Set a Status" and "Visible To" change.
     Preset(u64), Draft(u64), NoEmoji, DraftBusy(bool), Clear(Clear), ShowTo(str, bool),
     Idle(u64), Buzz(u64),
+    /// Shows or hides what the lock over a conversation means.
+    Lock(u64),
     Focus(Win), Quit,
 }
 
@@ -61,7 +63,7 @@ pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
 /// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, Status, VisibleTo, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
+pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
 
 /// One conversation's window.
 pub struct Talk {
@@ -71,6 +73,8 @@ pub struct Talk {
     /// `Chat.heard` when it was last looked at: more than that opens the window.
     heard: u64 = 0,
     input: ui.TextField,
+    /// What the lock means is showing.
+    lock: bool = false,
     /// Points scrolled up from the newest line, and the sizes layout gave last time.
     scroll: f32 = 0.0,
     lines_h: f32 = 0.0,

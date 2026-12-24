@@ -92,7 +92,9 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Clear(when) => { a.draft.clear = when; cmds.focus(status_id()) },
         .ShowTo(name, want) => { a.s.alert = ""; a.s.show(0); a.s.show_to(name, want); cmds.focus(status_id()) },
         .Buzz(id) => { if a.chat_ix(id) is .Some(c) { a.s.buzz(c) }; cmds.focus(input_id()) },
+        .Lock(id) => { for t in 0..a.talks.len() { if a.talks[t].id == id { a.talks[t].lock = !a.talks[t].lock } }; cmds.focus(input_id()) },
         .Hush => a.s.alert = "",
+        .Own(yes) => { a.s.show(0); a.s.own_device(yes) },
         .Ask(what) => {
             a.menu = false
             a.ask = .Some(what)
@@ -131,6 +133,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Away => a.s.submit("/away $said"),
                 .Status => a.s.set_custom(.Some(status)),
                 .VisibleTo => (),
+                .Forget => a.s.forget(),
                 .AddBuddy => a.s.submit("/add $said"),
                 .NewGroup => a.s.add_group(said),
                 .Rename => { let was: str = a.renaming.clone(); if said != was { a.s.rename_group(was, said) } },
@@ -224,7 +227,7 @@ priv fn close_sheet(mut a: App, mut cmds: ui.Cmds<Msg>) {
 
 /// Whether the sheet has what it needs. A group chat's name can be empty.
 pub fn App.ready(a: App, what: Ask) -> bool {
-    match what { .NewChat | .Invite(_) => a.asked().len() > 0, .RenameChat(_) => true, _ => a.answer.value.trim().len() > 0 }
+    match what { .Forget => true, .NewChat | .Invite(_) => a.asked().len() > 0, .RenameChat(_) => true, _ => a.answer.value.trim().len() > 0 }
 }
 
 /// Lets them know whether we're typing.
@@ -340,9 +343,11 @@ priv fn balloon_fell(a: App, was: u64) -> bool {
 
 /// Sends what's queued and applies what has arrived. Answers the connection while it lasts, and
 /// whether there's anything new to draw. When it ends, `a.s` either waits to get it back or starts over.
-priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock } {
+priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
     let c: pal.Conn = conn
     let ended: str = ""
+    // What just came may be encrypted, and so may what's typed.
+    let opened: bool = a.s.tend()
     let news: bool = false
     let queued: Vec<str> = std.mem.take(mut a.s.outbox)
     for line in queued {
@@ -356,7 +361,7 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
         let (next, got) = c.read(mut a.rx)
         c = next
         if !pal.drain_lines(mut a.s, mut a.rx) { ended = "The server sent a line that's too long." }
-        news = !(got is .Idle)
+        news = !(got is .Idle) || opened
         if got is .Data { a.s.heard() }
         // Signing on again uses the new name.
         if me.len() > 0 && a.s.me != me && pal.same_name(a.name.value, me) { let now: str = a.s.me.clone(); a.name.set(now) }
@@ -402,7 +407,7 @@ priv fn target(a: App, cert: str) -> pal.Target {
 }
 
 /// Signs on over a new connection, for the first time or again.
-priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock } {
+priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
     let c: pal.Conn = match move d {
         .Up { conn } => conn,
         .Down { why } => {
@@ -417,6 +422,8 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     a.s.now = now
     a.s.idle_after = a.kept.idle_after
     a.s.device = device.clone()
+    let (host, port) = split_server(a.server.value)
+    a.s.sealing = pal.Sealing.new("$host:$port", pal.can_keep_keys())
     a.s.sign_on(a.name.value.trim(), a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None })
     a.stage = .Connected
     exchange(mut a, move c)
@@ -458,7 +465,7 @@ priv fn remember(mut a: App, told: bool) {
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, Native } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, Native, pq.Native } {
         std.sys.Process.ignore_sigpipe()
         let c: Cli = try { cli.parse_versioned<Cli>("palscape-blood", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }

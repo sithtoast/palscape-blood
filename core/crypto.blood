@@ -1,0 +1,234 @@
+/// The building blocks of Palscape's end-to-end encryption, byte for byte as its docs/E2E.md has them:
+/// X-Wing (ML-KEM-768 with X25519) for every key exchange, Ed25519 with ML-DSA-65 for identities, HKDF
+/// and HMAC with SHA-256, and AES-256-GCM. Keys and what's kept are base64, as on the wire.
+///
+/// The two post-quantum parts are C libraries (see pq/). The rest is Blood's `std.crypto`, which is
+/// unaudited pre-alpha code, and nobody outside Palscape has reviewed the protocol.
+namespace pal
+
+/// Why something didn't work. Whoever asked says it in words.
+@derive(Copy, std.Eq, std.Show)
+pub enum Snag { BadKey, BadSignature, BadEnvelope, CannotDecrypt, NoSession, TooManySkipped, BadCommitment, UnknownPrekey, NoRandom }
+
+const KEM_PUBLIC: u64 = 1216
+const KEM_CIPHERTEXT: u64 = 1120
+const IDENTITY: u64 = 1984
+const SIGNATURE: u64 = 3373
+/// ML-KEM's part of an X-Wing public key and ciphertext. X25519's 32 bytes follow.
+priv const LATTICE_PUBLIC: u64 = 1184
+priv const LATTICE_CIPHERTEXT: u64 = 1088
+
+// ── bytes ───────────────────────────────────────────────────────────────────────────────────
+
+fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+fn unb64(s: str) -> Vec<u8> fails { Snag } { try { std.enc.base64_decode_vec(s, .Standard)? } catch { _ => fail Snag.BadKey } }
+
+fn append(mut to: Vec<u8>, more: [u8]) { for b in more { to.push(b) } }
+
+fn joined(a: [u8], b: [u8]) -> Vec<u8> { let out: Vec<u8> = []; append(mut out, a); append(mut out, b); out }
+
+/// Big-endian, as every number in the protocol is.
+fn append_u32(mut to: Vec<u8>, n: u32) { for shift in [24u32, 16, 8, 0] { to.push(((n >> shift) & 0xFF).to_u8()) } }
+
+fn u32_in(d: [u8]) -> u32 requires d.len >= 4 { (d[0].to_u32() << 24) | (d[1].to_u32() << 16) | (d[2].to_u32() << 8) | d[3].to_u32() }
+
+/// The first 32 of `d`.
+priv fn array_of(d: [u8]) -> [u8; 32] fails { Snag } {
+    if d.len < 32 { fail .BadKey }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = d[i] }
+    out
+}
+
+fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Snag } { try { std.sys.Random.bytes(n)? } catch { _ => fail Snag.NoRandom } }
+
+// ── deriving keys ───────────────────────────────────────────────────────────────────────────
+
+const START: str = "Palscape E2E start v1"
+priv const RATCHET: str = "Palscape E2E ratchet v1"
+priv const MESSAGE: str = "Palscape E2E message v1"
+priv const PREKEY: str = "Palscape E2E prekey v1"
+priv const BODY: str = "Palscape E2E body v1"
+priv const ZEROS: [u8; 32] = [0; 32]
+
+priv fn derive(secret: [u8], salt: [u8], info: [u8], n: u64) -> Vec<u8> fails { Snag } {
+    let prk = std.crypto.hkdf_sha256_extract(salt, secret)
+    try { std.crypto.hkdf_sha256_expand(prk[..], info, n)? } catch { _ => fail Snag.BadKey }
+}
+
+/// A session's first root key and chain, from the secrets that started it.
+fn start_keys(secrets: [u8], initiator: [u8], responder: [u8]) -> (Vec<u8>, Vec<u8>) fails { Snag } {
+    let info: Vec<u8> = joined(START, initiator)
+    append(mut info, responder)
+    let k: Vec<u8> = derive(secrets, ZEROS[..], info[..], 64)?
+    (k[0..32].to_vec(), k[32..64].to_vec())
+}
+
+/// The next root key and a new chain.
+fn turn(root: [u8], secret: [u8]) -> (Vec<u8>, Vec<u8>) fails { Snag } {
+    let k: Vec<u8> = derive(secret, root, RATCHET, 64)?
+    (k[0..32].to_vec(), k[32..64].to_vec())
+}
+
+/// One step along a chain: the chain from here on, and this message's key.
+fn step(chain: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let next = std.crypto.hmac_sha256(chain, [2u8][..])
+    let key = std.crypto.hmac_sha256(chain, [1u8][..])
+    (next[..].to_vec(), key[..].to_vec())
+}
+
+/// A chain goes by the ciphertext that started it.
+fn chain_id(ciphertext: [u8]) -> str { let h = std.crypto.sha256(ciphertext); b64(h[0..16]) }
+
+// ── encryption ──────────────────────────────────────────────────────────────────────────────
+
+fn seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8]) -> Vec<u8> fails { Snag } {
+    let out = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(key, nonce, aad, plain, mut out)? } catch { _ => fail Snag.BadKey }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn unseal(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> fails { Snag } {
+    let out = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_open(key, nonce, aad, sealed, mut out)? } catch { _ => fail Snag.CannotDecrypt }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn seal_with(message_key: [u8], aad: [u8], plain: [u8]) -> Vec<u8> fails { Snag } {
+    let k: Vec<u8> = derive(message_key, ZEROS[..], MESSAGE, 44)?
+    seal(k[0..32], k[32..44], aad, plain)?
+}
+
+fn unseal_with(message_key: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> fails { Snag } {
+    let k: Vec<u8> = derive(message_key, ZEROS[..], MESSAGE, 44)?
+    unseal(k[0..32], k[32..44], aad, sealed)?
+}
+
+// ── X-Wing ──────────────────────────────────────────────────────────────────────────────────
+
+/// A key pair, all of it from a 32-byte seed.
+priv struct Kem { lattice: Vec<u8>, curve: [u8; 32], public: Vec<u8> }
+
+priv fn kem_from(seed: [u8]) -> Kem needs { pq.Native } fails { Snag } {
+    if seed.len != 32 { fail .BadKey }
+    let e = std.crypto.shake256(seed, 96)
+    let public: Vec<u8> = Vec.filled(LATTICE_PUBLIC, 0u8)
+    let lattice: Vec<u8> = Vec.filled(2400, 0u8)
+    if pq.Native.kem_keypair(mut public[..], mut lattice[..], e[0..64]) != 0 { fail .BadKey }
+    let curve: [u8; 32] = array_of(e[64..96])?
+    append(mut public, std.crypto.x25519_public(curve)[..])
+    Kem { lattice, curve, public }
+}
+
+fn kem_public(seed: [u8]) -> Vec<u8> needs { pq.Native } fails { Snag } { let k = kem_from(seed)?; k.public }
+
+/// X-Wing's label, `\.//^\`, goes last.
+priv fn combine(lattice: [u8], curve: [u8], sent: [u8], public: [u8]) -> Vec<u8> {
+    let all: Vec<u8> = joined(lattice, curve)
+    append(mut all, sent)
+    append(mut all, public)
+    append(mut all, [0x5Cu8, 0x2E, 0x2F, 0x2F, 0x5E, 0x5C][..])
+    std.crypto.sha3_256(all[..])[..].to_vec()
+}
+
+/// A new secret, and the ciphertext that gives it to whoever has the key's other half.
+fn encapsulate(public: [u8]) -> (Vec<u8>, Vec<u8>) needs { pq.Native, std.sys.Random } fails { Snag } {
+    if public.len != KEM_PUBLIC { fail .BadKey }
+    let luck: Vec<u8> = random(64)?
+    let sent: Vec<u8> = Vec.filled(LATTICE_CIPHERTEXT, 0u8)
+    let ss: [u8; 32] = [0; 32]
+    if pq.Native.kem_enc(mut sent[..], mut ss[..], public[0..LATTICE_PUBLIC], luck[0..32]) != 0 { fail .BadKey }
+    let mine: [u8; 32] = array_of(luck[32..64])?
+    let theirs: [u8; 32] = array_of(public[LATTICE_PUBLIC..])?
+    let point = std.crypto.x25519_public(mine)
+    append(mut sent, point[..])
+    (combine(ss[..], std.crypto.x25519(mine, theirs)[..], point[..], theirs[..]), sent)
+}
+
+fn decapsulate(seed: [u8], ciphertext: [u8]) -> Vec<u8> needs { pq.Native } fails { Snag } {
+    if ciphertext.len != KEM_CIPHERTEXT { fail .BadEnvelope }
+    let k = kem_from(seed)?
+    let ss: [u8; 32] = [0; 32]
+    if pq.Native.kem_dec(mut ss[..], ciphertext[0..LATTICE_CIPHERTEXT], k.lattice[..]) != 0 { fail .CannotDecrypt }
+    let point: [u8; 32] = array_of(ciphertext[LATTICE_CIPHERTEXT..])?
+    combine(ss[..], std.crypto.x25519(k.curve, point)[..], point[..], k.public[LATTICE_PUBLIC..])
+}
+
+// ── identities ──────────────────────────────────────────────────────────────────────────────
+
+/// A device's two signing keys, from their seeds, and the public key they make together.
+pub struct Identity { classical: [u8; 32], quantum: Vec<u8>, public: Vec<u8> }
+
+fn identity_from(classical: [u8], quantum: [u8]) -> Identity needs { pq.Native } fails { Snag } {
+    if classical.len != 32 || quantum.len != 32 { fail .BadKey }
+    let pk: Vec<u8> = Vec.filled(1952, 0u8)
+    let sk: Vec<u8> = Vec.filled(4032, 0u8)
+    if pq.Native.dsa_keypair(mut pk[..], mut sk[..], quantum) != 0 { fail .BadKey }
+    Identity { classical: array_of(classical)?, quantum: sk, public: joined(std.crypto.ed25519_public_slice(classical)[..], pk[..]) }
+}
+
+fn Identity.sign(id: Identity, what: [u8]) -> Vec<u8> needs { pq.Native, std.sys.Random } fails { Snag } {
+    let sig: Vec<u8> = Vec.filled(3309, 0u8)
+    let luck: Vec<u8> = random(32)?
+    if pq.Native.dsa_sign(mut sig[..], what, luck[..], id.quantum[..]) != 0 { fail .BadKey }
+    joined(std.crypto.ed25519_sign_bytes(id.classical, what)[..], sig[..])
+}
+
+/// Whether both halves of a signature are `public`'s. One of them isn't enough.
+fn signed_by(public: [u8], what: [u8], signature: [u8]) -> bool needs { pq.Native } {
+    if public.len != IDENTITY || signature.len != SIGNATURE { return false }
+    let first: [u8; 32] = try { array_of(public)? } catch { _ => return false }
+    std.crypto.ed25519_verify_bytes(first, what, signature[0..64]) is .Valid && pq.Native.dsa_verify(signature[64..], what, public[32..]) == 0
+}
+
+/// What the signature on a prekey covers.
+fn prekey_signed(id: u32, key: [u8]) -> Vec<u8> { let out: Vec<u8> = joined(PREKEY, ""); append_u32(mut out, id); append(mut out, key); out }
+
+// ── the message itself ──────────────────────────────────────────────────────────────────────
+
+/// A message encrypted once, however many devices it goes to: each gets `key` in an envelope of its own.
+struct Sealed { key: Vec<u8>, body: Vec<u8>, commitment: Vec<u8> }
+
+fn seal_body(payload: [u8]) -> Sealed needs { std.sys.Random } fails { Snag } {
+    let key: Vec<u8> = random(32)?
+    let franking: Vec<u8> = random(32)?
+    let commitment = std.crypto.hmac_sha256(franking[..], payload)
+    // The key is for this only, so the nonce can stay the same.
+    let body: Vec<u8> = seal(key[..], ZEROS[0..12], BODY, joined(franking[..], payload)[..])?
+    Sealed { key, body, commitment: commitment[..].to_vec() }
+}
+
+/// The payload. Every device that accepts a message reads the same one: the commitment sees to that.
+fn open_body(key: [u8], body: [u8], commitment: [u8]) -> Vec<u8> fails { Snag } {
+    if key.len != 32 || body.len < 48 || commitment.len != 32 { fail .CannotDecrypt }
+    let plain: Vec<u8> = unseal(key, ZEROS[0..12], BODY, body)?
+    if !std.crypto.hmac_sha256_verify(plain[0..32], plain[32..], commitment) { fail .BadCommitment }
+    plain[32..].to_vec()
+}
+
+// ── safety numbers ──────────────────────────────────────────────────────────────────────────
+
+/// Two people compare these to know nobody's between them: 60 digits, from both accounts' devices.
+pub fn safety_number(me: u64, mine: Vec<str>, them: u64, theirs: Vec<str>) -> str fails { Snag } {
+    let a: str = half(me, mine)?
+    let b: str = half(them, theirs)?
+    if me < them { "$a $b" } else { "$b $a" }
+}
+
+priv fn half(account: u64, keys: Vec<str>) -> str fails { Snag } {
+    let sorted: Vec<Vec<u8>> = [unb64(k)? for k in keys]
+    sorted.sort()
+    let input: Vec<u8> = joined("Palscape safety number v1\n$account\n", "")
+    for k in sorted { append(mut input, k[..]) }
+    let h = std.crypto.sha256(input[..])
+    for _ in 0..1023 { h = std.crypto.sha256(joined(h[..], input[..])[..]) }
+    let groups: Vec<str> = []
+    for c in 0..6 {
+        let v: u64 = 0
+        for i in 0..5 { v = (v << 8) | h[c * 5 + i].to_u64() }
+        let digits: str = "${100000 + v % 100000}"
+        groups.push(digits[1..].clone())
+    }
+    std.text.join(groups, " ")
+}

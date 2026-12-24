@@ -1,0 +1,634 @@
+/// End-to-end encrypted IMs (Palscape's docs/E2E.md and PROTOCOL.md, section 6am): when to publish our
+/// keys, whose to ask for, and what may leave this computer. `State` stays pure: frames and typing only
+/// note what there is to do. `tend` does it with the keys, all at once: it saves the keys first, and only
+/// then sends, shows and acknowledges.
+namespace pal
+
+pub enum Phase { Off, Asked, On }
+
+enum Known { Asking, Yes, No(str) }
+
+/// Someone's devices, as the server last gave them.
+struct Ring {
+    /// What we asked with, then their screen name.
+    name: str,
+    number: u64 = 0,
+    known: Known = .Asking,
+    devices: Vec<DeviceKeys> = [],
+    /// They've changed since. The next IM waits for the new ones.
+    stale: bool = false,
+    /// "" until both our devices and theirs are known.
+    safety: str = "",
+}
+
+/// An IM that isn't sent yet. Each conversation's go one at a time, in order.
+struct Letter { to: str, text: str, again: bool = false, busy: bool = false }
+
+/// An encrypted IM that isn't opened yet. `asked`: we've asked for its sender's devices because of it.
+struct Arrived { im: SealedIm, live: bool, asked: bool = false }
+
+pub struct Sealing {
+    /// This computer can keep keys. If not, we don't say we can do this.
+    able: bool = false,
+    /// The server, as part of the files' names.
+    place: str = "",
+    phase: Phase = .Off,
+    /// Something changed that `tend` should look at.
+    work: bool = false,
+    publish: bool = false,
+    refill: bool = false,
+    /// When to publish again: a new signed prekey may be due, or one-time prekeys may be running out.
+    check_at: u64 = 0,
+    /// This computer's id as a device, once it has been one since we signed on.
+    device: str = "",
+    /// The server took it off the account, so what's kept here goes too.
+    erase: bool = false,
+    /// The server says it isn't one any more.
+    gone: bool = false,
+    /// Everyone may have forgotten it, so sessions start over.
+    restart: bool = false,
+    /// Devices that joined the account, for us to say whether they're ours. `told`: the ones already
+    /// mentioned. `vouched`: said to be ours. `ousting`: on their way out.
+    pub strangers: Vec<Stranger> = [],
+    told: Vec<str> = [],
+    vouched: Vec<str> = [],
+    ousting: Vec<str> = [],
+    ousted: bool = false,
+    /// There's nowhere to show news but the conversation on screen.
+    pub loud: bool = false,
+    /// Our identity's public key.
+    me: str = "",
+    /// The server's own account, whose IMs are for its operators.
+    host: str = "",
+    rings: Vec<Ring> = [],
+    came: Vec<(str, KeysOf)> = [],
+    letters: Vec<Letter> = [],
+    arrived: Vec<Arrived> = [],
+    keep: Vec<Kept> = [],
+    /// Conversations to fill with what was kept, by `Chat.id`.
+    recall: Vec<u64> = [],
+    /// The conversation whose safety number was asked for with a command.
+    tell: Option<u64> = .None,
+}
+
+/// Another device on our account.
+pub struct Stranger { device: str, name: str }
+
+/// Whether an IM conversation is encrypted. `Unknown` when the server or this computer can't, or the
+/// answer isn't here yet.
+@derive(Copy, std.Eq, std.Show)
+pub enum Lock { Unknown, Shut, Open }
+
+/// The server has fewer than this many of our one-time prekeys: make more.
+priv const REFILL_BELOW: u64 = 20
+priv const CHECK_EVERY: u64 = 21600000
+
+pub fn Sealing.new(place: str, able: bool) -> Sealing { Sealing { able, place: place.clone() } }
+
+priv fn ring_of(s: State, who: str) -> Option<u64> {
+    for i in 0..s.sealing.rings.len() { let r = s.sealing.rings[i]; if same_name(r.name, who) || (r.number > 0 && "${r.number}" == who) { break .Some(i) } } else { .None }
+}
+
+/// The ring for `who` when its devices are known and current.
+priv fn ready(s: State, who: str) -> Option<u64> {
+    let .Some(i) = ring_of(s, who) else { return .None }
+    if s.sealing.rings[i].known is .Yes && !s.sealing.rings[i].stale { .Some(i) } else { .None }
+}
+
+/// Asks for someone's devices, unless we have or that's under way. `again` asks though it failed before.
+priv fn ask_keys(mut s: State, who: str, again: bool) {
+    if s.sealing.phase is .Off || s.cut() { return }
+    if ring_of(s, who) is .Some(i) {
+        let r = s.sealing.rings[i]
+        if r.known is .Asking || (r.known is .Yes && !r.stale) || (r.known is .No(_) && !again) { return }
+        // What's known stays on screen meanwhile.
+        s.sealing.rings[i].known = .Asking
+        s.sealing.rings[i].stale = false
+    } else { s.sealing.rings.push(Ring { name: who.clone() }) }
+    send(mut s, "getKeys", std.json.encode(NameRef { name: who.clone() }), .Keys { who: who.clone() })
+}
+
+priv fn spoil(mut s: State, who: str) { if ring_of(s, who) is .Some(i) { s.sealing.rings[i].stale = true } }
+
+pub fn State.lock(s: State, i: u64) -> Lock {
+    if s.sealing.phase is .Off || !(s.chats[i].kind is .Im) || same_name(s.chats[i].title, s.sealing.host) { return .Unknown }
+    let .Some(r) = ring_of(s, s.chats[i].title) else { return .Unknown }
+    if s.sealing.rings[r].number == 0 { .Unknown } else if s.sealing.rings[r].devices.len() > 0 { .Shut } else { .Open }
+}
+
+/// The safety number of IM conversation `i`, or "" when there's none or not yet.
+pub fn State.safety(s: State, i: u64) -> str {
+    if !(s.lock(i) is .Shut) { return "" }
+    match ring_of(s, s.chats[i].title) { .Some(r) => s.sealing.rings[r].safety.clone(), .None => "" }
+}
+
+/// What the lock means, in a few words and then in full.
+pub fn State.lock_words(s: State, i: u64) -> (str, str) {
+    let who: str = s.chats[i].title.clone()
+    match s.lock(i) {
+        .Shut => ("Encrypted end to end", "Only you and $who can read these IMs, on the devices you're signed on with. Not even the server's operators can."),
+        .Open => ("Not encrypted", "$who isn't using an app that can decrypt, such as a classic AIM client or an older Palscape, so IMs go as they are, and the server can read them."),
+        .Unknown => ("Not known yet", "The server hasn't said whether $who can read encrypted IMs."),
+    }
+}
+
+pub const UNAUDITED: str = "Nobody outside the project has checked this encryption. Don't trust it with your life."
+
+// ── what happens ────────────────────────────────────────────────────────────────────────────
+
+/// Signed on, for the first time or again. Devices may have changed while we weren't.
+fn sealed_welcome(mut s: State, w: Welcome) {
+    if !s.sealing.able || !w.capabilities.contains("e2e") { s.sealing.phase = .Off; return }
+    s.sealing.phase = .Asked
+    s.sealing.publish = true
+    s.sealing.work = true
+    for i in 0..s.sealing.rings.len() { s.sealing.rings[i].stale = true; if s.sealing.rings[i].known is .Asking { s.sealing.rings[i].known = .Yes } }
+}
+
+fn on_published(mut s: State, p: Published, why: Pending) {
+    s.sealing.phase = .On
+    let fresh: u64 = if why is .Publish { fresh } { fresh } else { 1 }
+    // It had some of ours unless they ran out, or it forgot this device while we were off.
+    if p.left == 0 && fresh == 0 { s.sealing.restart = true }
+    if p.left < REFILL_BELOW && fresh == 0 { s.sealing.refill = true; s.sealing.publish = true }
+    let me: str = "${s.number}"
+    ask_keys(mut s, me, true)
+    if s.active > 0 && s.chats[s.active].kind is .Im { let who: str = s.chats[s.active].title.clone(); ask_keys(mut s, who, true) }
+    s.sealing.work = true
+}
+
+fn on_keys(mut s: State, k: KeysOf, why: Pending) {
+    if why is .Keys { who } { s.sealing.came.push((who.clone(), k.clone())); s.sealing.work = true }
+}
+
+/// Asked for right away only where someone would see that it changed.
+fn on_devices_changed(mut s: State, d: DevicesChanged) {
+    let who: str = "${d.number}"
+    spoil(mut s, who)
+    spoil(mut s, d.name)
+    if d.number == s.number { ask_keys(mut s, who, true) } else if s.find_chat(.Im, d.name) is .Some(_) { ask_keys(mut s, d.name, true) }
+}
+
+fn on_sealed(mut s: State, list: Vec<SealedIm>, live: bool) {
+    if s.sealing.phase is .Off { return }
+    for m in list { s.sealing.arrived.push(Arrived { im: m.clone(), live }) }
+    s.sealing.work = true
+}
+
+/// An IM to someone. False when it isn't for us to encrypt, now or ever.
+fn sealed_letter(mut s: State, to: str, text: str) -> bool {
+    if s.sealing.phase is .Off || s.cut() || same_name(to, s.sealing.host) { return false }
+    s.sealing.letters.push(Letter { to: to.clone(), text: text.clone() })
+    s.sealing.work = true
+    true
+}
+
+/// Someone looks at IM conversation `i`.
+fn sealed_look(mut s: State, i: u64) {
+    if s.sealing.phase is .Off { return }
+    let who: str = s.chats[i].title.clone()
+    if s.sealing.phase is .On && !same_name(who, s.sealing.host) { ask_keys(mut s, who, false) }
+    if s.chats[i].past.recalled { return }
+    s.chats[i].past.recalled = true
+    s.sealing.recall.push(s.chats[i].id)
+    s.sealing.work = true
+}
+
+priv fn letter_at(s: State, to: str) -> Option<u64> { for i in 0..s.sealing.letters.len() { if same_name(s.sealing.letters[i].to, to) { break .Some(i) } } else { .None } }
+
+priv fn drop_letter(mut s: State, to: str) { if letter_at(s, to) is .Some(i) { let _ = s.sealing.letters.try_remove(i) } }
+
+priv fn not_sent(mut s: State, to: str, text: str, why: str) { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent (\"$text\"): $why") }
+
+/// The server took one: it goes on screen, and into what's kept.
+fn on_letter_sent(mut s: State, to: str, text: str, number: u64, r: Sent) {
+    drop_letter(mut s, to)
+    let _ = s.seen.insert(r.id.clone())
+    let i: u64 = open_chat(mut s, .Im, to)
+    let me: str = s.me.clone()
+    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+    if r.stored == .Some(true) { note_in(mut s, i, "$to is offline and will get this later.") }
+    s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone() })
+    s.sealing.work = true
+}
+
+fn on_letter_fault(mut s: State, to: str, text: str, e: Refusal) {
+    s.sealing.work = true
+    if e.code == "e2eDevicesChanged" && letter_at(s, to) is .Some(i) && !s.sealing.letters[i].again {
+        s.sealing.letters[i].again = true
+        s.sealing.letters[i].busy = false
+        let me: str = "${s.number}"
+        spoil(mut s, to)
+        spoil(mut s, me)
+        return
+    }
+    drop_letter(mut s, to)
+    not_sent(mut s, to, text, if e.code == "e2eDevicesChanged" { "Their devices keep changing. Try again in a moment." } else { e.message })
+}
+
+fn on_keys_fault(mut s: State, who: str, e: Refusal) {
+    if ring_of(s, who) is .Some(i) { s.sealing.rings[i].known = .No(e.message.clone()); s.sealing.rings[i].devices = [] }
+    if s.sealing.tell is .Some(id) && s.chat_at(id) is .Some(i) && same_name(s.chats[i].title, who) { s.sealing.tell = .None; note_in(mut s, i, e.message.clone()) }
+    s.sealing.work = true
+}
+
+/// The connection dropped. What was on its way may have arrived: `busy` ones say so themselves.
+fn sealed_dropped(mut s: State) {
+    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.text, "the connection dropped.") } }
+    // The server sends the rest again.
+    s.sealing.arrived = []
+    s.sealing.came = []
+}
+
+/// Encryption can't go on, so nothing waits for it. What was to be encrypted isn't sent as it is.
+fn sealing_off(mut s: State, why: str) {
+    s.sealing.phase = .Off
+    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.text, "it couldn't be encrypted.") } }
+    s.sealing.arrived = []
+    s.sealing.came = []
+    s.sealing.tell = .None
+    let note: str = "Encrypted IMs are off: $why. Until you sign on again, IMs from here aren't encrypted."
+    s.alert = note.clone()
+    note_in(mut s, 0, note)
+}
+
+// ── the work that needs the keys ────────────────────────────────────────────────────────────
+
+/// What to do once the keys are saved.
+priv enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, str) }
+
+/// Does what there is to do. Call it before sending what's queued. True when there may be something new
+/// to show. Costs nothing when there's nothing to do.
+pub fn State.tend(mut s: State) -> bool needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if s.sealing.erase { erase_here(mut s); return true }
+    if s.sealing.phase is .On && s.now >= s.sealing.check_at { s.sealing.publish = true; s.sealing.work = true }
+    if !s.sealing.work || s.sealing.phase is .Off || !s.online { return false }
+    s.sealing.work = false
+    let v: Vault = try { open_vault(s.number, s.sealing.place)? } catch { VaultError { why } => { sealing_off(mut s, why); return true } }
+    let bad: Option<str> = try { tend_with(mut s, v)?; .None } catch { VaultError { why } => .Some(why) }
+    v.close()
+    if bad is .Some(why) { sealing_off(mut s, why) }
+    if s.sealing.gone { put_out(mut s) }
+    true
+}
+
+priv fn no_good(e: Snag) -> VaultError { VaultError { why: "this computer's keys don't work (${std.text.show(e)})" } }
+
+priv fn tend_with(mut s: State, v: Vault) needs { pq.Native, std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let (d, dirty) = v.device(s.now)?
+    let me: Identity = try { d.identity()? } catch { e => fail no_good(e) }
+    s.sealing.me = b64(me.public[..])
+    s.sealing.device = d.id.clone()
+    let then: Vec<Then> = []
+    if s.sealing.restart { s.sealing.restart = false; d.restart(); dirty = true }
+    if s.sealing.came.len() > 0 { take_keys(mut s, mut d, mut then); dirty = true }
+    if s.sealing.vouched.len() > 0 { let ours: Vec<str> = std.mem.take(mut s.sealing.vouched); d.strange = [x.clone() for x in d.strange if !ours.contains(x)]; dirty = true }
+    let keep: Vec<Kept> = std.mem.take(mut s.sealing.keep)
+    if !s.cut() {
+        if s.sealing.publish { try { publish(mut s, mut d, me, mut then)? } catch { e => fail no_good(e) }; dirty = true }
+        if s.sealing.arrived.len() > 0 {
+            let had: Vec<Kept> = v.reading(s.now)?
+            if open_arrived(mut s, mut d, me, had, mut keep, mut then) { dirty = true }
+        }
+        if s.sealing.phase is .On && post(mut s, mut d, me, mut then) { dirty = true }
+    }
+    v.keep(keep, s.now)?
+    if dirty { v.save_device(d)? }
+    // From here on nothing can fail. An IM goes ahead of what was typed after it, such as /quit.
+    let later: Vec<str> = std.mem.take(mut s.outbox)
+    for t in then { match t {
+        .Send(message, body, why) => send(mut s, message, body, why.clone()),
+        .Note(who, text) => { let i: u64 = open_chat(mut s, .Im, who); note_in(mut s, i, text.clone()) },
+        .Console(text) => { s.alert = text.clone(); say(mut s, text.clone()) },
+        .Line(m, live, text) => show_opened(mut s, m, live, text),
+    } }
+    for line in later { s.outbox.push(line.clone()) }
+    ask_whose(mut s, d)
+    if s.sealing.recall.len() > 0 {
+        let all: Vec<Kept> = v.reading(s.now)?
+        for id in std.mem.take(mut s.sealing.recall) { if s.chat_at(id) is .Some(i) { recall(mut s, i, all) } }
+    }
+    try { safety_numbers(mut s)? } catch { _ => () }
+    if s.sealing.tell is .Some(id) && s.chat_at(id) is .Some(i) && ready(s, s.chats[i].title) is .Some(_) { s.sealing.tell = .None; s.tell_safety(i) }
+}
+
+/// Files the devices the server told us about, with a word about what's new.
+priv fn take_keys(mut s: State, mut d: Device, mut then: Vec<Then>) {
+    for (asked, k) in std.mem.take(mut s.sealing.came) {
+        let ours: bool = k.number == s.number
+        s.sealing.rings = [r.clone() for r in s.sealing.rings if r.number != k.number && !same_name(r.name, asked) && !same_name(r.name, k.name)]
+        s.sealing.rings.push(Ring { name: k.name.clone(), number: k.number, known: .Yes, devices: k.devices.clone() })
+        if ours { for i in 0..s.sealing.rings.len() { s.sealing.rings[i].safety = "" } }
+        if ours {
+            if s.sealing.phase is .On && !s.sealing.publish && !k.devices.view_of().any(|x| x.device == d.id) { s.sealing.gone = true }
+            // The first look isn't news.
+            if d.looked.contains(k.number) { for x in k.devices {
+                let known: bool = x.device == d.id || (if d.peer_at(k.number, x.device) is .Some(p) { d.peers[p].identity == x.identity } else { false })
+                if !known && !d.strange.contains(x.device) { d.strange.push(x.device.clone()) }
+            } }
+            d.strange = [x.clone() for x in d.strange if k.devices.view_of().any(|y| y.device == x)]
+        }
+        for c in d.update(k.number, k.devices) {
+            if ours {
+                if c is .Removed(n) {
+                    then.push(.Console(if s.sealing.ousted { "$n is off your account. If it wasn't yours, change your password in another Palscape app too, or it can sign on again." } else { "A device is gone from your account: $n." }))
+                    s.sealing.ousted = false
+                }
+                continue
+            }
+            let who: str = k.name.clone()
+            then.push(.Note(who.clone(), match c {
+                .Added(n) => "$who added a device ($n). Their safety number changed.",
+                .Changed(n) => "$who's keys changed on $n. Their safety number changed.",
+                .Removed(n) => "$who removed a device ($n).",
+            }))
+            if c is .Removed(_) && k.devices.len() == 0 && !d.wary.contains(k.number) { d.wary.push(k.number) }
+        }
+        if k.devices.len() > 0 { d.wary = [n for n in d.wary if n != k.number] }
+    }
+}
+
+/// This computer's name as a device.
+priv fn device_name() -> (str, str) {
+    match std.os.target() { .Windows => ("Palscape Blood on Windows", "Windows"), _ => ("Palscape Blood on Linux", "Linux") }
+}
+
+priv fn publish(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) needs { pq.Native, std.sys.Random } fails { Snag } {
+    let _ = d.rotate(s.now)?
+    if s.sealing.refill { d.more_prekeys(ONCE_BATCH, s.now)? }
+    let (name, platform) = device_name()
+    let p: Publish = d.publication(me, name, platform)?
+    // Counted as published before they are. If they get lost on the way, we make more.
+    for k in p.once { d.published = std.num.max(d.published, k.id) }
+    s.sealing.refill = false
+    s.sealing.publish = false
+    s.sealing.check_at = s.now + CHECK_EVERY
+    let fresh: u64 = p.once.len()
+    then.push(.Send("publishKeys", std.json.encode(PublishBox { keys: p }), .Publish { fresh }))
+}
+
+/// Opens what can be opened, and asks for the devices we need for the rest. True when the keys moved.
+priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, mut keep: Vec<Kept>, mut then: Vec<Then>) -> bool needs { pq.Native } {
+    let moved: bool = false
+    let done: Vec<str> = []
+    let wait: Vec<Arrived> = []
+    for a in std.mem.take(mut s.sealing.arrived) {
+        let m: SealedIm = a.im.clone()
+        let mine: bool = m.from_number == s.number
+        let with: str = if mine { m.to.clone() } else { m.from.clone() }
+        // It comes again until it's acknowledged, and we may have read it before a crash.
+        if s.seen.contains(m.id) || done.contains(m.id) { done.push(m.id.clone()); continue }
+        let before: Option<Kept> = for k in had { if k.id == m.id { break .Some(k.clone()) } } else { .None }
+        if before is .Some(k) { done.push(m.id.clone()); then.push(.Line(m, a.live, k.text.clone())); continue }
+        // In the order they came.
+        if wait.view_of().any(|w| w.im.from_number == m.from_number) { wait.push(a.clone()); continue }
+        let from: str = "${m.from_number}"
+        let known: bool = if d.peer_at(m.from_number, m.from_device) is .Some(p) { m.from_identity is .None || m.from_identity == .Some(d.peers[p].identity.clone()) } else { false }
+        if !known && !a.asked {
+            // Their devices say whether it's one of theirs, and that it's new.
+            spoil(mut s, from)
+            ask_keys(mut s, from, true)
+            wait.push(Arrived { asked: true, ..a.clone() })
+            continue
+        }
+        if !known {
+            if ring_of(s, from) is .Some(r) && s.sealing.rings[r].known is .Asking { wait.push(a.clone()); continue }
+            // Not on their list any more: they may have removed it after sending this. The server says whose it was.
+            if d.peer_at(m.from_number, m.from_device) is .None && m.from_identity is .Some(id) {
+                d.peers.push(Peer { account: m.from_number, device: m.from_device.clone(), name: "a device that's gone", identity: id.clone() })
+                if !mine { then.push(.Note(with.clone(), "The next message came from a device $with doesn't have any more.")) }
+            }
+        }
+        done.push(m.id.clone())
+        let p: Option<Payload> = try { .Some(d.open_im(me, m)?) } catch { _ => .None }
+        moved = true
+        let .Some(said) = p else {
+            let _ = s.seen.insert(m.id.clone())
+            then.push(.Note(with, "A message from ${m.from} couldn't be decrypted on this device."))
+            continue
+        }
+        // Our devices talking to each other. We don't do that yet.
+        if said.control is .Some(_) { let _ = s.seen.insert(m.id.clone()); continue }
+        let text: str = if said.picture is .Some(_) { if said.text.len() > 0 { "[Picture: this app can't show it yet] ${said.text}" } else { "[Picture: this app can't show it yet]" } } else { said.text.clone() }
+        keep.push(Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text: text.clone() })
+        then.push(.Line(m, a.live, text))
+    }
+    s.sealing.arrived = wait
+    if done.len() > 0 { then.push(.Send("ackEncrypted", std.json.encode(AckOffline { ids: done }), .Quiet)) }
+    moved
+}
+
+priv fn show_opened(mut s: State, m: SealedIm, live: bool, text: str) {
+    if !s.seen.insert(m.id.clone()) { return }
+    let mine: bool = m.from_number == s.number
+    let with: str = if mine { m.to.clone() } else { m.from.clone() }
+    let line = ChatLine { kind: if mine { .Mine } else { .Theirs }, from: m.from.clone(), text: text.clone(), at: m.at, late: !live && !mine }
+    let i: u64 = open_chat(mut s, .Im, with)
+    if !mine { heard_typing(mut s, i, with, false) }
+    if live { add_line(mut s, i, line) } else { slot_in(mut s, with, line) }
+}
+
+/// Encrypts and sends the first letter of each conversation that has none on its way. True when the
+/// keys moved.
+priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> bool needs { pq.Native, std.sys.Random } {
+    let moved: bool = false
+    let own: str = "${s.number}"
+    let names: Vec<str> = []
+    for l in s.sealing.letters { if !names.view_of().any(|n| same_name(n, l.to)) { names.push(l.to.clone()) } }
+    for to in names {
+        loop {
+            let .Some(at) = letter_at(s, to) else { break }
+            let l: Letter = s.sealing.letters[at].clone()
+            if l.busy { break }
+            ask_keys(mut s, to, false)
+            ask_keys(mut s, own, false)
+            // Whichever of the two failed.
+            let failed: Option<str> = for who in [to.clone(), own.clone()] { if ring_of(s, who) is .Some(r) && s.sealing.rings[r].known is .No(why) { break .Some(why.clone()) } } else { .None }
+            if failed is .Some(why) {
+                drop_letter(mut s, to)
+                // Ask again for the next one.
+                s.sealing.rings = [r.clone() for r in s.sealing.rings if !(r.known is .No(_))]
+                then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): $why"))
+                continue
+            }
+            let .Some(theirs) = ready(s, to) else { break }
+            let .Some(ours) = ready(s, own) else { break }
+            let number: u64 = s.sealing.rings[theirs].number
+            if number != s.number && s.sealing.rings[theirs].devices.len() == 0 {
+                drop_letter(mut s, to)
+                if d.wary.contains(number) {
+                    // They could decrypt until now. Whoever runs the server could make it look like this.
+                    d.wary = [n for n in d.wary if n != number]
+                    moved = true
+                    then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): $to could read encrypted IMs before, and now has no device that can. Send it again to send it without encryption."))
+                } else { then.push(.Send("im", std.json.encode(SendIm { to: to.clone(), text: l.text.clone() }), .Im { chat: to.clone(), text: l.text.clone() })) }
+                continue
+            }
+            let devices: Vec<(u64, DeviceKeys)> = [(s.number, k.clone()) for k in s.sealing.rings[ours].devices if k.device != d.id]
+            if number != s.number { for k in s.sealing.rings[theirs].devices { devices.push((number, k.clone())) } }
+            let name: str = s.sealing.rings[theirs].name.clone()
+            let after: Device = d.clone()
+            let sealed: Option<SendSealed> = try { .Some(after.seal_im(me, std.json.encode(Say { text: l.text.clone() }), name, devices)?) } catch { _ => .None }
+            let .Some(m) = sealed else {
+                if l.again { drop_letter(mut s, to); then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): their keys didn't check out.")); continue }
+                s.sealing.letters[at].again = true
+                spoil(mut s, to)
+                spoil(mut s, own)
+                continue
+            }
+            d = after
+            moved = true
+            // Each of those is good for one session.
+            for r in [ours, theirs] { for k in 0..s.sealing.rings[r].devices.len() { s.sealing.rings[r].devices[k].once = .None } }
+            s.sealing.letters[at].busy = true
+            then.push(.Send("encryptedIM", std.json.encode(SendSealedBox { message: m }), .Sealed { to: to.clone(), text: l.text.clone(), number }))
+            break
+        }
+    }
+    moved
+}
+
+/// Puts what was read here before into conversation `i`.
+priv fn recall(mut s: State, i: u64, all: Vec<Kept>) {
+    let who: str = s.chats[i].title.clone()
+    let number: u64 = match ring_of(s, who) { .Some(r) => s.sealing.rings[r].number, .None => 0 }
+    let me: str = s.me.clone()
+    for n in 0..all.len() {
+        let k = all[all.len() - 1 - n]
+        if (if number > 0 { k.number != number } else { !same_name(k.with, who) }) || !s.seen.insert(k.id.clone()) { continue }
+        let _ = file_line(mut s, i, ChatLine { kind: if k.mine { .Mine } else { .Theirs }, from: if k.mine { me.clone() } else { who.clone() }, text: k.text.clone(), at: k.at })
+    }
+}
+
+priv fn safety_numbers(mut s: State) fails { Snag } {
+    let own: str = "${s.number}"
+    let .Some(o) = ready(s, own) else { return }
+    let mine: Vec<str> = [s.sealing.me.clone()]
+    for k in s.sealing.rings[o].devices { if !mine.contains(k.identity) { mine.push(k.identity.clone()) } }
+    for i in 0..s.sealing.rings.len() {
+        let r: Ring = s.sealing.rings[i].clone()
+        if i == o || r.safety.len() > 0 || r.devices.len() == 0 || !(r.known is .Yes) { continue }
+        s.sealing.rings[i].safety = safety_number(s.number, mine, r.number, [k.identity.clone() for k in r.devices])?
+    }
+}
+
+// ── other devices on our account ────────────────────────────────────────────────────────────
+
+/// Something about the account, not about one conversation.
+fn say(mut s: State, text: str) {
+    note_in(mut s, 0, text.clone())
+    let i: u64 = s.active
+    if s.sealing.loud && i != 0 { note_in(mut s, i, text.clone()) }
+}
+
+/// Asks about the devices nobody has vouched for: once each time we sign on.
+priv fn ask_whose(mut s: State, d: Device) {
+    s.sealing.strangers = []
+    for x in d.strange {
+        if s.sealing.ousting.contains(x) { continue }
+        if d.peer_at(s.number, x) is .Some(p) { s.sealing.strangers.push(Stranger { device: x.clone(), name: d.peers[p].name.clone() }) }
+    }
+    s.sealing.ousting = [x.clone() for x in s.sealing.ousting if d.strange.contains(x)]
+    // One that left and comes back is news again.
+    s.sealing.told = [x.clone() for x in s.sealing.told if d.strange.contains(x)]
+    let fresh: Vec<Stranger> = [x.clone() for x in s.sealing.strangers if !s.sealing.told.contains(x.device)]
+    // Whatever was said about the last one is old news.
+    if fresh.len() > 0 { s.alert = "" }
+    for x in fresh {
+        s.sealing.told.push(x.device.clone())
+        say(mut s, "Another device is on your account now: ${x.name}. It gets your encrypted IMs too. Is it yours? Type /device yes, or /device no to take it off.")
+    }
+}
+
+/// Answers for the first one asked about.
+pub fn State.own_device(mut s: State, ours: bool) {
+    if s.sealing.strangers.len() == 0 { s.note("There's no new device on your account to ask about."); return }
+    let x: Stranger = s.sealing.strangers[0].clone()
+    if s.cut() { s.note("Not connected right now. Try again in a moment."); return }
+    let _ = s.sealing.strangers.try_remove(0)
+    if ours { s.sealing.vouched.push(x.device.clone()); s.sealing.work = true; s.note("${x.name} is yours."); return }
+    s.sealing.ousting.push(x.device.clone())
+    s.alert = "Taking ${x.name} off your account…"
+    s.note(s.alert.clone())
+    send(mut s, "removeKeys", std.json.encode(DeviceRef { device: x.device.clone() }), .Oust(x.name.clone()))
+}
+
+/// It's off. The list of our devices says so next.
+fn ousted(mut s: State) {
+    s.sealing.ousted = true
+    let me: str = "${s.number}"
+    spoil(mut s, me)
+    ask_keys(mut s, me, true)
+}
+
+/// Another of our devices took this one off. The server takes no more encrypted IMs from it. What's kept
+/// here stays: the server's word is no reason to delete it.
+priv fn put_out(mut s: State) {
+    s.sealing.gone = false
+    s.sealing.phase = .Off
+    send(mut s, "signOff", "{}", .Quiet)
+    s.problem = "This computer was taken off your account from another device. Signing on here adds it back."
+}
+
+// ── taking this computer off the account ────────────────────────────────────────────────────
+
+/// What it does, for whoever asks first.
+pub const FORGET: [str; 4] = [
+    "This takes this computer off your account: people's apps stop encrypting IMs for it.",
+    "It deletes its keys and the encrypted IMs kept here, and signs you off. That can't be undone.",
+    "Signing on here again adds it back as a new device, and safety numbers change each time.",
+    "Type /forget yes to do it.",
+]
+
+/// Whether this computer is a device on the account, as far as we know.
+pub fn State.is_device(s: State) -> bool { s.sealing.device.len() > 0 }
+
+/// Takes it off. The server goes first: with the keys gone, we couldn't say which device it was.
+pub fn State.forget(mut s: State) {
+    if !s.is_device() { s.note("This computer isn't one of your account's devices."); return }
+    if s.sealing.letters.len() > 0 || s.sealing.arrived.len() > 0 { s.alert = "An IM is still on its way. Try again in a moment."; s.note(s.alert.clone()); return }
+    // The server may take a moment.
+    s.alert = "Taking this computer off your account…"
+    s.note(s.alert.clone())
+    send(mut s, "removeKeys", std.json.encode(DeviceRef { device: s.sealing.device.clone() }), .Forget)
+}
+
+/// Deletes the files and signs off. Staying on would only make it a device again.
+priv fn erase_here(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    s.sealing.erase = false
+    s.sealing.phase = .Off
+    let clean: bool = erase_vault(s.number, s.sealing.place)
+    send(mut s, "signOff", "{}", .Quiet)
+    s.problem = if clean { "This computer is off your account. Signing on here again adds it back." }
+        else { "This computer is off your account, but some of its keys couldn't be deleted. They're in the \"keys\" folder beside the settings." }
+}
+
+// ── /safety ─────────────────────────────────────────────────────────────────────────────────
+
+/// Says whether an IM conversation is encrypted, and its safety number, as notes.
+fn State.tell_safety(mut s: State, i: u64) {
+    let (short, long) = s.lock_words(i)
+    let who: str = s.chats[i].title.clone()
+    note_in(mut s, i, "$short. $long")
+    let n: str = s.safety(i)
+    if n.len() == 0 { return }
+    note_in(mut s, i, "Your safety number with $who:")
+    for half in halves(n) { note_in(mut s, i, "    $half") }
+    note_in(mut s, i, "Compare it with $who in person or on a call. If it matches, nobody is in the middle. It changes when either of you adds a device.")
+    note_in(mut s, i, UNAUDITED.clone())
+}
+
+/// A safety number as two lines of six groups.
+pub fn halves(n: str) -> [str; 2] { if n.len() == 71 { [n[0..35].clone(), n[36..].clone()] } else { [n.clone(), ""] } }
+
+fn safety_command(mut s: State, rest: str) {
+    if rest.len() > 0 { let i: u64 = open_chat(mut s, .Im, rest); s.show(i) }
+    let i: u64 = s.active
+    if !(s.chats[i].kind is .Im) { s.note("Whose? For example: /safety n00b"); return }
+    if s.sealing.phase is .Off { s.note("This server doesn't have encrypted IMs, or they're off."); return }
+    let who: str = s.chats[i].title.clone()
+    if same_name(who, s.sealing.host) { s.note("IMs to $who go to the server's operators, so they aren't encrypted."); return }
+    if ready(s, who) is .Some(_) { s.tell_safety(i); return }
+    s.sealing.tell = .Some(s.chats[i].id)
+    ask_keys(mut s, who, true)
+}

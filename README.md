@@ -7,12 +7,12 @@ windows that look like the Mac app. They share everything but the drawing, and s
 ![The windows](docs/window.png)
 ![The terminal](docs/im.png)
 
-They do sign-on, a live buddy list with groups, IMs (with offline delivery and typing), group chats, rooms,
+They do sign-on, a live buddy list with groups, [encrypted IMs](#encrypted-ims) (with offline delivery and typing), group chats, rooms,
 away messages, statuses, going idle, appearing offline, buzzes, profiles (and editing yours), finding people, Random Chat,
 blocking and buddy requests. Opening an IM brings back what was said in the last days. Right-click a buddy, a group or someone in a room for more.
 
 **Don't use them for anything that matters yet.** Blood is an early pre-alpha, and its authors say
-its crypto and TLS are unaudited and not for production.
+its crypto and TLS are unaudited and not for production. That goes for the encrypted IMs too.
 
 ## Download
 
@@ -69,7 +69,7 @@ This runs from WSL and leaves `palscape-blood.exe` and its `lib` in `src/palscap
 Windows home folder, or in the folder you name. It uses Blood 0.0.21, the first release with a Windows
 compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.patch` fits. It needs
 Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
-downloads the rest. `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
+downloads the rest. `tools/pack-windows.sh` then makes the release's zip from it. `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
 
 ## Run it
 
@@ -88,11 +88,39 @@ Windows. Your password isn't.
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
+## Encrypted IMs
+
+IMs are encrypted end to end when the other person's app can decrypt them: Palscape's own apps, or this one. The
+lock over an IM says so, and clicking it shows your safety number, to compare with theirs. In the terminal it's
+`/safety`. The design is Palscape's: X25519 with ML-KEM-768, Ed25519 with ML-DSA-65, and a double ratchet.
+
+**Don't rely on it.** Nobody outside the project has reviewed the design or this code, and most of the cryptography
+is Blood's own, which its authors say isn't for production.
+
+- **Signing on makes this computer a device on your account.** Your other devices and your buddies' apps say that
+  one was added, and your safety numbers change.
+- **When another device joins your account**, it asks whether that one's yours. Remove It takes it off, or `/device no`
+  in the terminal. Whoever knows your password can sign on and add it again, so change that too, in one of
+  Palscape's own apps.
+- **Done with this computer?** Remove This Computer, in the menu under your name, takes it off your account, deletes
+  its keys and the IMs kept here, and signs you off. In the terminal it's `/forget`. Otherwise the server keeps the
+  device until it hasn't signed on for 90 days. IMs wait for it meanwhile, for up to 30 days, and once 500 do,
+  people are told you have too many waiting.
+- **The keys stay on this computer**, in `~/.config/palscape-blood/keys`, or `%APPDATA%\Palscape Blood\Keys` on
+  Windows. Windows protects them so that only your Windows account can read them. On Linux only your user may open
+  them, but any program you run can. Don't just delete the folder: the old device would stay on your account.
+- **Encrypted IMs you've read or sent are kept there for 7 days**, sealed, because the server can't give them back.
+- **It won't quietly go back to plain IMs.** If someone could decrypt and suddenly can't, your next IM to them
+  isn't sent, and the client asks you to send it again. IMs to people whose apps never could are plain, as before.
+- Group chats, rooms, buzzes, away messages and IMs to the server's own account aren't encrypted. The server always
+  knows who writes to whom, and when.
+
 ## What's where
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`) and how others see you (`status`), all without any I/O, what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`) and how others see you (`status`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, and `sealed`, which decides what's sent), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
+| `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
 | `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), text with emoji (`text`), the loop (`main`), and what `ui` can't do (`native.c`) |
 
@@ -100,7 +128,9 @@ Windows. Your password isn't.
 
 - Making an account, changing your password, props, making rooms, reporting someone, pictures, rich
   text and the rest of the Mac app. Its controls for these are left out.
-- End-to-end encrypted IMs. The server's placeholder text shows instead.
+- Pictures in encrypted IMs, which show as "[Picture…]", and the encrypted history that Palscape's apps sync between
+  your devices: a new device starts empty.
+- A list of your devices. You can take off the computer you're on, and a new one when it joins, but not an old phone.
 - Asking about a new certificate's fingerprint, as the other clients do.
 
 On Windows:
@@ -141,6 +171,9 @@ The clients are under the [MIT License](LICENSE).
 
 The `tools/ui-*.patch` files change code from [Blood](https://github.com/anomalyco/blood), which is under the MIT
 License, Copyright (c) 2026 Anomaly. `vendor.sh` puts the license's full text in `pkg`.
+
+mlkem-native and mldsa-native are under the Apache License 2.0, the ISC License or the MIT License, whichever you
+choose. `vendor.sh` puts each one's text beside it in `pkg`.
 
 The country names in `core/countries.blood` are from Unicode's CLDR, under the
 [Unicode License v3](core/UNICODE-LICENSE.txt).

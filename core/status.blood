@@ -26,6 +26,8 @@ pub struct Past {
     more: bool = false,
     /// The time of the oldest we have.
     from: u64 = 0,
+    /// The encrypted ones this computer kept are here.
+    recalled: bool = false,
 }
 
 pub fn CustomStatus.shown(c: CustomStatus) -> str { if c.emoji is .Some(e) { "$e ${c.text}" } else { c.text.clone() } }

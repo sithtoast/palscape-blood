@@ -62,6 +62,9 @@ test "offline messages show once and are always acknowledged" {
     assert s.chats[1].lines.len() == 1
     assert s.outbox.len() == 2
     assert s.outbox[0].contains("\"ackOffline\":{\"ids\":[\"m1\"]}")
+    // It says it waited. One that comes while we're on doesn't.
+    feed(mut s, "{\"im\":{\"from\":\"amy\",\"text\":\"there you are\",\"id\":\"m2\",\"at\":6}}")?
+    assert [l.late for l in s.chats[1].lines] == [true, false]
 }
 
 test "rooms: join, talk, people come and go, leave" {

@@ -20,7 +20,7 @@ pub fn settings_in(text: [u8]) -> Settings {
 }
 
 /// The system's folder for settings, and ours in it: `~/.config/palscape-blood`, or `%APPDATA%\Palscape Blood` on Windows.
-priv fn settings_dir() -> Option<(str, str)> needs { std.sys.Env } {
+fn settings_dir() -> Option<(str, str)> needs { std.sys.Env } {
     let .Some(home) = std.sys.config_dir() else { return .None }
     .Some((home, if std.os.target() is .Windows { "$home\\Palscape Blood" } else { "$home/palscape-blood" }))
 }

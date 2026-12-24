@@ -35,7 +35,8 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                 scene(a, p, chat, wide, scene_h, mut v)
                 rule(p, mut v, "under-scene")
             } else if !group {
-                im_header(a, p, chat, mut v)
+                im_header(a, p, chat, a.s.lock(c), talk.id, mut v)
+                if talk.lock { lock_card(a, p, c, talk.id, wide, mut v) }
             }
             v.col("log", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 6.0), style: white }) { mut v =>
                 let n: u64 = chat.lines.len()
@@ -79,8 +80,8 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.PageDown, ui.Mods {}, .Scroll(talk.id, -talk.log_h * 0.9))
 }
 
-/// The strip over an IM, with a button for their profile. A right-click has the rest.
-priv fn im_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
+/// The strip over an IM, with buttons for the encryption and their profile. A right-click has the rest.
+priv fn im_header(a: App, p: Pen, chat: pal.Chat, lock: pal.Lock, id: u64, mut v: ui.View<Msg>) {
     let title: str = chat.title.clone()
     let under: str = "Not on your buddy list"
     if a.buddy(chat.title) is .Some(b) {
@@ -93,6 +94,12 @@ priv fn im_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
     v.stack("head", ui.Box { h: .Fixed(42.0) }) { mut v =>
         header(a, p, mut v, title, under)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            if !(lock is .Unknown) {
+                v.row("lock", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                    v.on_click(.Lock(id))
+                    icon(p, mut v, "i", if lock is .Shut { .Lock } else { .Unlocked }, hue(WHITE))
+                }
+            }
             v.row("info", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
                 v.on_click(.Info(chat.title.clone()))
                 icon(p, mut v, "i", .Info, hue(WHITE))
@@ -100,6 +107,42 @@ priv fn im_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
         }
     }
     menu_for(mut v, p.win, Subject.Person(chat.title.clone()))
+}
+
+/// Under the strip once the lock's been clicked: what it means, and the safety number.
+priv fn lock_card(a: App, p: Pen, c: u64, id: u64, wide: f32, mut v: ui.View<Msg>) {
+    let inside: f32 = wide - 24.0
+    let bold = v.style(type_style(12.0, SEMIBOLD, hue(p.look.ink)))
+    let small = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let digits = v.style(ui.Style { text_align: .Some(.Center), ..type_style(14.0, MEDIUM, hue(p.look.ink)) })
+    let back = v.style(ui.Style { bg: .Some(hue(p.look.control)) })
+    let (short, long) = a.s.lock_words(c)
+    let number: str = a.s.safety(c)
+    let who: str = a.s.chats[c].title.clone()
+    v.col("lock-card", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 5.0, style: back }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            v.text("t", short, bold)
+            v.space()
+            push_button(p, mut v, "done", "Done", true, false, .Lock(id))
+        }
+        note_of(a, p, mut v, "long", long, small, inside)
+        if number.len() > 0 {
+            v.text("what", "Safety number", bold)
+            let two: [str; 2] = pal.halves(number)
+            for i in 0..2 { v.row_ix(i, ui.Box { justify: .Center }) { mut v => v.text("n", two[i], digits) } }
+            note_of(a, p, mut v, "how", "Compare it with $who in person or on a call. If it matches, nobody is in the middle. It changes when either of you adds a device.", small, inside)
+        }
+        if a.s.lock(c) is .Shut { note_of(a, p, mut v, "care", pal.UNAUDITED, small, inside) }
+    }
+    rule(p, mut v, "under-lock")
+}
+
+/// Small print, wrapped to `wide`.
+priv fn note_of(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, look: ui.StyleId, wide: f32) {
+    let rows: Vec<Row> = wrap(a.book, text, 11.0, REGULAR, wide, 0.0)
+    v.col(key, ui.Box {}) { mut v =>
+        for r in 0..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(14.0), align: .Center }) { mut v => put_pieces(a, p, mut v, rows[r].pieces, 11.0, look) } }
+    }
 }
 
 /// The strip over a group chat, across its whole window. The button on it, or a right-click, has the menu.
@@ -159,6 +202,7 @@ priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<
                     put_pieces(a, p, mut v, rows[r].pieces, size, words)
                 }
             }
+            if l.late { v.row("late", ui.Box { h: .Fixed(13.0), align: .Center }) { mut v => v.text("t", pal.LATE, stamp) } }
         }
     }
 }

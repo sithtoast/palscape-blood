@@ -8,6 +8,11 @@ Don't use this for anything that matters yet.
 3. Sign on. They connect to palscape.chat. These clients can't make an account: sign up at
    https://palscape.chat/signup, which takes an invite.
 
+IMs are encrypted end to end with people whose apps can decrypt them. Nobody has audited that either.
+Your keys are in ~/.config/palscape-blood/keys: anyone who can read that folder can read your IMs.
+Signing on adds this computer to your account's devices. Remove This Computer in the menu under your
+name, or /forget in the terminal, takes it off again.
+
 Both take --name YourName to fill in your name, and --host to pick another server. --help lists the
 rest, and /help lists the commands once you're on.
 
