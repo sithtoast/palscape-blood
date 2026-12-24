@@ -32,5 +32,8 @@ usually have already:
 It has been tried on Ubuntu 22.04, Debian 12, Fedora 43 and 45, and Arch, on X11 without a graphics
 card. Someone also uses it on Arch with KDE. Other desktops and most cards are untested.
 
+Both ask GitHub for the latest version when they open and tell you if there's a newer one. New Versions
+in the menu under your name, or /update off in the terminal, turns that off.
+
 Source and changes: https://github.com/sithtoast/palscape-blood
 Licenses: LICENSE.txt, "licenses", and the OFL and Unicode files in lib/fonts.

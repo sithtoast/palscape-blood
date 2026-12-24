@@ -1,10 +1,10 @@
 /// `palscape.window`: the Palscape client in a native window.
 Package {
     name: "palscape.window"
-    version: "0.10.0"
+    version: "0.11.0"
     entry: "palscape.window.main"
     deps: [
-        Dep { name: "pal", caps: [.Fs, .Net], allow_ffi: true }
+        Dep { name: "pal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "pq", allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }

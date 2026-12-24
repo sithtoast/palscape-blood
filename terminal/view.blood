@@ -69,6 +69,9 @@ pub struct App {
     seek: bool = false,
     filled: bool = false,
     unsave: bool = false,
+    updates: pal.Updates = pal.Updates { loud: true },
+    /// `kept` changed since it was last saved.
+    unsaved: bool = false,
 }
 
 /// The fields on the card, in order. Signing on by itself is only for the account that's remembered.
@@ -225,6 +228,7 @@ priv fn sign_on_card(mut v: tui.View<Msg>, a: App) {
             }
             v.text(if joining { "Ctrl-N: I already have a screen name" } else { "Ctrl-N: get a screen name" }, foreground: hue(MUTED))
         }
+        if a.updates.shown(a.kept) { v.text("${a.updates.title()}: ${pal.LATEST}", foreground: hue(HIGHLIGHT)) }
     }
 }
 

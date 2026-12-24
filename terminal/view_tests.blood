@@ -297,3 +297,17 @@ test "a sign-on nobody answered keeps the password, and a computer that's off th
     a.start_over()
     assert a.form.password.is_empty() && !a.save && !a.auto
 }
+
+test "a new version shows under the sign-on card, even in a small window, and turning that off is saved" {
+    let a = App.new("bob", "", "palscape.chat:5190", 0)
+    a.keep_name = true
+    a.form.joining = true
+    a.updates.found = "999.0.0"
+    let t = tui.TestApp.new<Msg>(100, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("Palscape Blood 999.0.0 is out: https://github.com/sithtoast/palscape-blood/releases/latest") && t.contains("Ctrl-N: I already") && t.contains("Get a Screen Name")
+    let _ = a.remember()
+    a.s.submit("/update off")
+    let _ = a.look(1)
+    assert !a.kept.updates && a.remember() && !a.remember()
+}

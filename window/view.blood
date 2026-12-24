@@ -267,6 +267,7 @@ priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
         text_link(p, mut v, "join", if joining { "I already have a screen name" } else { "Get a Screen Name" }, .Joining(!joining))
         if !joining { v.spacer("gap6", .Fill, .Fixed(4.0)); text_link(p, mut v, "forgot", "Forgot your password?", .Page("/recover")) }
         v.space()
+        if a.updates.shown(a.kept) { text_link(p, mut v, "update", a.updates.title(), .GetUpdate); v.spacer("gap7", .Fill, .Fixed(4.0)) }
         v.text("version", "Palscape ${pal.VERSION} · Blood $BLOOD", caption)
         v.spacer("gap4", .Fill, .Fixed(6.0))
     }
@@ -344,7 +345,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
         // One question at a time: a device that's new to the account's encryption has just signed on too.
-        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) }
+        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) } else if a.updates.shown(a.kept) { new_version(a, p, mut v) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
             let all = sections(a.s)
@@ -413,6 +414,22 @@ priv fn alert(a: App, p: Pen, mut v: ui.View<Msg>) {
     v.row("alert", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
         v.text_box("text", a.s.alert, .Fill, .Hug, ink)
         v.button_box("shut", "×", .Fixed(16.0), .Fixed(16.0), shut, .Hush)
+    }
+}
+
+/// There's a newer version than this. Palscape's own apps offer the same three choices.
+priv fn new_version(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style { bg: .Some(sheer(GOLD, 0.2)) })
+    let head = v.style(type_style(11.0, BOLD, hue(p.look.ink)))
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
+    v.col("update", ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.text_box("head", a.updates.title(), .Fill, .Hug, head)
+        v.text_box("text", "You have ${pal.VERSION}. Its page says what's new and has the download.", .Fill, .Hug, ink)
+        v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            push_button(p, mut v, "skip", "Skip It", true, false, .SkipUpdate)
+            push_button(p, mut v, "later", "Later", true, false, .LaterUpdate)
+            push_button(p, mut v, "get", "Open Page", true, true, .GetUpdate)
+        }
     }
 }
 

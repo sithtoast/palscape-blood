@@ -1,0 +1,110 @@
+/// A newer version of these clients. GitHub's address for the latest release answers with a link to that
+/// release's page, and the version is the end of it, so one request says it all. Nothing is downloaded.
+namespace pal
+
+/// The page of the latest release.
+pub const LATEST: str = "https://github.com/sithtoast/palscape-blood/releases/latest"
+priv const TAGGED: str = "https://github.com/sithtoast/palscape-blood/releases/tag/v"
+
+/// In milliseconds: how long after opening to look, how often, and when to try again after no answer.
+priv const FIRST_LOOK: u64 = 2000
+priv const LOOK_AGAIN: u64 = 43200000
+priv const LOOK_RETRY: u64 = 3600000
+
+pub struct Updates {
+    /// The newer version there is, or "".
+    pub found: str = "",
+    /// Not now: it's gone until the program opens again.
+    pub later: bool = false,
+    /// When to look next, whether we are, and whether someone's waiting to hear.
+    next: u64 = 0,
+    pub busy: bool = false,
+    asked: bool = false,
+    /// There's nowhere to show it but the conversation.
+    pub loud: bool = false,
+}
+
+/// The three numbers of "0.10.0".
+priv fn numbers(v: str) -> Option<[u64; 3]> {
+    let out: [u64; 3] = [0; 3]
+    let parts: Vec<str> = v.split(".")
+    if parts.len() != 3 { return .None }
+    for i in 0..3 {
+        if parts[i].len() == 0 || parts[i].len() > 6 { return .None }
+        for k in 0..parts[i].len() { if parts[i].byte(k) < '0' || parts[i].byte(k) > '9' { return .None } }
+        out[i] = try { std.num.parse_u64(parts[i])? } catch { _ => return .None }
+    }
+    .Some(out)
+}
+
+/// Whether version `v` came after `than`. Anything that isn't a version didn't.
+fn newer(v: str, than: str) -> bool {
+    let .Some(a) = numbers(v) else { return false }
+    let .Some(b) = numbers(than) else { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// The version whose page `link` is, or "". Only our own pages count.
+fn version_of(link: str) -> str {
+    if !link.starts_with(TAGGED) { return "" }
+    let v: str = link[TAGGED.len()..].clone()
+    if numbers(v) is .Some(_) { v } else { "" }
+}
+
+/// Whether to show it.
+pub fn Updates.shown(u: Updates, kept: Settings) -> bool { u.found.len() > 0 && !u.later && u.found != kept.skip }
+
+/// Deals with what was asked of it. True when it's time to look: then `hear` is due.
+pub fn Updates.tick(mut u: Updates, mut s: State, mut kept: Settings, now: u64) -> bool {
+    let word: str = std.mem.take(mut s.upkeep)
+    if word == "off" { kept.updates = false; s.tell("It won't look for new versions by itself any more. Check Now, or /update, still does.") }
+    if word == "on" { kept.updates = true; s.tell("It looks for a new version when it opens, and twice a day.") }
+    if word == "now" { u.asked = true; if !u.busy { s.tell("Looking for a new version…") } }
+    if u.loud && s.online && u.shown(kept) && s.heard_of != u.found { s.heard_of = u.found.clone(); say(mut s, u.news()) }
+    if u.next == 0 { u.next = now + FIRST_LOOK }
+    // The clock may have been set back.
+    if u.next > now + LOOK_AGAIN { u.next = now + LOOK_AGAIN }
+    if u.busy || !(u.asked || (kept.updates && now >= u.next)) { return false }
+    u.busy = true
+    true
+}
+
+/// What came of looking: the latest version, or "" when there was no answer.
+pub fn Updates.hear(mut u: Updates, mut s: State, mut kept: Settings, now: u64, latest: str) {
+    u.busy = false
+    u.next = now + if latest.len() > 0 { LOOK_AGAIN } else { LOOK_RETRY }
+    let asked: bool = u.asked
+    u.asked = false
+    if newer(latest, VERSION) {
+        if u.found != latest { u.later = false }
+        u.found = latest.clone()
+        // Someone who asks wants to know about one they skipped too.
+        if asked { u.later = false; kept.skip = ""; s.alert = ""; s.heard_of = "" }
+    } else if asked { s.tell(if latest.len() > 0 { "Palscape Blood $VERSION is the newest version." } else { "Couldn't look for a new version: GitHub didn't answer. Try again later." }) }
+}
+
+/// What the terminal says about it.
+pub fn Updates.news(u: Updates) -> str { "Palscape Blood ${u.found} is out, and this is $VERSION. Get it at $LATEST" }
+
+pub fn Updates.title(u: Updates) -> str { "Palscape Blood ${u.found} is out" }
+
+/// Asks GitHub for the latest version. "" when there's no answer, or none that makes sense.
+fn latest_version() -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Random, std.sys.Clock } {
+    provide { http.HostLookup = http.DnsLookup } { provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+        try {
+            let r = http.Client.execute(http.ClientRequest.head(LATEST).with_header("User-Agent", "palscape-blood")?)?
+            if r.status >= 300 && r.status < 400 { version_of(r.header("location") ?? "") } else { "" }
+        } catch { _ => "" }
+    } }
+}
+
+/// Looks each time it's asked, until `asks` closes. It can take many seconds, so fork it.
+pub fn look_for_updates(asks: std.sync.Channel<bool>, line: std.sync.Sink<str>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+{
+    loop {
+        let _ = try { asks.recv()? } catch { _ => return }
+        let _ = line.try_send(latest_version())
+    }
+}

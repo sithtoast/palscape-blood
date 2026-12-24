@@ -20,6 +20,9 @@ pub struct Screen {
     wake: terminal.WakeChannel,
     rt: tui.Runtime<Msg>,
     events: Vec<terminal.Event> = [],
+    /// To look for a new version, and what came of it.
+    looks: std.sync.Sink<bool>,
+    latest: std.sync.Channel<str>,
 }
 
 /// One decoded terminal event's effect on the app. `rx` holds the bytes a paste points into.
@@ -86,7 +89,17 @@ pub fn App.remember(mut a: App) -> bool {
     if a.keep_name { a.kept.save = a.save; a.kept.auto = a.auto }
     a.kept.name = name
     a.kept.idle_after = a.s.idle_after
-    a.kept != was
+    let news: bool = a.unsaved || a.kept != was
+    a.unsaved = false
+    news
+}
+
+/// Whether it's time to look for a new version.
+fn App.look(mut a: App, now: u64) -> bool {
+    let was: bool = a.kept.updates
+    let due: bool = a.updates.tick(mut a.s, mut a.kept, now)
+    if a.kept.updates != was { a.unsaved = true }
+    due
 }
 
 priv fn scroll_by(mut a: App, rows: u64, w: u16, h: u16) {
@@ -212,9 +225,13 @@ priv fn paint(mut sc: Screen, a: App) -> bool needs { terminal.HostSys, std.os.L
 /// Waits for the keyboard, a resize or `fd` (`-1` for none), then feeds what was typed to `a`.
 /// Answers what the app asks for and whether `fd` has something to read.
 priv fn wait(mut sc: Screen, mut a: App, fd: i32, max_ns: i64) -> (Act, bool)
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock }
 {
-    let ns: i64 = if sc.rt.keys.deadline != 0 { 20_000_000 } else { max_ns }
+    let now: u64 = now_ms()
+    let said: str = a.s.heard_of.clone()
+    match sc.latest.try_recv() { .Ok(v) => a.updates.hear(mut a.s, mut a.kept, now, v), .Err(_) => () }
+    if a.look(now) { let _ = sc.looks.try_send(true) }
+    let ns: i64 = if sc.rt.keys.deadline != 0 { 20_000_000 } else if a.s.heard_of != said { 1_000_000 } else if a.updates.busy && (max_ns < 0 || max_ns > 200_000_000) { 200_000_000 } else if max_ns < 0 { 1_000_000_000 } else { max_ns }
     let ready: i32 = sc.wake.wait_host(mut sc.host, fd, ns)
     if ready < 0 { return (.Quit, false) }
     if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 {
@@ -424,10 +441,24 @@ pub fn main() -> u8 {
         a.keep_name = !told
         // The settings' minutes, before there's a sign-on to have them.
         a.s.idle_after = a.kept.idle_after
-        let sc = Screen { host, wake: terminal.WakeChannel.open(), rt }
-        run(mut sc, mut a, target, c.ask)
-        let Screen { host: h, wake, .. } = sc
-        terminal.WakeChannel.close(move wake)
-        terminal.Host.close(move h).to_u8()
+        let asks: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move asks) }
+        let latest: std.sync.Channel<str> = std.sync.Channel.new(1)
+        let answers: std.sync.Sink<str> = latest.sink()
+        defer { std.sync.Sink.release(move answers) }
+        let sc = Screen { host, wake: terminal.WakeChannel.open(), rt, looks: asks.sink(), latest }
+        scope {
+            let looker = fork { pal.look_for_updates(asks, answers) }
+            run(mut sc, mut a, target, c.ask)
+            let Screen { host: h, wake, looks, latest: heard, .. } = sc
+            std.sync.Sink.release(move looks)
+            std.sync.Channel.release(move heard)
+            terminal.WakeChannel.close(move wake)
+            let code: u8 = terminal.Host.close(move h).to_u8()
+            // No need to wait for an answer nobody will see.
+            if a.updates.busy { std.sys.Process.exit(code) }
+            std.tasks.Task.join_ok(move looker)
+            code
+        }
     }
 }

@@ -15,10 +15,12 @@ if [ -z "$src" ]; then
 fi
 rm -rf pkg; mkdir pkg
 cp "$src/LICENSE" "$src/THIRD-PARTY-NOTICES.md" pkg/
-for p in abi ansi fuzzy terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
+for p in abi ansi fuzzy http schedule terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
 # Parts of `ui` for other platforms and apps, and Blood's own tests.
 for p in android desktop examples inbox ios terminal web; do rm -rf "pkg/ui/$p"; done
 rm -rf pkg/abi/export_tests
+# HTTP/3, and another way to TLS than the one its client uses.
+rm -rf pkg/http/h3 pkg/http/tls
 find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
 # Draws on the GPU under WSL, where Blood's `ui` only finds the CPU. It fits 0.0.20 only.

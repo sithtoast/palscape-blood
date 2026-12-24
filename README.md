@@ -93,6 +93,11 @@ the terminal it's `/devices`. IMs you send or read on one show up as such on the
 
 A link in a message asks before it opens your browser, unless it goes to the server you're on.
 
+Shortly after opening, and twice a day, the clients ask GitHub which release is the latest, and say so if it's newer.
+They send GitHub nothing about you, though like any website it sees your internet address. They don't download or
+install anything. New Versions in the menu under your name, or `/update off` in the terminal, turns that off, and
+`/update` looks right away.
+
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
 
 ## Your account
@@ -153,7 +158,7 @@ is Blood's own, which its authors say isn't for production.
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`) and text styles and links (`markup`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`) and text styles and links (`markup`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`) and TCP and TLS (`net`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
 | `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` can't do (`native.c`) |

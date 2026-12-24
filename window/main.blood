@@ -154,6 +154,9 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .OpenLink => { a.browse = a.link.clone(); close_sheet(mut a, mut cmds) },
         .CopyLink => { a.copy = a.link.clone(); close_sheet(mut a, mut cmds) },
+        .GetUpdate => { a.browse = pal.LATEST.clone(); a.updates.later = a.s.online },
+        .LaterUpdate => a.updates.later = true,
+        .SkipUpdate => a.kept.skip = a.updates.found.clone(),
         .Sounds(pack) => { a.kept.sounds = pack; a.s.cues = [pal.Cue.Message] },
         .Dark(want) => { a.dark = want; a.kept.dark = want; a.menu = false },
         .Idle(minutes) => a.s.idle_after = minutes,
@@ -654,13 +657,22 @@ pub fn main() -> u8 {
         defer { std.sync.Channel.release(move asks) }
         let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
         defer { std.sync.Channel.close_drain(move line) { move d => pal.hang_up(move d) } }
+        let looks: std.sync.Channel<bool> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move looks) }
+        let latest: std.sync.Channel<str> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move latest) }
+        let answers: std.sync.Sink<str> = latest.sink()
+        defer { std.sync.Sink.release(move answers) }
         // `ui` can't watch a socket on Linux yet, so while there's one the loop looks in this often.
         // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
-        scope { loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
+        scope {
+        let looker = fork { pal.look_for_updates(looks, answers) }
+        let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
             r.set_idle_wait_ms(if soon || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
                 if move conn is .Some(c) { c.close() }
                 // It would hold the program up until it connects or gives up.
+                if a.updates.busy { std.sys.Process.exit(0) }
                 if move call is .Some(k) { let Call { job, .. } = k; std.sys.Process.exit(0); std.tasks.Task.join_ok(move job) }
                 break 0
             }
@@ -709,6 +721,10 @@ pub fn main() -> u8 {
                 a.s.quiet(still)
                 if still < THERE_MS { read_front(r, mut a) }
             }
+            let seen: bool = a.updates.shown(a.kept)
+            match latest.try_recv() { .Ok(v) => { a.updates.hear(mut a.s, mut a.kept, a.s.now, v); redraw = true }, .Err(_) => () }
+            if a.updates.tick(mut a.s, mut a.kept, a.s.now) { let _ = looks.try_send(true); redraw = true }
+            if seen != a.updates.shown(a.kept) { redraw = true }
             sound(mut a)
             let blank: u64 = a.password.value.len()
             recall(mut a)
@@ -719,7 +735,11 @@ pub fn main() -> u8 {
             if upload(mut r, mut a) { redraw = true }
             if redraw { soon = true; r.invalidate_all(); r.wake_now() }
             continue(next, still)
-        } }
+        }
+        std.sync.Channel.close(looks)
+        std.tasks.Task.join_ok(move looker)
+        code
+        }
     }
 }
 

@@ -1,0 +1,35 @@
+/// The notice about a new version.
+namespace palscape.window
+
+/// Whether it's there, inside the window.
+priv fn paint(a: App) -> bool {
+    let w = ui.Scene.open<Msg>(256, 280.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(.Main, a, mut v) })
+    w.rect_of(ui.key("root").child("page").child("update")) is .Some(r) && r.y + r.h < 552.0
+}
+
+test "a new version shows over the buddy list, after any question, and goes when it's answered" {
+    let a = App.new("bob", "palscape.chat", true, false, 0, Book.parse([]))
+    let cmds = ui.Cmds.new<Msg>()
+    assert !paint(a)
+    // On the sign-on screen it's a link, which still fits when making an account.
+    a.updates.found = "999.0.0"
+    a.joining = true
+    a.encrypt = false
+    a.s.problem = "That invite code isn't valid. It may have been used already or expired."
+    assert paint(a)
+    on(mut a, .GetUpdate, mut cmds)
+    assert a.browse == pal.LATEST && paint(a)
+    a.s.online = true
+    a.s.me = "bob"
+    a.s.sealing.strangers = [pal.Stranger { device: "d", name: "Phone" }]
+    assert !paint(a)
+    a.s.sealing.strangers = []
+    assert paint(a)
+    on(mut a, .LaterUpdate, mut cmds)
+    assert !paint(a) && a.kept.skip == ""
+    a.updates.later = false
+    on(mut a, .SkipUpdate, mut cmds)
+    assert !paint(a) && a.kept.skip == "999.0.0"
+}

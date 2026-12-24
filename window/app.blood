@@ -36,6 +36,8 @@ pub enum Msg {
     /// A link that was clicked in a window, and what the sheet about it says to do.
     Link(Win, str), OpenLink, CopyLink,
     Sounds(str),
+    /// A new version is out: its page, not now, or never mind this one.
+    GetUpdate, LaterUpdate, SkipUpdate,
     Focus(Win), Quit,
 }
 
@@ -163,6 +165,7 @@ pub struct App {
     whom: str = "",
     report: Report = Report {},
     link: str = "",
+    updates: pal.Updates = pal.Updates {},
     /// What the main loop should open in the browser, and what it should put on the clipboard.
     browse: str = "",
     copy: str = "",

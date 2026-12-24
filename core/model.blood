@@ -263,6 +263,9 @@ pub struct State {
     refused: bool = false,
     /// This computer was taken off the account, so nothing here should sign on by itself any more.
     wiped: bool = false,
+    /// What `/update` asked for: "now", "on" or "off". And the new version we've said is out.
+    upkeep: str = "",
+    heard_of: str = "",
     /// A new account's recovery code, until they say it's saved.
     recovery: str = "",
     /// Whether the server says where else we're signed on, and has warnings and reports.
@@ -310,6 +313,9 @@ pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str>
     s.token = token.clone()
     s.outbox.push(sign_on_line(id, name, password, avatar, s.device, s.sealing.able, code, token))
 }
+
+/// Says something both ways: over the buddy list, and in the terminal.
+fn State.tell(mut s: State, text: str) { s.alert = text.clone(); s.note(text.clone()) }
 
 /// Queues making an account, which signs on to it too. The first request on a connection, like `sign_on`.
 pub fn State.sign_up(mut s: State, name: str, password: str, avatar: str, invite: str) {
@@ -1257,6 +1263,10 @@ priv fn command(mut s: State, t: str) {
         match std.text.lower(rest) { "yes" => s.own_device(true), "no" => s.own_device(false), _ => s.note("/device yes says the new device on your account is yours. /device no takes it off.") }
         return
     }
+    if word == "/update" {
+        match std.text.lower(rest) { "" => s.upkeep = "now", "on" => s.upkeep = "on", "off" => s.upkeep = "off", _ => s.note("/update looks for a new version. /update off stops looking by itself, and /update on starts that again.") }
+        return
+    }
     if word == "/approve" {
         match std.text.lower(rest) { "yes" => s.approve(true), "no" => s.approve(false), _ => s.note("/approve yes lets the device that asked read your history on Palscape. /approve no doesn't.") }
         return
@@ -1324,7 +1334,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 25] = [
+priv const HELP: [str; 26] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room  /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1348,6 +1358,7 @@ priv const HELP: [str; 25] = [
     "/status off   clear it             /idle MINUTES  when you look idle",
     "/invisible    look offline         /visible      stop that",
     "/visible NAME they still see you   /hide NAME    or they don't",
+    "/update       look for a new version    /update off   don't look by itself",
     "/me waves     do something         /quit         sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up scrolls.",
 ]

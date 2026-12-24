@@ -22,5 +22,8 @@ To fill in your name, make a shortcut and add this after the path in Target:
 - It needs 64-bit Windows 10 or 11 and a graphics card with Direct3D 12. It has only been tested on
   Windows 11.
 
+It asks GitHub for the latest version when it opens and tells you if there's a newer one. New Versions,
+in the menu under your name, turns that off.
+
 Source and changes: https://github.com/sithtoast/palscape-blood
 Licenses: LICENSE.txt, "licenses", and the OFL and Unicode files in lib\fonts.

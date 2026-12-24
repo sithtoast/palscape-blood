@@ -1,0 +1,77 @@
+/// New versions, without asking anyone.
+namespace pal
+
+test "only a later version of ours counts" {
+    for (v, than, is) in [("0.10.0", "0.9.0", true), ("0.10.1", "0.10.0", true), ("1.0.0", "0.99.99", true), ("0.10.0", "0.10.0", false), ("0.9.9", "0.10.0", false), ("0.11", "0.10.0", false), ("0.11.0-beta", "0.10.0", false), ("", "0.10.0", false), ("9999999.0.0", "0.10.0", false), ("a.b.c", "0.10.0", false), ("-1.0.0", "0.10.0", false)] {
+        assert newer(v, than) == is
+    }
+    assert version_of("https://github.com/sithtoast/palscape-blood/releases/tag/v0.11.0") == "0.11.0"
+    for bad in ["", "https://github.com/sithtoast/palscape-blood/releases", "https://github.com/sithtoast/palscape-blood/releases/tag/v", "https://github.com/sithtoast/palscape-blood/releases/tag/v0.11.0/../x", "https://github.com/someone/else/releases/tag/v0.11.0", "http://github.com/sithtoast/palscape-blood/releases/tag/v0.11.0", "https://evil.example/releases/tag/v0.11.0", "https://github.com/sithtoast/palscape-blood/releases/tag/v0.11.0\u{1b}[31m"] {
+        assert version_of(bad) == ""
+    }
+}
+
+test "it looks after opening and twice a day, sooner after no answer, and says nothing about it" {
+    let (u, s, k) = (Updates {}, State.new(), Settings {})
+    let t: u64 = 1790000000000
+    assert !u.tick(mut s, mut k, t) && !u.tick(mut s, mut k, t + 1999) && u.tick(mut s, mut k, t + 2000)
+    assert !u.tick(mut s, mut k, t + 3000)
+    u.hear(mut s, mut k, t + 4000, "")
+    assert !u.shown(k) && s.alert == "" && !u.tick(mut s, mut k, t + 3603999) && u.tick(mut s, mut k, t + 3604000)
+    u.hear(mut s, mut k, t + 3605000, VERSION)
+    assert !u.shown(k) && s.alert == "" && !u.tick(mut s, mut k, t + 3605000 + 43199999) && u.tick(mut s, mut k, t + 3605000 + 43200000)
+    u.hear(mut s, mut k, t, "999.0.0")
+    assert u.shown(k) && s.alert == "" && u.title() == "Palscape Blood 999.0.0 is out"
+    // A clock that was set back doesn't stop it for good.
+    assert !u.tick(mut s, mut k, 1000) && u.tick(mut s, mut k, 1000 + 43200000)
+}
+
+test "a skipped version stays away until there's another, or someone asks" {
+    let (u, s, k) = (Updates {}, State.new(), Settings {})
+    u.hear(mut s, mut k, 1, "999.0.0")
+    k.skip = "999.0.0"
+    assert !u.shown(k)
+    u.hear(mut s, mut k, 1, "999.0.0")
+    assert !u.shown(k)
+    u.hear(mut s, mut k, 1, "999.0.1")
+    assert u.shown(k)
+    // Not now is until the next version.
+    u.later = true
+    u.hear(mut s, mut k, 1, "999.0.1")
+    assert !u.shown(k)
+    k.skip = "999.0.1"
+    s.submit("/update")
+    assert u.tick(mut s, mut k, 2) && s.alert.starts_with("Looking")
+    u.hear(mut s, mut k, 3, "999.0.1")
+    assert u.shown(k) && k.skip == "" && s.alert == ""
+}
+
+test "asking always gets an answer, and it can be turned off" {
+    let (u, s, k) = (Updates {}, State.new(), Settings {})
+    s.submit("/update off")
+    assert !u.tick(mut s, mut k, 1) && !k.updates && s.alert.contains("by itself any more") && !u.tick(mut s, mut k, 1790000000000)
+    s.submit("/update")
+    assert u.tick(mut s, mut k, 1790000000001)
+    u.hear(mut s, mut k, 1790000000002, VERSION)
+    assert s.alert == "Palscape Blood $VERSION is the newest version."
+    s.submit("/update")
+    assert u.tick(mut s, mut k, 1790000000003)
+    u.hear(mut s, mut k, 1790000000004, "")
+    assert s.alert.starts_with("Couldn't look") && !u.busy
+    s.submit("/update on")
+    let _ = u.tick(mut s, mut k, 1790000000005)
+    assert k.updates && settings_in(std.json.encode(k)[..]).updates && settings_in("{}").updates && !settings_in("{\"checkForUpdates\":false}").updates
+}
+
+test "the terminal hears of it once each time it's on" {
+    let (u, k) = (Updates { loud: true, found: "999.0.0" }, Settings {})
+    let s = State.new()
+    let _ = u.tick(mut s, mut k, 1)
+    let n: u64 = s.chats[0].lines.len()
+    s.sign_on("n00b", "pw")
+    s.apply(decode("{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002}}")?)
+    let on: u64 = s.chats[0].lines.len()
+    let _ = u.tick(mut s, mut k, 2)
+    let _ = u.tick(mut s, mut k, 3)
+    assert n <= on && s.chats[0].lines.len() == on + 1 && s.chats[0].lines[on].text.ends_with("palscape-blood/releases/latest")
+}

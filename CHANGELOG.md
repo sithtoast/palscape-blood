@@ -9,6 +9,14 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.11.0] - 2026-12-24
+
+### Added
+- **New versions** (both). They look on GitHub when they open, and twice a day, and say when there's a newer one. In
+  the window, Open Page takes you to it, Later hides it until next time and Skip It waits for the one after. The
+  terminal shows the address. Nothing is downloaded or installed. New Versions in the menu under your name, or
+  `/update`, looks right away, and turns the rest off (`/update off`).
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

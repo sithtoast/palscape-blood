@@ -4,7 +4,7 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Reason }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
@@ -61,6 +61,12 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
         },
         .Idle => [Item { text: if m == 0 { "Never" } else { "After $m minutes" }, on: a.s.idle_after != m, msg: Msg.Idle(m) } for m in IDLES],
         .Sounds => [Item { text: name.clone(), on: a.kept.sounds != id, msg: Msg.Sounds(id.clone()) } for (id, name) in PACKS],
+        .Updates => [
+            Item { text: "Check Now", on: !a.updates.busy, msg: Msg.Command("/update") },
+            line.clone(),
+            Item { text: "Check by Itself", on: !a.kept.updates, msg: Msg.Command("/update on") },
+            Item { text: "Only When I Ask", on: a.kept.updates, msg: Msg.Command("/update off") },
+        ],
         .Reason => { let out: Vec<Item> = []; for i in 0..pal.REASONS.len() { let (_, name) = pal.REASONS[i]; out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: a.report.reason != i, msg: Msg.Reason(i) }) }; out },
         .Clear => [Item { text: c.name(a.zone), on: a.draft.clear != c, msg: Msg.Clear(c) } for c in CLEARS],
         .MyCountry => {
