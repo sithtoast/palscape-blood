@@ -89,6 +89,8 @@ pub struct App {
     /// The emoji picked on the sign-on screen, an index into `AVATARS`.
     picked: Option<u64> = .None,
     stage: Stage = .SignedOff,
+    /// Goes up with every sign-on and sign-off, so a connection that comes too late isn't used.
+    turn: u64 = 0,
     talks: Vec<Talk> = [],
     rooms_open: bool = false,
     room: ui.TextField,

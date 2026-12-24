@@ -1,0 +1,179 @@
+/// Dropping and coming back, against what the server really sends.
+namespace pal
+
+priv const WELCOME: str = "\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"motd\":\"Be excellent.\",\"protocolVersion\":2,\"capabilities\":[\"im\",\"groupChats\",\"imHistory\"]}"
+
+priv fn on() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1000000
+    s.device = "d1"
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,$WELCOME}")?
+    s.outbox.clear()
+    s
+}
+
+/// Signs on again after a drop, and gives what that sent.
+priv fn back(mut s: State) -> str fails { std.json.Bad } {
+    s.come_back("hunter22")
+    let id: u64 = s.next_id - 1
+    s.outbox.clear()
+    feed(mut s, "{\"re\":$id,$WELCOME}")?
+    std.text.join(s.outbox, "")
+}
+
+test "the waits double up to half a minute, give or take a fifth" {
+    assert wait_before(0, 500) == 1000 && wait_before(1, 500) == 2000 && wait_before(4, 500) == 16000
+    assert wait_before(5, 500) == 30000 && wait_before(99, 500) == 30000
+    assert wait_before(0, 0) == 800 && wait_before(0, 1000) == 1200 && wait_before(9, 1000) == 36000
+}
+
+test "a drop keeps everything and signs on again by number" {
+    let s = on()?
+    s.submit("/im amy")
+    assert s.dropped(500)
+    assert s.online && s.cut() && s.chats.len() == 2
+    assert !s.retry_due() && s.next_try() == "Trying again in 1s"
+    s.now += 1000
+    assert s.retry_due() && s.next_try() == "Reconnecting…"
+    s.come_back("hunter22")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"name\":\"10002\"") && s.outbox[0].contains("\"device\":\"d1\"")
+    // Still down: the next wait is longer.
+    assert s.dropped(500) && s.next_try() == "Trying again in 2s" && s.outbox.len() == 0
+    let _ = back(mut s)?
+    assert !s.cut() && s.online && s.chats[0].lines[s.chats[0].lines.len() - 1].text == "Back online."
+    // The next drop starts from the shortest wait again.
+    assert s.dropped(500) && s.next_try() == "Trying again in 1s"
+}
+
+test "nothing brings us back after signing off, a refusal or being replaced" {
+    let s = on()?
+    s.submit("/signoff")
+    assert !s.dropped(500)
+    let never = State.new()
+    assert !never.dropped(500)
+    for code in ["signedOnElsewhere", "kicked", "banned", "suspended"] {
+        let t = on()?
+        feed(mut t, "{\"error\":{\"code\":\"$code\",\"message\":\"No.\"}}")?
+        assert !t.dropped(500) && t.problem == "No."
+    }
+    // A password changed while we were away.
+    let u = on()?
+    assert u.dropped(500)
+    u.come_back("hunter22")
+    let id: u64 = u.next_id - 1
+    feed(mut u, "{\"re\":$id,\"signOnFailed\":{\"reason\":\"Wrong password.\",\"code\":\"badCredentials\"}}")?
+    assert !u.online && !u.dropped(500) && u.problem == "Wrong password."
+}
+
+test "a server that says it's restarting gets a moment" {
+    let s = on()?
+    feed(mut s, "{\"error\":{\"code\":\"serverShuttingDown\",\"message\":\"Restarting.\"}}")?
+    assert s.problem == "" && s.alert == "" && s.dropped(500)
+    let .Some(l) = s.lost else { assert false; return }
+    assert l.why == "The server is restarting." && l.next_at == s.now + 2000
+}
+
+test "a clock set back doesn't stretch the wait" {
+    let s = on()?
+    assert s.dropped(500)
+    s.now -= 500000
+    assert s.retry_due()
+}
+
+test "a silent server is asked, and is gone if it doesn't answer" {
+    let s = on()?
+    s.heard()
+    s.now += 29999
+    assert s.pulse() && s.outbox.len() == 0
+    s.now += 1
+    assert s.pulse() && s.outbox.len() == 1 && s.outbox[0].contains("\"ping\"")
+    s.now += 9999
+    assert s.pulse() && s.outbox.len() == 1
+    s.heard()
+    s.now += 9999
+    assert s.pulse() && s.outbox.len() == 1
+    s.now += 30000
+    assert s.pulse() && s.outbox.len() == 2
+    s.now += 10000
+    assert !s.pulse()
+}
+
+test "coming back restores the away message and rooms, quietly" {
+    let s = on()?
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"The Lobby\",\"category\":\"Hangouts\",\"topic\":\"hi\",\"scene\":\"lobby\",\"count\":1},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"x\",\"x\":0.5,\"y\":0.5}]}}")?
+    s.submit("/away at the mall")
+    s.show(0)
+    assert s.dropped(500)
+    let sent: str = back(mut s)?
+    assert sent.contains("\"setStatus\":{\"status\":\"away\",\"message\":\"at the mall\"}")
+    assert sent.contains("\"join\":{\"room\":\"The Lobby\"}") && sent.contains("\"getIMHistory\":{\"since\":1000000}")
+    let id: u64 = s.next_id - 2
+    feed(mut s, "{\"re\":$id,\"roomState\":{\"room\":{\"name\":\"The Lobby:2\",\"category\":\"Hangouts\",\"topic\":\"hi\",\"scene\":\"lobby\",\"count\":2},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"x\",\"x\":0.5,\"y\":0.5},{\"name\":\"amy\",\"avatar\":\"y\",\"x\":0.1,\"y\":0.5}]}}")?
+    assert s.active == 0 && s.chats.len() == 2 && s.chats[1].title == "The Lobby:2" && s.chats[1].people.len() == 2
+}
+
+test "a room we can't get back into says so, and still closes" {
+    let s = on()?
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"Den\",\"category\":\"x\",\"topic\":\"\",\"scene\":\"lobby\",\"count\":1},\"occupants\":[]}}")?
+    assert s.dropped(500)
+    let _ = back(mut s)?
+    let id: u64 = s.next_id - 2
+    feed(mut s, "{\"re\":$id,\"error\":{\"code\":\"roomFull\",\"message\":\"Den is full.\"}}")?
+    assert s.chats[1].lines[s.chats[1].lines.len() - 1].text.contains("Den is full.")
+    s.show(1)
+    s.submit("/leave")
+    let gone: u64 = s.next_id - 1
+    feed(mut s, "{\"re\":$gone,\"error\":{\"code\":\"notInRoom\",\"message\":\"You're not in Den.\"}}")?
+    assert s.chats.len() == 1
+}
+
+test "IMs that went into the dead connection turn up, once" {
+    let s = on()?
+    feed(mut s, "{\"im\":{\"from\":\"amy\",\"text\":\"hi\",\"id\":\"a\",\"at\":1000100}}")?
+    s.submit("/im amy")
+    s.submit("got it")
+    s.submit("lost it")
+    assert s.dropped(500)
+    let sent: str = back(mut s)?
+    assert sent.contains("\"since\":1000100")
+    let id: u64 = s.next_id - 1
+    feed(mut s, "{\"offlineMessages\":{\"list\":[{\"from\":\"amy\",\"text\":\"hello?\",\"id\":\"c\",\"at\":1000300}]}}")?
+    feed(mut s, "{\"re\":$id,\"imHistory\":{\"messages\":[{\"id\":\"b\",\"at\":1000200,\"from\":\"n00b\",\"fromNumber\":10002,\"to\":\"amy\",\"toNumber\":10003,\"text\":\"got it\"},{\"id\":\"c\",\"at\":1000300,\"from\":\"amy\",\"fromNumber\":10003,\"to\":\"n00b\",\"toNumber\":10002,\"text\":\"hello?\"},{\"id\":\"d\",\"at\":1000400,\"from\":\"amy\",\"fromNumber\":10003,\"to\":\"n00b\",\"toNumber\":10002,\"text\":\"brb\"}],\"more\":false,\"reads\":[]}}")?
+    let said: Vec<str> = [l.text.clone() for l in s.chats[1].lines]
+    assert said.len() == 5
+    assert said[0] == "hi" && said[1] == "got it" && said[2] == "hello?" && said[3] == "brb"
+    assert said[4].contains("Not sent (\"lost it\")")
+    assert s.chats[1].lines[1].kind is .Mine && s.chats[1].unread == 0
+}
+
+test "between connections, requests say so and messages wait in their box" {
+    let s = on()?
+    s.submit("/im amy")
+    assert !s.holds(1, "hello")
+    assert s.dropped(500)
+    assert s.holds(1, "hello") && s.holds(1, "/me waves") && !s.holds(1, "/help") && !s.holds(0, "hello") && !s.holds(1, "  ")
+    s.drafting(1, "hel")
+    s.ask_stats()
+    s.search("bob", false, "")
+    assert !s.finding.busy && s.finding.trouble == NOT_CONNECTED
+    s.submit("/add bob")
+    assert s.chats[1].lines[s.chats[1].lines.len() - 1].text == NOT_CONNECTED
+    assert s.outbox.len() == 0 && s.pending.len() == 0
+}
+
+test "group chats catch up, and ones we left elsewhere go" {
+    let s = on()?
+    let one: str = "{\"id\":\"g1\",\"name\":\"crew\",\"members\":[{\"name\":\"n00b\",\"number\":10002},{\"name\":\"amy\",\"number\":10003}]}"
+    let two: str = "{\"id\":\"g2\",\"name\":\"old\",\"members\":[{\"name\":\"n00b\",\"number\":10002}]}"
+    feed(mut s, "{\"groupChats\":{\"list\":[$one,$two],\"invitations\":[]}}")?
+    s.show(1)
+    assert s.outbox.len() == 1
+    assert s.dropped(500)
+    s.show(1)
+    let _ = back(mut s)?
+    s.outbox.clear()
+    feed(mut s, "{\"groupChats\":{\"list\":[$one],\"invitations\":[]}}")?
+    assert s.chats.len() == 2 && s.chats[1].group.id == "g1"
+    assert s.outbox.len() == 1 && s.outbox[0].contains("getGroupChatHistory")
+}

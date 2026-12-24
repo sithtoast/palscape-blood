@@ -9,7 +9,23 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.5.0] - 2026-12-23
+
+### Added
+- **Reconnecting** (both). A dropped connection comes back by itself, with your conversations, rooms and away
+  message as they were. What you typed stays in its box meanwhile, and IMs sent in the gap show up when
+  you're back. If it's quick, nobody sees you leave. The buddy list says when the next try is, and has a
+  Sign Off button.
+- **A dead connection is noticed** (both) within about 40 seconds, as after the computer slept. It used to look
+  fine until you sent something.
+
+### Changed
+- **You can quit while it's connecting** (both). The screen used to freeze for up to 8 seconds per address.
+
 ## [0.4.1] - 2026-12-23
+
+### Added
+- **A download for Linux** (both), for Ubuntu 22.04, Debian 12, Fedora 35 and anything newer.
 
 ### Fixed
 - **`/me waves` works when you type it** (both), in IMs, group chats and rooms. It used to say there's no such

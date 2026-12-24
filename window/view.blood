@@ -17,19 +17,19 @@ pub struct Look {
     ink: u32, muted: u32, faint: u32, off: u32,
     window: u32, page: u32, side: u32, line: u32, hover: u32,
     control: u32, control_line: u32, link: u32,
-    mine: u32, theirs: u32,
+    mine: u32, theirs: u32, gold: u32,
 }
 
 pub fn Look.of(dark: bool) -> Look {
     if dark {
         Look {
             ink: 0xDFDFDF, muted: 0x9A9A9A, faint: 0x7A7A7A, off: 0x9C9C9C, window: 0x323232, page: 0x1E1E1E, side: 0x2A2A2C, line: 0x454545, hover: 0x3D3D40
-            control: 0x5E5E60, control_line: 0x6C6C6E, link: 0x419CFF, mine: 0xFF6B6B, theirs: 0x7D95FF
+            control: 0x5E5E60, control_line: 0x6C6C6E, link: 0x419CFF, mine: 0xFF6B6B, theirs: 0x7D95FF, gold: 0x50472D
         }
     } else {
         Look {
             ink: 0x262626, muted: 0x7A7A7A, faint: 0xB0B0B0, off: 0xB0B0B0, window: 0xECECEC, page: 0xFFFFFF, side: 0xF0F0F0, line: 0xDDDDDD, hover: 0xDEDEE2
-            control: 0xFFFFFF, control_line: 0xD0D0D0, link: 0x0A60D8, mine: 0xC41A1A, theirs: 0x1A33C4
+            control: 0xFFFFFF, control_line: 0xD0D0D0, link: 0x0A60D8, mine: 0xC41A1A, theirs: 0x1A33C4, gold: 0xF3EACE
         }
     }
 }
@@ -241,6 +241,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
     let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
     v.col("page", ui.Box { h: .Fill }) { mut v =>
         my_header(a, p, mut v)
+        if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 { alert(a, p, mut v) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
@@ -285,6 +286,21 @@ priv fn my_header(a: App, p: Pen, mut v: ui.View<Msg>) {
                 }
             }
         }
+    }
+}
+
+/// Up while a dropped connection is being made again: why, and when the next try is.
+priv fn reconnecting(p: Pen, mut v: ui.View<Msg>, why: str, next: str) {
+    let back = v.style(ui.Style { bg: .Some(hue(p.look.gold)) })
+    let ink = v.style(type_style(10.0, BOLD, hue(p.look.ink)))
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
+    let link = v.style(ui.Style { font: ui.Font.aligned(10.0, REGULAR, .Center), color: .Some(hue(p.look.link)), bg: .Some(ui.Color.clear()), hover_bg: .Some(sheer(GOLD, 0.25)), radius: 4.0, pad: ui.Insets.zero() })
+    v.row("lost", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("why", why, .Fill, .Hug, ink)
+            v.text("next", next, caption)
+        }
+        v.button_box("off", "Sign Off", .Fixed(50.0), .Fixed(18.0), link, .Command("/signoff"))
     }
 }
 

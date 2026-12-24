@@ -127,6 +127,10 @@ pub enum Pending {
     Save { tell: bool },
     Rename { tell: bool },
     Avatar { to: str },
+    /// Back into a room we were in when the connection dropped.
+    Rejoin { room: str },
+    /// The IMs we missed while it was down.
+    Missed,
     Quiet,
 }
 
@@ -179,10 +183,23 @@ pub struct State {
     pending: Map<u64, Pending> = Map.new(),
     next_id: u64 = 1,
     outbox: Vec<str> = [],
-    /// Ids of offline messages already shown: they come again until they're acknowledged.
+    /// Ids of IMs already shown. Offline messages come again until they're acknowledged.
     seen: Set<str> = Set.new(),
     problem: str = "",
     quit: bool = false,
+    /// This run of the program, for the server to know us by when we sign on again.
+    device: str = "",
+    /// Set while we're getting a dropped connection back. `online` stays true meanwhile.
+    lost: Option<Lost> = .None,
+    /// The server said it's about to restart.
+    restarting: bool = false,
+    /// When the server was last heard from, and when it was asked whether it's there, or 0.
+    heard_at: u64 = 0,
+    ping_at: u64 = 0,
+    /// Whether the server keeps recent IMs, and the time of the newest we have.
+    can_history: bool = false,
+    im_at: u64 = 0,
+    unsure: Vec<Unsure> = [],
 }
 
 pub fn State.new() -> State {
@@ -198,6 +215,7 @@ priv fn name_key(n: str) -> str { std.text.lower(n.replace(" ", "")) }
 priv fn take_id(mut s: State) -> u64 { let id: u64 = s.next_id; s.next_id += 1; id }
 
 priv fn send(mut s: State, message: str, body: str, move why: Pending) {
+    if s.cut() { refuse(mut s, message, why); return }
     let id: u64 = take_id(mut s)
     s.pending.insert(id, move why)
     s.outbox.push(request(id, message, body))
@@ -207,7 +225,7 @@ priv fn send(mut s: State, message: str, body: str, move why: Pending) {
 pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str> = .None) {
     let id: u64 = take_id(mut s)
     s.pending.insert(id, .Quiet)
-    s.outbox.push(sign_on_line(id, name, password, avatar))
+    s.outbox.push(sign_on_line(id, name, password, avatar, s.device))
 }
 
 /// Adds a note to conversation `i`.
@@ -278,6 +296,9 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.server = w.server.clone()
             s.can_group = w.capabilities.contains("groupChats")
             s.can_find = w.capabilities.contains("directory")
+            s.can_history = w.capabilities.contains("imHistory")
+            if s.cut() { returned(mut s); return }
+            s.im_at = s.now
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
             if w.motd.len() > 0 { note_in(mut s, 0, w.motd.clone()) }
             note_in(mut s, 0, "Type /help for commands.")
@@ -291,7 +312,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             let ids: Vec<str> = []
             for m in list {
                 ids.push(m.id.clone())
-                if s.seen.insert(m.id.clone()) { on_im(mut s, m) }
+                on_im(mut s, m)
             }
             let body: str = std.json.encode(AckOffline { ids })
             send(mut s, "ackOffline", body, .Quiet)
@@ -305,11 +326,18 @@ pub fn State.apply(mut s: State, move f: Frame) {
             for r in list { s.note("#${r.name} (${r.count}) ${r.topic}") }
         },
         .RoomState(st) => {
+            let back: bool = why is .Rejoin { .. }
+            if why is .Rejoin { room } {
+                // The seat may be in another copy of a full room: The Lobby:2.
+                if s.find_chat(.Room, room) is .Some(was) { s.chats[was].title = st.room.name.clone() }
+                else { send(mut s, "leave", std.json.encode(RoomRef { room: st.room.name.clone() }), .Quiet); return }
+            }
             let i: u64 = open_chat(mut s, .Room, st.room.name)
             s.chats[i].topic = st.room.topic.clone()
             s.chats[i].category = st.room.category.clone()
             s.chats[i].scene = st.room.scene.clone()
             s.chats[i].people = [person(o) for o in st.occupants]
+            if back { note_in(mut s, i, "You're back. The connection dropped, so you may have missed something."); return }
             note_in(mut s, i, "You're in ${st.room.name} with ${st.occupants.len()} here.")
             s.show(i)
         },
@@ -342,6 +370,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Sent(r) => if why is .Im { chat, text } {
             let i: u64 = open_chat(mut s, .Im, chat)
             let me: str = s.me.clone()
+            s.im_at = std.num.max(s.im_at, r.at)
+            if r.id.len() > 0 { let _ = s.seen.insert(r.id.clone()) }
             add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
             if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
         },
@@ -376,8 +406,13 @@ pub fn State.apply(mut s: State, move f: Frame) {
             note_in(mut s, 0, "${r.name} didn't accept your buddy request.")
         },
         .GroupChats(list, invitations) => {
+            // One we left on another device while we were away is gone.
+            for c in 1..s.chats.len() {
+                let i: u64 = s.chats.len() - c
+                if s.chats[i].kind is .Group && !list.view_of().any(|g| g.id == s.chats[i].group.id) { close_chat(mut s, i) }
+            }
             for g in list { let _ = put_group(mut s, g) }
-            s.invites = []
+            s.invites = [q.clone() for q in s.invites if invitations.view_of().any(|g| g.id == q.id)]
             for g in invitations { invited(mut s, g, "") }
         },
         .GroupChat(g) => {
@@ -444,6 +479,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
         } else if why is .Leave { room } {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         },
+        .History(h) => if why is .Missed { catch_up(mut s, h) },
         .Unknown(_) => (),
     }
 }
@@ -464,7 +500,9 @@ priv fn walk_to(mut p: Person, x: f64, y: f64) {
 }
 
 priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
-    if !s.online || e.code == "signedOnElsewhere" { s.problem = e.message.clone(); return }
+    // After these the server doesn't want us back.
+    if !s.online || e.code == "signedOnElsewhere" || e.code == "kicked" || e.code == "banned" || e.code == "suspended" { s.problem = e.message.clone(); return }
+    if e.code == "serverShuttingDown" { s.restarting = true; return }
     match why {
         .Im { chat, text } => {
             let i: u64 = open_chat(mut s, .Im, chat)
@@ -480,6 +518,10 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
             note_in(mut s, i, if text.len() > 0 { "Not sent (\"$text\"): ${e.message}" } else { e.message.clone() })
         },
         .Info { id } => for i in 0..s.infos.len() { if s.infos[i].id == id { s.infos[i].trouble = e.message.clone() } },
+        .Rejoin { room } => if s.find_chat(.Room, room) is .Some(i) { s.chats[i].people = []; note_in(mut s, i, "You're not in this room any more: ${e.message}") },
+        .Missed => own_up(mut s, "the connection dropped, so it may not have arrived."),
+        // Not in it any more, so there's nothing to wait for.
+        .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
         _ => {
             if s.active == 0 { s.alert = e.message.clone() }
             s.note(e.message.clone())
@@ -488,6 +530,9 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
 }
 
 priv fn on_im(mut s: State, m: Im) {
+    // It can come twice: live or as an offline message, and again when we catch up.
+    if m.id.len() > 0 && !s.seen.insert(m.id.clone()) { return }
+    s.im_at = std.num.max(s.im_at, m.at)
     let i: u64 = open_chat(mut s, .Im, m.from)
     heard_typing(mut s, i, m.from, false)
     let kind: LineKind = if m.auto_response == .Some(true) { .Auto } else { .Theirs }
@@ -656,8 +701,10 @@ priv fn invited(mut s: State, g: GroupChat, from: str) {
     if !s.invites.view_of().any(|q| q.id == g.id) {
         s.note("${if from.len() > 0 { "$from invited you" } else { "You're invited" }} to a group chat: $title. /accept or /decline")
     }
+    // The list we get when signing on again doesn't say who asked.
+    let who: str = if from.len() > 0 { from.clone() } else { for q in s.invites { if q.id == g.id { break q.from.clone() } } else { "" } }
     s.invites = [q.clone() for q in s.invites if q.id != g.id]
-    s.invites.push(Invite { id: g.id.clone(), title, from: from.clone() })
+    s.invites.push(Invite { id: g.id.clone(), title, from: who })
 }
 
 /// Files a line where its `seq` belongs. False when it's there already.
@@ -687,7 +734,7 @@ priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
 /// the first time, and the server learns how far we've read.
 pub fn State.look_at(mut s: State, i: u64) {
     s.chats[i].unread = 0
-    if !(s.chats[i].kind is .Group) { return }
+    if !(s.chats[i].kind is .Group) || s.cut() { return }
     let chat: str = s.chats[i].group.id.clone()
     if !s.chats[i].group.loaded {
         s.chats[i].group.loaded = true
@@ -779,7 +826,7 @@ pub fn State.fade(mut s: State) -> bool {
 /// seconds while it keeps changing, and when it's gone. A command isn't for them, and rooms don't
 /// have this.
 pub fn State.drafting(mut s: State, i: u64, draft: str) {
-    if s.chats[i].kind is .Room { return }
+    if s.chats[i].kind is .Room || s.cut() { return }
     let t: str = draft.trim().clone()
     let on: bool = t.len() > 0 && !is_command(t)
     if on == s.chats[i].told && (!on || s.now < s.chats[i].told_at + TYPING_AGAIN) { return }

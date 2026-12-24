@@ -57,6 +57,22 @@ test "signing on needs both fields and happens once" {
     assert a.stage == .Connecting
 }
 
+test "a dropped connection shows a banner, and a typed message stays in its box" {
+    let a = online()
+    a.s.buddies = [buddy("amy", "online")]
+    let id: u64 = im(mut a, "amy")
+    let cmds = ui.Cmds.new<Msg>()
+    assert a.s.dropped(500)
+    assert drawn(.Main, a).rect_of(ui.key("root").child("page").child("lost")) is .Some(_)
+    assert drawn(.Chat(id), a).rect_of(ui.key("root").child("page").child("main").child("typing")) is .Some(_)
+    assert a.windows().len() == 2
+    a.talks[0].input.set("you there?")
+    on(mut a, .Submit(id), mut cmds)
+    assert a.talks[0].input.value == "you there?" && a.s.outbox.len() == 0
+    on(mut a, .Command("/signoff"), mut cmds)
+    assert a.s.quit
+}
+
 test "the server field takes a port" {
     assert split_server("palscape.chat") == ("palscape.chat", 5190u16)
     assert split_server(" localhost:15190 ") == ("localhost", 15190u16)

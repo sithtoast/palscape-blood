@@ -13,6 +13,12 @@ away messages, profiles (and editing yours), finding people, Random Chat, blocki
 **Don't use them for anything that matters yet.** Blood is an early pre-alpha, and its authors say
 its crypto and TLS are unaudited and not for production.
 
+## Download
+
+The [releases page](https://github.com/sithtoast/palscape-blood/releases/latest) has a zip for Windows, with the
+window, and a `tar.gz` for 64-bit Linux, with the window and the terminal. Unpack the whole folder; its
+`README.txt` says what it needs.
+
 ## Build
 
 The window needs Clang 19 or newer and `wgpu-native` v29 under `/usr/local`. On this machine they
@@ -39,6 +45,16 @@ cp ~/.local/blood-ui/local/lib/libwgpu_native.so lib/
 
 `tools/assets.py CACHE_DIR` makes the fonts, the emoji, the Linux icon, `window/widths.blood` and
 `core/countries.blood` again. It downloads Inter, Nunito, Noto Color Emoji and Unicode's country names, and needs Python with fonttools and a Pillow built with Raqm.
+
+### For other Linux computers
+
+```bash
+tools/build-linux.sh
+```
+
+This makes the release's `tar.gz` in `dist`. It builds in an AlmaLinux 9 container, so the programs run on
+anything with glibc 2.34 or newer: a build made straight on a newer system only runs on systems as new. It needs
+Docker, and `pkg` and `lib` from the steps above.
 
 ### For Windows
 
@@ -71,7 +87,7 @@ list quits.
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`, no I/O), country names (`countries`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`) and reconnecting (`link`), neither with any I/O, country names (`countries`) and TCP and TLS (`net`) |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
 | `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), text with emoji (`text`), and the loop (`main`) |
 
@@ -80,8 +96,6 @@ list quits.
 - Making an account, changing your password, props, making rooms, reporting someone, pictures, rich
   text and the rest of the Mac app. Its controls for these are left out.
 - End-to-end encrypted IMs. The server's placeholder text shows instead.
-- Reconnecting. A dropped connection goes back to sign-on.
-- A responsive screen while connecting: it blocks for up to 8 seconds per address.
 - Asking about a new certificate's fingerprint, as the other clients do.
 
 On Windows:

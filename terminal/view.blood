@@ -119,6 +119,7 @@ priv fn title_strip(mut v: tui.View<Msg>, a: App) {
             v.text("${clean(a.s.me)}  Pal #${a.s.number}", foreground: hue(STRIP_INK), background: hue(ACCENT), bold: true)
         }
         v.spacer(.Fill, .fixed(1))
+        if a.s.cut() { v.text("not connected", foreground: hue(HIGHLIGHT), background: hue(ACCENT), bold: true) }
         if a.s.away is .Some(_) { v.text("away", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         v.text(a.place, foreground: hue(STRIP_INK), background: hue(ACCENT))
     }
@@ -258,7 +259,7 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
         v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>
             for i in first..last { chat_row(mut v, rows[i]) }
         }
-        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else { clean(c.typing_now()) }
+        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(c.typing_now()) }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
         v.row(width: .Fill, height: .fixed(3), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
             edit_line(mut v, a.input.text(), a.input.caret(), true, if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 })

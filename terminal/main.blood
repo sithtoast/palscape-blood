@@ -39,13 +39,15 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8], w: u16, h: u16) ->
     if kind == terminal.KEY_RELEASE { return .Stay }
     if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 3) { return .Quit }
     let key = tui.KeyEvent { code, mods, kind }
-    if !a.s.online { return form_key(mut a, key) }
+    if !a.s.online { return if a.form.busy { Act.Stay } else { form_key(mut a, key) } }
     if code == terminal.KEY_TAB { a.s.cycle((mods & terminal.MOD_SHIFT) == 0); a.scroll = 0; return .Stay }
     let page: u64 = log_rows(h)
     if code == terminal.KEY_PAGE_UP { scroll_by(mut a, page, w, h); return .Stay }
     if code == terminal.KEY_PAGE_DOWN { a.scroll -= std.num.min(a.scroll, page); return .Stay }
     if a.input.handle_key(key) is .Submit {
         let typed: str = a.input.text()
+        // It stays until there's someone to send it to.
+        if a.s.holds(a.s.active, typed) { return .Stay }
         a.input.clear()
         a.scroll = 0
         a.s.submit(typed)
@@ -131,27 +133,31 @@ priv fn wait(mut sc: Screen, mut a: App, fd: i32, max_ns: i64) -> (Act, bool)
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
-/// One connection, from sign-on until it ends. Answers true when the person quit.
+/// 0 to 1000, to spread tries out.
+priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 1001 }
+
+/// One connection, until it ends. Answers true when the person quit. Otherwise `a.s` either waits to
+/// get it back or says what's wrong.
 priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
     needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock }
 {
     let rx = std.bytes.Bytes.new()
     let c: pal.Conn = conn
     let quit: bool = false
-    a.s.sign_on(a.form.name.text(), a.form.password.text())
+    let ended: str = ""
     loop {
         let queued: Vec<str> = std.mem.take(mut a.s.outbox)
-        let ended: str = ""
         for line in queued {
             let (next, sent) = c.send(line)
             c = next
             if sent is .Closed(why) { ended = why; break }
         }
         if a.s.quit { quit = true; break }
-        if ended.len() > 0 { a.s.problem = ended; break }
+        if ended.len() > 0 { break }
         a.s.now = now_ms()
         if !paint(mut sc, a) { quit = true; break }
-        let (act, readable) = wait(mut sc, mut a, c.raw_fd(), if c.wants_flush() { 10_000_000 } else if a.s.typed_to() { 1_000_000_000 } else { -1 })
+        // Often enough for `fade` and `pulse`.
+        let (act, readable) = wait(mut sc, mut a, c.raw_fd(), if c.wants_flush() { 10_000_000 } else if a.s.typed_to() || a.s.ping_at > 0 { 1_000_000_000 } else { 5_000_000_000 })
         if act is .Quit { quit = true; break }
         if c.wants_flush() { c = c.flush() }
         a.s.now = now_ms()
@@ -160,18 +166,66 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
         if readable {
             let (next, got) = c.read(mut rx)
             c = next
+            if got is .Data { a.s.heard() }
             if !pal.drain_lines(mut a.s, mut rx) { a.s.problem = "The server sent a line that's too long."; break }
-            if !a.s.online && a.s.problem.len() > 0 { break }
-            if got is .Closed(why) { if a.s.problem.len() == 0 { a.s.problem = why }; break }
+            if a.s.problem.len() > 0 { break }
+            if got is .Closed(why) { ended = why; break }
         }
+        if !a.s.pulse() { ended = "The server stopped answering."; break }
     }
     c.close()
+    if !quit && !a.s.dropped(luck()) && a.s.problem.len() == 0 { a.s.problem = ended }
     quit
 }
 
-priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+/// Connects on another thread, with the screen still working. `None` when it failed: then
+/// `a.s` waits for the next try or says what's wrong.
+priv fn dial(mut sc: Screen, mut a: App, target: pal.Target) -> Option<pal.Conn>
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
 {
+    let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
+    let came: pal.Dialed = scope {
+        let job = fork { pal.dial_for(line, target) }
+        let d: pal.Dialed = loop {
+            match line.try_recv() { .Ok(d) => break d, .Err(_) => () }
+            a.s.now = now_ms()
+            let gone: bool = !paint(mut sc, a)
+            let (act, _) = wait(mut sc, mut a, -1, 50_000_000)
+            if gone || act is .Quit || a.s.quit {
+                // Returning would wait for the connection, so put the terminal back and leave from here.
+                let old: terminal.Host = std.mem.replace(mut sc.host, terminal.Host.from_fds(-1, -1))
+                let _ = terminal.Host.close(move old)
+                std.sys.Process.exit(0)
+            }
+        }
+        std.tasks.Task.join_ok(move job)
+        d
+    }
+    std.sync.Channel.close_drain(move line) { move d => pal.hang_up(move d) }
+    match move came { .Up { conn } => .Some(conn), .Down { why } => { if !a.s.dropped(luck()) { a.s.problem = why }; .None } }
+}
+
+/// Gets a dropped connection back, however long it takes. `None` when the person quit.
+priv fn regain(mut sc: Screen, mut a: App, target: pal.Target) -> Option<pal.Conn>
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+{
+    loop {
+        a.s.now = now_ms()
+        if a.s.retry_due() {
+            let conn = dial(mut sc, mut a, target)
+            if move conn is .Some(c) { return .Some(c) }
+            continue
+        }
+        if !paint(mut sc, a) { return .None }
+        let (act, _) = wait(mut sc, mut a, -1, 250_000_000)
+        if act is .Quit || a.s.quit { return .None }
+    }
+}
+
+priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+{
+    let device: str = pal.run_id()
     // A password from the environment signs on straight away.
     let go: bool = !a.form.name.is_empty() && !a.form.password.is_empty()
     loop {
@@ -183,12 +237,23 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
         }
         go = false
         a.form.busy = true
-        if !paint(mut sc, a) { return }
         a.s = pal.State.new()
         a.s.zone = a.zone
-        let quit: bool = try { session(mut sc, mut a, pal.connect(target)?) } catch { pal.NetError { why } => { a.s.problem = why; false } }
+        a.s.device = device.clone()
+        let first = dial(mut sc, mut a, target)
+        if move first is .Some(conn) {
+            let secret: str = a.form.password.text()
+            a.s.sign_on(a.form.name.text(), secret)
+            loop (c: pal.Conn = conn) {
+                if session(mut sc, mut a, move c) { return }
+                if !a.s.cut() || a.s.problem.len() > 0 { break }
+                let again = regain(mut sc, mut a, target)
+                let .Some(next) = move again else { return }
+                a.s.come_back(secret)
+                continue(next)
+            }
+        }
         a.form.busy = false
-        if quit { return }
         // The next try starts clean but says why this one ended.
         let why: str = a.s.problem.clone()
         a.s = pal.State.new()
@@ -199,7 +264,7 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    provide { std.sys.Host, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         let c: Cli = try { cli.parse_versioned<Cli>("palscape", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let target = pal.Target { host: c.host.clone(), port: c.port, tls: !c.insecure, cert: if c.cert.len() > 0 { .Some(c.cert.clone()) } else { .None } }

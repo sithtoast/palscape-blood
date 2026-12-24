@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.4.1"
+pub const VERSION: str = "0.5.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -20,6 +20,8 @@ pub struct SignOn {
     capabilities: Vec<str>,
     /// The emoji to be from now on. Left out, the account keeps its own.
     @std.Json(omit_empty: true) avatar: Option<str> = .None,
+    /// This run of the program. Signing on again with the same one replaces the connection that dropped.
+    @std.Json(omit_empty: true) device: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -93,6 +95,8 @@ pub struct ProfileEdit {
     @std.Json(rename: "requireAuthorization", omit_empty: true) require_authorization: Option<bool> = .None,
 }
 @derive(std.Json)
+pub struct Since { since: u64 }
+@derive(std.Json)
 pub struct RandomPartner { @std.Json(omit_empty: true) interest: Option<str> = .None }
 
 /// One request line, newline included. `body` is already JSON.
@@ -100,7 +104,7 @@ pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$messag
 
 /// The sign-on request. Capabilities the client doesn't implement are left out, so the server
 /// never sends it their events.
-pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>) -> str {
+pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "") -> str {
     request(id, "signOn", std.json.encode(SignOn {
         name: name.clone(),
         password: password.clone(),
@@ -108,6 +112,7 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>) -> s
         client: "Palscape Blood $VERSION",
         capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames"],
         avatar: avatar.clone(),
+        device: if device.len() > 0 { .Some(device.clone()) } else { .None },
     }))
 }
 
@@ -278,6 +283,19 @@ pub struct Sent { id: str, at: u64, stored: Option<bool> = .None }
 @derive(std.Json, std.Eq, std.Show)
 pub struct Refusal { reason: str = "", message: str = "", code: str = "" }
 
+/// An IM from the server's recent history. Ours are there too.
+@derive(std.Json)
+pub struct HistoryIm {
+    id: str,
+    at: u64,
+    from: str,
+    @std.Json(rename: "fromNumber") from_number: u64,
+    to: str,
+    text: str,
+}
+@derive(std.Json)
+pub struct History { messages: Vec<HistoryIm>, more: bool = false }
+
 @derive(std.Json)
 pub struct PresenceList { list: Vec<Presence> }
 @derive(std.Json)
@@ -320,6 +338,7 @@ pub enum Event {
     Buddies(Vec<Presence>),
     Presence(Presence),
     Im(Im),
+    History(History),
     OfflineMessages(Vec<Im>),
     Typing(Typing),
     /// The open rooms, and the server's categories in its order.
@@ -404,6 +423,7 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "searchResults" { return .Found(v.decode<Found>()?) }
     if name == "partner" { let b = v.decode<MemberBox>()?; return .Partner(b.member) }
     if name == "renamed" { return .Renamed(v.decode<Renamed>()?) }
+    if name == "imHistory" { return .History(v.decode<History>()?) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

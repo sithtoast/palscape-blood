@@ -1,0 +1,56 @@
+#!/bin/sh
+# Builds both Linux programs in an AlmaLinux 9 container, so they run on any distribution with glibc
+# 2.34 or newer, and packs them into DIR/palscape-blood-VERSION-linux-x86_64.tar.gz for a release.
+# What it downloads (about 140 MB, once) stays in DIR/tools; delete DIR to undo it all.
+# It needs Docker, and `pkg` and `lib` as the README's Build section makes them.
+# Usage: tools/build-linux.sh [DIR, "dist" if left out]
+set -eu
+cd "$(dirname "$0")/.."
+BLOOD=0.0.20
+BLOOD_SUM=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
+WGPU=29.0.1.1
+WGPU_SUM=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+mkdir -p "${1:-dist}/tools"; dir=$(cd "${1:-dist}" && pwd)
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' core/wire.blood)
+name=palscape-blood-$version-linux-x86_64
+
+get() {
+    [ -f "$dir/tools/$1" ] || curl -fL --progress-bar -o "$dir/tools/$1" "$2"
+    echo "$3  $dir/tools/$1" | sha256sum -c --quiet
+}
+get blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" $BLOOD_SUM
+get wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU/wgpu-linux-x86_64-release.zip" $WGPU_SUM
+for l in MIT APACHE; do
+    [ -f "$dir/tools/wgpu-$l.txt" ] || curl -fsSL -o "$dir/tools/wgpu-$l.txt" "https://raw.githubusercontent.com/gfx-rs/wgpu-native/v$WGPU/LICENSE.$l"
+done
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/src" "$tmp/out"
+cp -r core terminal window pkg lib workspace.blood "$tmp/src/"
+docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
+    dnf -yq --setopt=install_weak_deps=False --enablerepo=crb install clang lld unzip \
+        wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel >/dev/null
+    unzip -qo /tools/wgpu.zip "include/*" lib/libwgpu_native.so -d /usr/local
+    mkdir /blood; tar -xzf /tools/blood.tar.gz -C /blood
+    cp -r /src /build; cd /build
+    export BLOOD_CC=/usr/bin/clang LD_LIBRARY_PATH=/usr/local/lib PATH="/blood:$PATH"
+    blood test core terminal window
+    blood build palscape.main -o /out/palscape
+    blood build palscape.window.main -o /out/palscape-window
+    cp /usr/local/lib/libwgpu_native.so /out/
+    cp /blood/UNICODE-LICENSE.txt /out/Unicode.txt
+    chown -R "$OWNER" /out'
+
+rm -rf "$dir/$name"; mkdir -p "$dir/$name/licenses"
+cp "$tmp/out/palscape" "$tmp/out/palscape-window" "$dir/$name/"
+cp -r lib "$dir/$name/"; cp "$tmp/out/libwgpu_native.so" "$dir/$name/lib/"
+cp LICENSE "$dir/$name/LICENSE.txt"
+cp pkg/LICENSE "$dir/$name/licenses/Blood.txt"
+cp pkg/THIRD-PARTY-NOTICES.md "$dir/$name/licenses/Blood-third-party.md"
+cp "$tmp/out/Unicode.txt" "$dir/$name/licenses/"
+for l in MIT APACHE; do cp "$dir/tools/wgpu-$l.txt" "$dir/$name/licenses/wgpu-native-$l.txt"; done
+sed "s/@VERSION@/$version/" tools/linux-readme.txt > "$dir/$name/README.txt"
+chmod -R u=rwX,go=rX "$dir/$name"
+tar -C "$dir" --owner=0 --group=0 --numeric-owner --sort=name -czf "$dir/$name.tar.gz" "$name"
+echo "Built $dir/$name.tar.gz"

@@ -12,6 +12,9 @@ pub struct Cli {
     @cli.Command(help: "start in dark mode") dark: bool,
 }
 
+/// A connection being made, and the `App.turn` it's for.
+priv struct Call { job: std.tasks.Task<(), std.tasks.NoError>, turn: u64 }
+
 /// How often to look for something from the server, in milliseconds.
 priv const CHECK_MS: u64 = 20
 
@@ -38,6 +41,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.name.value.trim().len() == 0 { cmds.focus(name_id()); return }
             if a.password.value.len() == 0 { cmds.focus(password_id()); return }
             a.s.problem = ""
+            a.turn += 1
             a.stage = .Asked
         },
         .Edit(id, c) => if a.talk_ix(id) is .Some(t) {
@@ -206,6 +210,7 @@ priv fn drafting(mut a: App, id: u64) {
 priv fn submit(mut a: App, id: u64) {
     let .Some(t) = a.talk_ix(id) else { return }
     let typed: str = a.talks[t].input.value.clone()
+    if a.chat_ix(id) is .Some(c) && a.s.holds(c, typed) { return }
     a.talks[t].input.set("")
     drafting(mut a, id)
     a.talks[t].scroll = 0.0
@@ -308,7 +313,7 @@ priv fn balloon_fell(a: App, was: u64) -> bool {
 }
 
 /// Sends what's queued and applies what has arrived. Answers the connection while it lasts, and
-/// whether there's anything new to draw. It leaves the reason in `a.s.problem` when it ends.
+/// whether there's anything new to draw. When it ends, `a.s` either waits to get it back or starts over.
 priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock } {
     let c: pal.Conn = conn
     let ended: str = ""
@@ -326,20 +331,34 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
         c = next
         if !pal.drain_lines(mut a.s, mut a.rx) { ended = "The server sent a line that's too long." }
         news = !(got is .Idle)
+        if got is .Data { a.s.heard() }
         // Signing on again uses the new name.
         if me.len() > 0 && a.s.me != me && pal.same_name(a.name.value, me) { let now: str = a.s.me.clone(); a.name.set(now) }
         if news { a.settle(); a.s.show(0); a.touched = true }
-        if got is .Closed(why) { ended = why }
+        if got is .Closed(why) { ended = why } else if !a.s.pulse() { ended = "The server stopped answering." }
     }
-    if a.s.problem.len() == 0 { a.s.problem = ended }
-    if !a.s.quit && a.s.problem.len() == 0 { return (.Some(c), news) }
+    if !a.s.quit && a.s.problem.len() == 0 && ended.len() == 0 { return (.Some(c), news) }
     c.close()
+    if !a.s.dropped(luck()) {
+        if a.s.problem.len() == 0 { a.s.problem = ended }
+        start_over(mut a)
+    }
+    a.touched = true
+    (.None, true)
+}
+
+/// 0 to 1000, to spread tries out.
+priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 1001 }
+
+/// Back to the sign-on screen.
+priv fn start_over(mut a: App) {
     // The next try starts clean but says why this one ended.
     let why: str = a.s.problem.clone()
     a.s = pal.State.new()
     a.s.problem = why
     a.password = ui.TextField {}
     a.stage = .SignedOff
+    a.turn += 1
     a.talks = []
     a.rooms_open = false
     a.find_open = false
@@ -347,23 +366,30 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
     a.menu = false
     a.ask = .None
     a.popup = .None
-    (.None, true)
+    a.touched = true
 }
 
-/// Connects and queues the sign-on. This holds the windows up until it's done or fails.
-priv fn dial(mut a: App, cert: str) -> (Option<pal.Conn>, bool)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
-{
+priv fn target(a: App, cert: str) -> pal.Target {
     let (host, port) = split_server(a.server.value)
-    let target = pal.Target { host, port, tls: a.encrypt, cert: if cert.len() > 0 { .Some(cert.clone()) } else { .None } }
-    let c: pal.Conn = try { pal.connect(target)? } catch {
-        pal.NetError { why } => { a.s.problem = why; a.stage = .SignedOff; return (.None, true) },
+    pal.Target { host, port, tls: a.encrypt, cert: if cert.len() > 0 { .Some(cert.clone()) } else { .None } }
+}
+
+/// Signs on over a new connection, for the first time or again.
+priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock } {
+    let c: pal.Conn = match move d {
+        .Up { conn } => conn,
+        .Down { why } => {
+            if !a.s.dropped(luck()) { a.s.problem = why; a.stage = .SignedOff }
+            return (.None, true)
+        },
     }
+    a.rx = std.bytes.Bytes.new()
+    if a.s.cut() { let secret: str = a.password.value.clone(); a.s.come_back(secret); return exchange(mut a, move c) }
     let now: u64 = a.s.now
     a.s = pal.State.new()
     a.s.now = now
+    a.s.device = device.clone()
     a.s.sign_on(a.name.value.trim(), a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None })
-    a.rx = std.bytes.Bytes.new()
     a.stage = .Connected
     exchange(mut a, move c)
 }
@@ -395,7 +421,7 @@ priv fn lib_dir() -> str needs { std.sys.Process } {
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         std.sys.Process.ignore_sigpipe()
         let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
@@ -419,11 +445,20 @@ pub fn main() -> u8 {
         let counted: u64 = 0
         // Something still has to be drawn, so the next turn shouldn't wait long.
         let soon: bool = true
+        let device: str = pal.run_id()
+        let waiting: str = ""
+        let asks: std.sync.Channel<pal.Target> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move asks) }
+        let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.close_drain(move line) { move d => pal.hang_up(move d) } }
         // `ui` can't watch a socket on Linux yet, so while there's one the loop looks in this often.
-        loop (conn: Option<pal.Conn> = .None) {
-            r.set_idle_wait_ms(if soon || conn is .Some(_) { CHECK_MS } else { 1000 })
+        // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
+        scope { loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
+            r.set_idle_wait_ms(if soon || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
                 if move conn is .Some(c) { c.close() }
+                // It would hold the program up until it connects or gives up.
+                if move call is .Some(k) { let Call { job, .. } = k; std.sys.Process.exit(0); std.tasks.Task.join_ok(move job) }
                 break 0
             }
             if a.clip is .Some(what) { a.clip = .None; clipboard(mut a, r.window_handle(.Edit), what); r.invalidate_all(); r.wake_now() }
@@ -431,13 +466,28 @@ pub fn main() -> u8 {
             let was: u64 = a.s.now
             a.s.now = now_ms()
             let online: bool = a.s.online
-            let redraw: bool = a.stage is .Asked | .Connecting || balloon_fell(a, was) || a.s.now / 60000 != was / 60000
-            if online && a.s.now >= counted + STATS_MS { counted = a.s.now; a.s.ask_stats() }
-            // One turn draws "Connecting…" and the next connects.
-            let (next, news): (Option<pal.Conn>, bool) = match move conn {
-                .Some(c) => exchange(mut a, move c),
-                .None => if a.stage is .Connecting { dial(mut a, c.cert) } else { (.None, false) },
+            let redraw: bool = a.stage is .Asked || balloon_fell(a, was) || a.s.now / 60000 != was / 60000
+            if online && !a.s.cut() && a.s.now >= counted + STATS_MS { counted = a.s.now; a.s.ask_stats() }
+            let (next, news, still): (Option<pal.Conn>, bool, Option<Call>) = match move conn {
+                .Some(c) => { let (kept, new) = exchange(mut a, move c); (kept, new, call) },
+                .None => match move call {
+                    .Some(k) => match line.try_recv() {
+                        .Ok(d) => {
+                            let Call { job, turn } = k
+                            std.tasks.Task.join_ok(move job)
+                            if turn == a.turn { let (up, _) = answered(mut a, move d, device); (up, true, .None) } else { pal.hang_up(move d); (.None, false, .None) }
+                        },
+                        .Err(_) => (.None, false, .Some(k)),
+                    },
+                    .None => if a.stage is .Connecting || a.s.retry_due() {
+                        let _ = asks.try_send(target(a, c.cert))
+                        (.None, false, .Some(Call { job: fork { pal.dial_next(asks, line) }, turn: a.turn }))
+                    } else { (.None, false, .None) },
+                },
             }
+            // Signing off while there's no connection.
+            if a.s.quit && next is .None { start_over(mut a); news = true }
+            if a.s.next_try() != waiting { waiting = a.s.next_try(); news = true }
             if news { redraw = true }
             if a.s.fade() { redraw = true }
             if a.stage is .Asked { a.stage = .Connecting }
@@ -450,8 +500,8 @@ pub fn main() -> u8 {
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }
             if upload(mut r, mut a) { redraw = true }
             if redraw { soon = true; r.invalidate_all(); r.wake_now() }
-            continue(next)
-        }
+            continue(next, still)
+        } }
     }
 }
 

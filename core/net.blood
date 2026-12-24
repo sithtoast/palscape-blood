@@ -87,6 +87,36 @@ pub fn connect(t: Target) -> Conn
     }
 }
 
+/// What came of connecting, from the thread that did it to the one that draws.
+pub enum Dialed { Up { conn: Conn }, Down { why: str } }
+
+/// Connects and hands over the result. It can take many seconds, so fork it.
+pub fn dial_for(line: std.sync.Channel<Dialed>, t: Target)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+{
+    let came: Dialed = try { Dialed.Up { conn: connect(t)? } } catch { NetError { why } => .Down { why } }
+    match line.try_send(move came) {
+        .Ok(_) => (),
+        .Err(e) => match move e { .Full { item } => hang_up(move item), .Closed { item } => hang_up(move item) },
+    }
+}
+
+/// The same, for whichever target is waiting in `asks`.
+pub fn dial_next(asks: std.sync.Channel<Target>, line: std.sync.Channel<Dialed>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+{
+    match asks.try_recv() { .Ok(t) => dial_for(line, t), .Err(_) => () }
+}
+
+/// For a connection nobody wants any more.
+pub fn hang_up(move d: Dialed) needs { std.sys.Net } { match move d { .Up { conn } => conn.close(), .Down { .. } => () } }
+
+/// What the server knows this run of the program by.
+pub fn run_id() -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = try { std.sys.Random.bytes(16)? } catch { _ => return "" }
+    std.text.join(["$b" for b in bytes], ".")
+}
+
 /// The descriptor to wait on.
 pub fn Conn.raw_fd(c: Conn) -> i32 {
     match c { .Plain { fd } => fd.borrow().raw_fd(), .Tls { stream } => stream.borrow_fd().raw_fd() }

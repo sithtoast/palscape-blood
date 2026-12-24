@@ -1,0 +1,174 @@
+/// Losing the connection, and getting it back without anyone noticing (PROTOCOL.md, section 6b). The
+/// server holds a dropped account's place for a few seconds, so signing on again in time costs nothing.
+/// Pure, like the rest of `State`: the event loops do the dialing.
+namespace pal
+
+/// How long the server can be silent before we ask whether it's there, and how long it has to answer,
+/// in milliseconds.
+priv const PING_AFTER: u64 = 30000
+priv const PONG_WITHIN: u64 = 10000
+
+/// The waits between tries: doubling, up to a limit. A server that said it's restarting gets a moment.
+priv const FIRST_WAIT: u64 = 1000
+priv const LONGEST_WAIT: u64 = 30000
+priv const RESTART_WAIT: u64 = 2000
+
+pub const NOT_CONNECTED: str = "Not connected. Reconnecting, try again in a moment."
+
+/// A dropped connection we're getting back: why, how often we've tried, and when to try next.
+pub struct Lost { why: str, tries: u64 = 0, next_at: u64 = 0 }
+
+/// An IM that was on its way when the connection dropped.
+pub struct Unsure { chat: str, text: str }
+
+/// The wait before try number `tries` (0 is the first). `luck`, 0 to 1000, spreads it by a fifth
+/// either way, so a restart doesn't bring everyone back at once.
+pub fn wait_before(tries: u64, luck: u64) -> u64 {
+    let base: u64 = std.num.min(LONGEST_WAIT, FIRST_WAIT << std.num.min(tries, 5).to_u32())
+    base * 8 / 10 + base * 4 * std.num.min(luck, 1000) / 10000
+}
+
+/// Whether we're between connections, though still signed on as far as anyone can tell.
+pub fn State.cut(s: State) -> bool { s.lost is .Some(_) }
+
+/// The connection ended, or a try to get it back failed. False when there's no going back: we never
+/// got on, we signed off, or the server said to stay away. Then `problem` may say why.
+pub fn State.dropped(mut s: State, luck: u64) -> bool {
+    if !s.online || s.quit || s.problem.len() > 0 { return false }
+    let (tries, was): (u64, str) = match s.lost { .Some(l) => (l.tries, l.why.clone()), .None => (0, "Lost the connection to the server.") }
+    let wait: u64 = if s.restarting { RESTART_WAIT } else { wait_before(tries, luck) }
+    let why: str = if s.restarting { "The server is restarting." } else { was }
+    s.restarting = false
+    s.lost = .Some(Lost { why, tries: tries + 1, next_at: s.now + wait })
+    give_up_waiting(mut s)
+    true
+}
+
+/// Whether it's time to try again. A clock that was set back doesn't make the wait longer.
+pub fn State.retry_due(s: State) -> bool {
+    match s.lost { .Some(l) => s.now >= l.next_at || l.next_at > s.now + 2 * LONGEST_WAIT, .None => false }
+}
+
+/// "Trying again in 4s"
+pub fn State.next_try(s: State) -> str {
+    let .Some(l) = s.lost else { return "" }
+    if s.retry_due() { "Reconnecting…" } else { "Trying again in ${(l.next_at - s.now + 999) / 1000}s" }
+}
+
+/// Queues signing on again over a new connection. By number, in case we were renamed meanwhile.
+pub fn State.come_back(mut s: State, password: str) {
+    s.outbox.clear()
+    s.heard()
+    let me: str = "${s.number}"
+    s.sign_on(me, password)
+}
+
+/// Something came from the server, so the connection works.
+pub fn State.heard(mut s: State) { s.heard_at = s.now; s.ping_at = 0 }
+
+/// Asks a silent server whether it's still there. False when it didn't answer: the connection is dead,
+/// as after a laptop slept. Call it now and then while connected, after reading.
+pub fn State.pulse(mut s: State) -> bool {
+    if !s.online || s.quit { return true }
+    if s.ping_at > 0 { return s.now < s.ping_at + PONG_WITHIN }
+    if s.heard_at == 0 || s.heard_at > s.now { s.heard_at = s.now }
+    if s.now >= s.heard_at + PING_AFTER {
+        s.ping_at = s.now
+        let id: u64 = take_id(mut s)
+        s.outbox.push(request(id, "ping", "{}"))
+    }
+    true
+}
+
+/// Whether what's typed in conversation `i` should stay in its box: it's a message, and there's nobody
+/// to give it to.
+pub fn State.holds(s: State, i: u64, typed: str) -> bool {
+    let t: str = typed.trim().clone()
+    s.cut() && i > 0 && t.len() > 0 && !is_command(t)
+}
+
+/// Nothing sent before the drop will be answered now.
+fn give_up_waiting(mut s: State) {
+    let ids: Vec<u64> = s.pending.keys()
+    ids.sort()
+    let late = Refusal { message: "The connection dropped. Try again when you're back on." }
+    for id in ids {
+        let .Some(why) = s.pending.remove(id) else { continue }
+        match why {
+            .Im { chat, text } => s.unsure.push(Unsure { chat: chat.clone(), text: text.clone() }),
+            .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
+            .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
+            .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } => on_fault(mut s, late, why),
+            .Quiet | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed => (),
+        }
+    }
+    s.outbox.clear()
+    for i in 0..s.chats.len() { s.chats[i].typers = []; s.chats[i].told = false }
+}
+
+priv const MAYBE_LOST: str = "the connection dropped, so it may not have arrived."
+
+/// A request made between connections. What only we would have noticed is dropped quietly: `returned`
+/// puts it right.
+fn refuse(mut s: State, message: str, why: Pending) {
+    if why is .Leave { room } {
+        // We just won't go back in.
+        if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
+        return
+    }
+    for m in ["typing", "groupChatTyping", "markGroupChatRead", "getStats", "setStatus", "move", "ackOffline", "signOff"] { if m == message { return } }
+    on_fault(mut s, Refusal { message: NOT_CONNECTED, code: "notConnected" }, why)
+}
+
+/// We're back: picks up where things were. The server sends the buddy list and group chats by itself.
+fn returned(mut s: State) {
+    s.lost = .None
+    note_in(mut s, 0, "Back online.")
+    if s.away is .Some(m) { let message: str = m.clone(); send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet) }
+    for i in 1..s.chats.len() {
+        s.chats[i].group.loaded = false
+        if !(s.chats[i].kind is .Room) { continue }
+        let room: str = s.chats[i].title.clone()
+        send(mut s, "join", std.json.encode(RoomRef { room: room.clone() }), .Rejoin { room })
+    }
+    if s.can_history { ask_missed(mut s) } else { own_up(mut s, MAYBE_LOST) }
+}
+
+/// IMs that went into the old connection after it died. The server doesn't know we never got those.
+fn ask_missed(mut s: State) { let since: u64 = s.im_at; send(mut s, "getIMHistory", std.json.encode(Since { since }), .Missed) }
+
+/// Says what became of the IMs that were on their way.
+fn own_up(mut s: State, why: str) {
+    let all: Vec<Unsure> = std.mem.take(mut s.unsure)
+    for u in all { let i: u64 = open_chat(mut s, .Im, u.chat); note_in(mut s, i, "Not sent (\"${u.text}\"): $why") }
+}
+
+/// Adds a line to the IM with `who` where its time belongs, among what came since.
+fn slot_in(mut s: State, who: str, move line: ChatLine) {
+    let i: u64 = open_chat(mut s, .Im, who)
+    let n: u64 = s.chats[i].lines.len()
+    let at: u64 = n
+    while at > 0 && s.chats[i].lines[at - 1].at > line.at { at -= 1 }
+    add_line(mut s, i, move line)
+    let last: u64 = s.chats[i].lines.len() - 1
+    // A full conversation lost its oldest line, so everything moved up one.
+    let to: u64 = if last < n && at > 0 { at - 1 } else { at }
+    let k: u64 = last
+    while k > to { let up: ChatLine = s.chats[i].lines[k - 1].clone(); s.chats[i].lines[k - 1] = s.chats[i].lines[k].clone(); s.chats[i].lines[k] = up; k -= 1 }
+}
+
+/// Files the IMs we missed, ours included, and asks for the rest if there are more.
+fn catch_up(mut s: State, h: History) {
+    let before: u64 = s.im_at
+    for m in h.messages {
+        s.im_at = std.num.max(s.im_at, m.at)
+        if !s.seen.insert(m.id.clone()) { continue }
+        if m.from_number != s.number { slot_in(mut s, m.from, ChatLine { kind: .Theirs, from: m.from.clone(), text: m.text.clone(), at: m.at }); continue }
+        let at: Option<u64> = for u in 0..s.unsure.len() { if same_name(s.unsure[u].chat, m.to) && s.unsure[u].text == m.text { break .Some(u) } } else { .None }
+        if at is .Some(u) { let _ = s.unsure.try_remove(u) }
+        let me: str = s.me.clone()
+        slot_in(mut s, m.to, ChatLine { kind: .Mine, from: me, text: m.text.clone(), at: m.at })
+    }
+    if h.more && s.im_at > before { ask_missed(mut s) } else { own_up(mut s, "the connection dropped.") }
+}

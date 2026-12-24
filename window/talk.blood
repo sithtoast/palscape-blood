@@ -21,7 +21,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     let room: bool = chat.kind is .Room
     let group: bool = chat.kind is .Group
     let wide: f32 = v.width() - if room { PEOPLE_W + 1.0 } else if group { MEMBERS_W + 1.0 } else { 0.0 }
-    let typing: str = chat.typing_now()
+    let typing: str = if a.s.cut() { "Not connected. Reconnecting…" } else { chat.typing_now() }
     let tall: f32 = v.height()
     let white = v.style(ui.Style { bg: .Some(hue(p.look.page)), clip_children: true })
     let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))

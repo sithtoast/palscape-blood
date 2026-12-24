@@ -20,6 +20,19 @@ test "the main window shows who you are, your buddies and the conversation" {
     assert t.contains("00:39 amy: a/s/l?")
 }
 
+test "a dropped connection shows, and a typed message stays put" {
+    let a = app()?
+    a.s.submit("/im amy")
+    assert a.s.dropped(500)
+    let t = tui.TestApp.new<Msg>(100, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("not connected") && t.contains("Lost the connection to the server. Trying again in 1s")
+    a.input = tui.TextInputState.single_line().with_text("you there?")
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = a.on_event(enter, "", 100, 24)
+    assert a.input.text() == "you there?"
+}
+
 test "the password never reaches the screen" {
     let a = App.new("n00b", "hunter22", "localhost:5190", 0)
     let t = tui.TestApp.new<Msg>(80, 24)
