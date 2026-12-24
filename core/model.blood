@@ -151,6 +151,10 @@ pub enum Pending {
     Keys { who: str },
     /// An encrypted IM, to the account with that number.
     Sealed { to: str, text: str, number: u64 },
+    /// Asking our other devices for the key to the synced history, what there is of it, and a piece of it.
+    Plea,
+    Listing,
+    Piece,
     /// Taking this computer off the account.
     Forget,
     /// Taking another device off it, by name.
@@ -602,6 +606,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .WarnSent(w) => about(mut s, w.name, "You warned ${w.name}. Their warning level is now ${w.level}%."),
         .Warned(w) => on_warned(mut s, w),
         .Level(n) => s.warning = n,
+        .HistoryList(l) => on_history_list(mut s, l),
+        .HistoryPiece(p) => on_history_piece(mut s, p),
         .Unknown(_) => (),
     }
 }
@@ -657,6 +663,9 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Report { tell, .. } => if tell { s.note(e.message.clone()) } else { s.filing.busy = false; s.filing.trouble = e.message.clone() },
         .Eject(name) => { s.alert = "$name is still signed on: ${e.message}"; s.note(s.alert.clone()) },
         .Hushed => (),
+        .Plea => on_plea_fault(mut s, e),
+        .Listing => on_history_fault(mut s, e, false),
+        .Piece => on_history_fault(mut s, e, true),
         // Not in it any more, so there's nothing to wait for.
         .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
         _ => {
@@ -1222,6 +1231,7 @@ priv fn command(mut s: State, t: str) {
         return
     }
     if word == "/forget" { if std.text.lower(rest) == "yes" { s.forget() } else { for h in FORGET { s.note(h.clone()) } }; return }
+    if word == "/history" { s.ask_history(); return }
     if word == "/safety" { safety_command(mut s, rest); return }
     if word == "/me" { s.note("Say what you're doing, for example: /me waves"); return }
     if word == "/rooms" { send(mut s, "listRooms", "{}", .Quiet); return }
@@ -1283,7 +1293,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 23] = [
+priv const HELP: [str; 24] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room  /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1293,6 +1303,7 @@ priv const HELP: [str; 23] = [
     "/add NAME     add a buddy          /remove NAME  remove one",
     "/move NAME to GROUP   put a buddy in another group",
     "/safety NAME  whether your IMs are encrypted, and the number to compare",
+    "/history      get encrypted IMs from your other devices",
     "/forget       take this computer off your account",
     "/devices      where you're signed on    /devices off 2   sign one off",
     "/warn NAME    raise their warning level    /report NAME  tell the operators",

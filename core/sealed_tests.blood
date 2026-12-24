@@ -2,11 +2,12 @@
 /// of the real one's Hub.swift.
 namespace pal
 
-priv struct Box { device: str, im: SealedIm }
-priv struct Their { keys: Publish, once: Vec<PublicKey> }
-priv struct Account { name: str, number: u64, devices: Vec<Their> = [], boxes: Vec<Box> = [] }
+struct Box { device: str, im: SealedIm }
+struct Their { keys: Publish, once: Vec<PublicKey> }
+struct Account { name: str, number: u64, devices: Vec<Their> = [], boxes: Vec<Box> = [] }
 /// A client that's on, which of its accounts it is, and which device once it said so.
-priv struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false }
+struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false, history: Vec<Stored> = [], keeps: bool = false, fetched: Vec<str> = [] }
+struct Stored { info: PieceInfo, data: str }
 
 @derive(std.Json)
 priv struct Asked {
@@ -17,23 +18,25 @@ priv struct Asked {
     @std.Json(rename: "removeKeys") remove: Option<DeviceRef> = .None,
     @std.Json(rename: "ackEncrypted") ack: Option<AckOffline> = .None,
     im: Option<SendIm> = .None,
+    @std.Json(rename: "listHistory") list: Option<ListSince> = .None,
+    @std.Json(rename: "getHistory") piece: Option<PieceRef> = .None,
 }
 
-priv fn hub() -> Hub { Hub { accounts: [Account { name: "alice", number: 1 }, Account { name: "bob", number: 2 }] } }
+fn hub() -> Hub { Hub { accounts: [Account { name: "alice", number: 1 }, Account { name: "bob", number: 2 }] } }
 
-priv fn Hub.at(h: Hub, who: str) -> u64 { for i in 0..h.accounts.len() { if same_name(h.accounts[i].name, who) || "${h.accounts[i].number}" == who { break i } } else { 99 } }
+fn Hub.at(h: Hub, who: str) -> u64 { for i in 0..h.accounts.len() { if same_name(h.accounts[i].name, who) || "${h.accounts[i].number}" == who { break i } } else { 99 } }
 
 priv fn hear(mut s: State, line: str) { try { s.apply(decode(line)?) } catch { std.json.Bad { .. } => assert false } }
 
 /// Signs `s` on, or back on.
-priv fn Hub.welcome(h: Hub, mut s: State, who: str) {
+fn Hub.welcome(h: Hub, mut s: State, who: str) {
     let a: u64 = h.at(who)
     s.now += 1000
     s.outbox.clear()
-    hear(mut s, "{\"welcome\":{\"name\":\"${h.accounts[a].name}\",\"number\":${h.accounts[a].number},\"protocolVersion\":2,\"capabilities\":[\"e2e\"]}}")
+    hear(mut s, "{\"welcome\":{\"name\":\"${h.accounts[a].name}\",\"number\":${h.accounts[a].number},\"protocolVersion\":2,\"capabilities\":[\"e2e\"${if h.keeps { ",\"history\"" } else { "" }}]}}")
 }
 
-priv fn client(h: Hub, who: str, place: str) -> State {
+fn client(h: Hub, who: str, place: str) -> State {
     let s = State.new()
     s.now = 1790000000000
     s.sealing = Sealing.new(place, true)
@@ -42,7 +45,7 @@ priv fn client(h: Hub, who: str, place: str) -> State {
 }
 
 /// Lets `s` and the server talk until neither has anything to say.
-priv fn Hub.serve(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+fn Hub.serve(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     for _ in 0..20 {
         let _ = s.tend()
         let lines: Vec<str> = std.mem.take(mut s.outbox)
@@ -53,13 +56,13 @@ priv fn Hub.serve(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.
 }
 
 /// Answers what's queued already.
-priv fn Hub.serve_queued(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+fn Hub.serve_queued(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let lines: Vec<str> = std.mem.take(mut s.outbox)
     for line in lines { h.answer(mut s, line) }
     h.serve(mut s)
 }
 
-priv fn Hub.answer(mut h: Hub, mut s: State, line: str) {
+fn Hub.answer(mut h: Hub, mut s: State, line: str) {
     let q: Asked = try { std.json.Cursor.new(line).decode<Asked>()? } catch { std.json.Bad { .. } => { assert false; return } }
     let me: u64 = h.at("${s.number}")
     let re: str = "{\"re\":${q.id},"
@@ -117,6 +120,13 @@ priv fn Hub.answer(mut h: Hub, mut s: State, line: str) {
         let device: str = h.device_of(s)
         h.accounts[me].boxes = [b.clone() for b in h.accounts[me].boxes if b.device != device || !a.ids.contains(b.im.id)]
         hear(mut s, "$re\"ok\":{}}")
+    } else if q.list is .Some(l) {
+        assert h.keeps
+        hear(mut s, "$re\"historyList\":{\"used\":0,\"quota\":1,\"chunks\":${std.json.encode([x.info.clone() for x in h.history if x.info.at > (l.since ?? 0)])}}}")
+    } else if q.piece is .Some(p) {
+        h.fetched.push(p.id.clone())
+        let got: str = for x in h.history { if x.info.id == p.id { break std.json.encode(Piece { id: x.info.id.clone(), data: x.data.clone() }) } } else { "" }
+        hear(mut s, if got.len() > 0 { "$re\"historyChunk\":{\"chunk\":$got}}" } else { "$re\"error\":{\"code\":\"badRequest\",\"message\":\"There's no such chunk.\"}}" })
     } else if q.im is .Some(m) {
         h.plain.push(m.text.clone())
         let at: u64 = 1790000000000 + h.next * 1000
@@ -126,29 +136,29 @@ priv fn Hub.answer(mut h: Hub, mut s: State, line: str) {
 }
 
 /// The device whose identity `s` has.
-priv fn Hub.device_of(h: Hub, s: State) -> str { for a in h.accounts { for d in a.devices { if d.keys.identity == s.sealing.me { return d.keys.device.clone() } } }; "" }
+fn Hub.device_of(h: Hub, s: State) -> str { for a in h.accounts { for d in a.devices { if d.keys.identity == s.sealing.me { return d.keys.device.clone() } } }; "" }
 
 /// Hands `s` what waits for it, as if just sent.
-priv fn Hub.deliver(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+fn Hub.deliver(mut h: Hub, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let device: str = h.device_of(s)
     for b in h.accounts[h.at("${s.number}")].boxes { if b.device == device { hear(mut s, "{\"encryptedIM\":${std.json.encode(SealedBox { message: b.im.clone() })}}") } }
     h.serve(mut s)
 }
 
-priv fn im(mut h: Hub, mut s: State, to: str, text: str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } { s.submit("/im $to"); s.submit(text); h.serve(mut s) }
+fn im(mut h: Hub, mut s: State, to: str, text: str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } { s.submit("/im $to"); s.submit(text); h.serve(mut s) }
 
 /// Everything the server's own conversation says.
 priv fn talk_of(s: State, i: u64) -> str { std.text.join([l.text.clone() for l in s.chats[i].lines], "|") }
 
 /// What was said in the IM with `who`: ">" ours, "<" theirs, "*" notes.
-priv fn talk(s: State, who: str) -> str {
+fn talk(s: State, who: str) -> str {
     let .Some(i) = s.find_chat(.Im, who) else { return "none" }
     std.text.join([match l.kind { .Mine => ">${l.text}", .Note => "*${l.text}", _ => "<${l.text}" } for l in s.chats[i].lines], "|")
 }
 
 
 /// Alice on one computer and Bob on another, signed on.
-priv fn two() -> (Hub, State, State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+fn two() -> (Hub, State, State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let h = hub()
     let a = client(h, "alice", "a")
     h.serve(mut a)
@@ -158,11 +168,11 @@ priv fn two() -> (Hub, State, State) needs { pq.Native, std.sys.Env, std.sys.Fs,
 }
 
 /// Where a device's file is.
-priv fn file_of(home: str, account: u64, place: str, kind: str) -> str { if std.os.target() is .Windows { "$home\\Palscape Blood\\Keys\\$account@$place.$kind" } else { "$home/palscape-blood/keys/$account@$place.$kind" } }
+fn file_of(home: str, account: u64, place: str, kind: str) -> str { if std.os.target() is .Windows { "$home\\Palscape Blood\\Keys\\$account@$place.$kind" } else { "$home/palscape-blood/keys/$account@$place.$kind" } }
 
-priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
 
-priv fn changed(mut s: State, who: str, number: u64) { hear(mut s, "{\"e2eDevicesChanged\":{\"name\":\"$who\",\"number\":$number}}") }
+fn changed(mut s: State, who: str, number: u64) { hear(mut s, "{\"e2eDevicesChanged\":{\"name\":\"$who\",\"number\":$number}}") }
 
 test "IMs between two people are encrypted, both ways, and their safety numbers match" {
     provide { std.sys.Host, pq.Native } {

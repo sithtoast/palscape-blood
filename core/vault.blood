@@ -57,7 +57,7 @@ fn erase_vault(account: u64, place: str) -> bool needs { std.sys.Env, std.sys.Fs
     let lock: std.os.Fd = try { std.sys.Fs.open("$at.lock", std.sys.OpenHow.ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return false }
     let clean: bool = try { std.sys.Fs.lock(lock, .Exclusive)?; true } catch { std.sys.IoError { .. } => false }
     // The key first: without it the others can't be read.
-    if clean { for kind in ["key", "key.broken", "device", "device.broken", "read", "read.broken"] { if !erased("$at.$kind") { clean = false } } }
+    if clean { for kind in ["key", "key.broken", "device", "device.broken", "read", "read.broken", "history", "history.broken"] { if !erased("$at.$kind") { clean = false } } }
     std.sys.Fs.close_quiet(move lock)
     clean && erased("$at.lock")
 }
@@ -129,6 +129,8 @@ pub struct Kept {
     text: str,
     @std.Json(omit_empty: true) style: Option<TextStyle> = .None,
     @std.Json(omit_empty: true) proof: Option<Proof> = .None,
+    /// It came from another of our devices. Our own copy may still be on its way.
+    @std.Json(omit_empty: true) synced: Option<bool> = .None,
 }
 
 @derive(std.Json)
@@ -163,6 +165,17 @@ fn Vault.keep(v: Vault, more: Vec<Kept>, now: u64) needs { std.sys.Fs, std.sys.R
     let text: str = std.json.encode(Reading { list })
     v.save("read", text, false)?
 }
+
+/// The key to the synced history, in base64, and how far it's been read. `told`: that it takes an approval.
+@derive(std.Json)
+struct Synced { key: str = "", through: u64 = 0, told: bool = false }
+
+fn Vault.synced(v: Vault) -> Synced needs { std.sys.Fs } fails { VaultError } {
+    let .Some(text) = v.load("history")? else { return Synced {} }
+    try { std.json.Cursor.new(text[..]).decode<Synced>()? } catch { std.json.Bad { .. } => Synced {} }
+}
+
+fn Vault.save_synced(v: Vault, y: Synced) needs { std.sys.Fs, std.sys.Random } fails { VaultError } { let text: str = std.json.encode(y); v.save("history", text, true)? }
 
 // ── sign-in codes ───────────────────────────────────────────────────────────────────────────
 

@@ -103,7 +103,7 @@ fn give_up_waiting(mut s: State) {
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
             .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } => on_fault(mut s, late, why),
             .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
-            .Quiet | .Hushed | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
+            .Quiet | .Hushed | .Plea | .Listing | .Piece | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
         }
     }
     sealed_dropped(mut s)

@@ -1,0 +1,239 @@
+/// The encrypted IMs of before this computer joined the account (Palscape's docs/E2E.md, "Synced history").
+/// The account's other devices may keep theirs on the server, sealed with a key only they have. One of them
+/// hands it over when its owner approves this computer there. We only read: whatever is said while we're on
+/// the account comes to us anyway, and those devices put it there. Like `sealed`, this only runs with the
+/// keys at hand, in `State.tend`.
+namespace pal
+
+pub struct Sync {
+    /// The server keeps such history.
+    able: bool = false,
+    /// To find out whether we have the key, once our own devices are known.
+    look: bool = false,
+    /// Which key we have, or "".
+    key: str = "",
+    /// We don't, and there's a device that may.
+    waiting: bool = false,
+    /// To ask for it, and whether we have since signing on.
+    plea: bool = false,
+    pled: bool = false,
+    /// The devices changed under it, so it was sent again.
+    again: bool = false,
+    /// A device handed it over, and which one did.
+    given: str = "",
+    giver: str = "",
+    /// To ask what's new, and when to do so next.
+    due: bool = false,
+    next: u64 = 0,
+    /// The pieces to fetch, one after the other. `asking`: an answer is on its way.
+    asking: bool = false,
+    todo: Vec<str> = [],
+    came: Vec<Piece> = [],
+    /// A list came, and this is how far it goes.
+    listed: bool = false,
+    newest: u64 = 0,
+    /// Someone wants to hear how it went, and what there is to say.
+    tell: bool = false,
+    found: bool = false,
+    added: u64 = 0,
+}
+
+/// How often to look, in milliseconds. Palscape's apps do it as often.
+priv const LOOK_EVERY: u64 = 600000
+
+/// The pieces filed at a time.
+priv const BATCH: u64 = 20
+priv const EMPTY: str = "This computer can read your history on Palscape now, but the last week isn't in it. On your other device, find History on Palscape in its settings and turn on \"Keep my encrypted IMs on Palscape\". They show up here within 10 minutes."
+
+fn how_to_approve() -> str { let (name, _) = device_name(); "Your other devices may have encrypted IMs from before this computer was added. To see the last week's here, approve \"$name\" in Palscape on one of them." }
+
+// ── the seal ────────────────────────────────────────────────────────────────────────────────
+
+/// A key goes by the first 8 bytes of its hash.
+fn key_id(key: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(key))[0..16].clone() }
+
+/// What one piece says. Its id is part of the seal, so the server can't pass one off as another.
+fn open_piece(p: Piece, key: [u8]) -> Vec<Entry> fails { Snag } {
+    let sealed: Vec<u8> = unb64(p.data)?
+    if key.len != 32 || sealed.len() < 28 { fail .CannotDecrypt }
+    let plain: Vec<u8> = unseal(key, sealed[0..12], "Palscape history v1\n${p.id}", sealed[12..])?
+    try { std.json.Cursor.new(plain[..]).decode<Vec<Entry>>()? } catch { std.json.Bad { .. } => fail Snag.CannotDecrypt }
+}
+
+// ── what happens ────────────────────────────────────────────────────────────────────────────
+
+fn sync_welcome(mut s: State, w: Welcome) {
+    let y: Sync = s.sealing.sync.clone()
+    // Asking again each time the connection comes back would be a nuisance on the other device.
+    s.sealing.sync = Sync { able: w.capabilities.contains("history"), look: true, pled: y.pled, tell: y.tell, added: y.added, found: y.found }
+}
+
+fn on_history_list(mut s: State, l: HistoryList) {
+    s.sealing.sync.asking = false
+    s.sealing.sync.listed = true
+    s.sealing.sync.todo = []
+    for c in l.chunks {
+        s.sealing.sync.newest = std.num.max(s.sealing.sync.newest, c.at)
+        // One from before this week has nothing newer in it.
+        if c.key == s.sealing.sync.key && c.at + KEEP_DAYS * DAY > s.now { s.sealing.sync.todo.push(c.id.clone()) }
+    }
+    s.sealing.work = true
+}
+
+fn on_history_piece(mut s: State, p: Piece) {
+    s.sealing.sync.asking = false
+    s.sealing.sync.came.push(p.clone())
+    s.sealing.work = true
+}
+
+/// One piece may have expired. If it's more than that, the rest waits for next time.
+fn on_history_fault(mut s: State, e: Refusal, piece: bool) {
+    s.sealing.sync.asking = false
+    if !piece || e.code != "badRequest" { s.sealing.sync.todo = []; s.sealing.sync.listed = false; s.sealing.sync.next = s.now + LOOK_EVERY }
+    if s.sealing.sync.tell && !s.sealing.sync.listed { s.sealing.sync.tell = false; s.alert = "Couldn't get your IMs: ${e.message}"; s.note(s.alert.clone()) }
+    s.sealing.work = true
+}
+
+/// Our devices changed meanwhile: once more, with the new ones.
+fn on_plea_fault(mut s: State, e: Refusal) {
+    if e.code != "e2eDevicesChanged" || s.sealing.sync.again { return }
+    s.sealing.sync.again = true
+    s.sealing.sync.plea = true
+    let me: str = "${s.number}"
+    spoil(mut s, me)
+    ask_keys(mut s, me, true)
+    s.sealing.work = true
+}
+
+/// Another of our devices says something to this one. Nobody else may.
+fn on_control(mut s: State, d: Device, m: SealedIm, c: Control) {
+    if m.from_number != s.number || m.to_number != s.number { return }
+    if c.to is .Some(to) && to != d.id { return }
+    if c.key is .Some(k) { s.sealing.sync.given = k.clone(); s.sealing.sync.giver = m.from_device.clone() }
+}
+
+// ── the work ────────────────────────────────────────────────────────────────────────────────
+
+/// Does what there is to do about it. True when the keys moved.
+fn sync_with(mut s: State, mut d: Device, me: Identity, v: Vault, mut then: Vec<Then>) -> bool needs { pq.Native, std.sys.Fs, std.sys.Random } fails { VaultError } {
+    if !s.sealing.sync.able || !(s.sealing.phase is .On) { return false }
+    let moved: bool = false
+    let own: str = "${s.number}"
+    if s.sealing.sync.given.len() > 0 { ask_keys(mut s, own, false) }
+    // One nobody has vouched for has to wait for that. If it's taken off instead, so is what it gave.
+    if s.sealing.sync.given.len() > 0 && ready(s, own) is .Some(o) && !d.strange.contains(s.sealing.sync.giver) {
+        let given: str = std.mem.take(mut s.sealing.sync.given)
+        let ours: bool = s.sealing.rings[o].devices.view_of().any(|k| k.device == s.sealing.sync.giver)
+        let good: bool = try { unb64(given)?.len() == 32 } catch { _ => false }
+        let had: Synced = v.synced()?
+        // The first one stays, as in Palscape's apps.
+        if ours && good && had.key.len() == 0 {
+            v.save_synced(Synced { key: given, through: 0, told: true })?
+            s.sealing.sync.tell = true
+            s.sealing.sync.look = true
+        }
+    }
+    if s.sealing.sync.look && ready(s, own) is .Some(o) {
+        s.sealing.sync.look = false
+        let had: Synced = v.synced()?
+        let others: bool = s.sealing.rings[o].devices.view_of().any(|k| k.device != d.id)
+        s.sealing.sync.waiting = had.key.len() == 0 && others
+        if had.key.len() > 0 {
+            s.sealing.sync.key = try { key_id(unb64(had.key)?[..]) } catch { _ => "" }
+            s.sealing.sync.due = true
+        } else if others {
+            if !s.sealing.sync.pled { s.sealing.sync.plea = true }
+            // Once is enough. The menu and /history are there for later.
+            if !had.told { v.save_synced(Synced { told: true, ..had })?; then.push(.Console(how_to_approve())) }
+        }
+    }
+    if s.sealing.sync.plea && ready(s, own) is .Some(o) {
+        s.sealing.sync.plea = false
+        s.sealing.sync.pled = true
+        let devices: Vec<(u64, DeviceKeys)> = [(s.number, k.clone()) for k in s.sealing.rings[o].devices if k.device != d.id]
+        let after: Device = d.clone()
+        let (name, _) = device_name()
+        let ask: str = std.json.encode(ControlSay { control: Control { wants: .Some(d.id.clone()), name: .Some(name) } })
+        let sealed: Option<SendSealed> = if devices.len() == 0 { .None } else { try { .Some(after.seal_im(me, ask, s.sealing.rings[o].name, devices)?) } catch { _ => .None } }
+        if sealed is .Some(m) {
+            d = after
+            moved = true
+            for k in 0..s.sealing.rings[o].devices.len() { s.sealing.rings[o].devices[k].once = .None }
+            then.push(.Send("encryptedIM", std.json.encode(SendSealedBox { message: m }), .Plea))
+        }
+    }
+    if s.sealing.sync.key.len() == 0 { return moved }
+    let had: Synced = v.synced()?
+    if s.sealing.sync.came.len() >= BATCH || (s.sealing.sync.todo.len() == 0 && !s.sealing.sync.asking && s.sealing.sync.came.len() > 0) { file_pieces(mut s, v, had.key)? }
+    if s.sealing.sync.asking { return moved }
+    if s.sealing.sync.todo.len() > 0 {
+        let id: str = s.sealing.sync.todo[0].clone()
+        let _ = s.sealing.sync.todo.try_remove(0)
+        s.sealing.sync.asking = true
+        then.push(.Send("getHistory", std.json.encode(PieceRef { id }), .Piece))
+        return moved
+    }
+    if s.sealing.sync.listed {
+        s.sealing.sync.listed = false
+        s.sealing.sync.next = s.now + LOOK_EVERY
+        if s.sealing.sync.newest > had.through { v.save_synced(Synced { through: s.sealing.sync.newest, ..had.clone() })? }
+        if s.sealing.sync.tell {
+            let n: u64 = s.sealing.sync.added
+            then.push(.Console(if n > 0 { "Added $n encrypted ${if n == 1 { "IM" } else { "IMs" }} from your other devices." } else if s.sealing.sync.found || had.through > 0 { "This computer has all your other devices kept from the last week." } else { EMPTY.clone() }))
+            s.sealing.sync.tell = false
+        }
+        s.sealing.sync.added = 0
+        s.sealing.sync.found = false
+    }
+    if s.sealing.sync.due {
+        s.sealing.sync.due = false
+        s.sealing.sync.asking = true
+        then.push(.Send("listHistory", std.json.encode(ListSince { since: if had.through > 0 { .Some(had.through) } else { .None } }), .Listing))
+    }
+    moved
+}
+
+/// Keeps what's in the ones that came and shows it in the conversations that are open.
+priv fn file_pieces(mut s: State, v: Vault, key: str) needs { std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let all: Vec<Entry> = []
+    for p in std.mem.take(mut s.sealing.sync.came) {
+        // Another key's, or damaged. The others may be fine.
+        let some: Vec<Entry> = try { open_piece(p, unb64(key)?[..])? } catch { _ => continue }
+        s.sealing.sync.found = true
+        for e in some { all.push(e.clone()) }
+    }
+    let had: Vec<Kept> = v.reading(s.now)?
+    let more: Vec<Kept> = []
+    for e in all {
+        if e.control is .Some(_) || e.at + KEEP_DAYS * DAY <= s.now || e.at > s.now + DAY { continue }
+        if had.view_of().any(|k| k.id == e.id) || more.view_of().any(|k| k.id == e.id) { continue }
+        let pic: bool = e.picture is .Some(_)
+        more.push(Kept { id: e.id.clone(), at: e.at, with: e.with.clone(), number: e.number, mine: e.mine, text: words_of(e.text, pic), style: if pic { .None } else { tidy(e.text, e.style) }, proof: e.proof.clone(), synced: .Some(true) })
+    }
+    // What's on screen already came some other way.
+    for k in more { if !s.seen.contains(k.id) { s.sealing.sync.added += 1 } }
+    v.keep(more, s.now)?
+    for c in s.chats { if c.kind is .Im && c.past.recalled && !s.sealing.recall.contains(c.id) { s.sealing.recall.push(c.id) } }
+}
+
+// ── /history ────────────────────────────────────────────────────────────────────────────────
+
+/// Whether there's something for `ask_history` to do.
+pub fn State.may_ask_history(s: State) -> bool { s.sealing.phase is .On && s.sealing.sync.able && (s.sealing.sync.waiting || s.sealing.sync.key.len() > 0) }
+
+/// Asks the other devices for the key again, or for what's new when we have it.
+pub fn State.ask_history(mut s: State) {
+    if s.sealing.phase is .On && !s.cut() && s.sealing.sync.able {
+        if s.sealing.sync.key.len() > 0 {
+            s.sealing.sync.tell = true
+            s.sealing.sync.due = true
+            s.alert = "Looking for IMs from your other devices…"
+        } else if s.sealing.sync.waiting {
+            s.sealing.sync.plea = true
+            s.sealing.sync.again = false
+            s.alert = "Asked again. ${how_to_approve()}"
+        } else { s.alert = "There's no other device on your account to get IMs from." }
+        s.sealing.work = true
+    } else { s.alert = "This server doesn't keep encrypted IMs for your other devices, or they're off." }
+    s.note(s.alert.clone())
+}

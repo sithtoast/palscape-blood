@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.8.0"
+pub const VERSION: str = "0.9.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -170,7 +170,7 @@ pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$messag
 /// never sends it their events.
 pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "", sealing: bool = false, code: str = "", token: str = "") -> str {
     let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings"]
-    if sealing { capabilities.push("e2e") }
+    if sealing { capabilities.push("e2e"); capabilities.push("history") }
     request(id, "signOn", std.json.encode(SignOn {
         name: name.clone(),
         password: password.clone(),
@@ -479,9 +479,49 @@ pub struct SealedBox { message: SealedIm }
 pub struct SealedList { list: Vec<SealedIm> }
 /// What an encrypted IM says. We only need to know that a picture or a note between devices is there.
 @derive(std.Json)
-pub struct Payload { text: str = "", style: Option<TextStyle> = .None, picture: Option<Marker> = .None, control: Option<Marker> = .None }
+pub struct Payload { text: str = "", style: Option<TextStyle> = .None, picture: Option<Marker> = .None, control: Option<Control> = .None }
 @derive(std.Json)
 pub struct Marker {}
+
+/// What a member's own devices tell each other, in an IM nobody sees.
+@derive(std.Json)
+pub struct Control {
+    /// The key to the synced history, for the device `to`.
+    @std.Json(rename: "historyKey", omit_empty: true) key: Option<str> = .None,
+    @std.Json(rename: "for", omit_empty: true) to: Option<str> = .None,
+    /// The device that would like it, and what to call it.
+    @std.Json(rename: "wantsHistoryKey", omit_empty: true) wants: Option<str> = .None,
+    @std.Json(omit_empty: true) name: Option<str> = .None,
+}
+@derive(std.Json)
+struct ControlSay { text: str = "", control: Control }
+
+/// The synced history: which pieces the server has, one of them, and an IM in it.
+@derive(std.Json)
+struct PieceInfo { id: str, key: str, at: u64 }
+@derive(std.Json)
+pub struct HistoryList { chunks: Vec<PieceInfo> = [] }
+@derive(std.Json)
+pub struct Piece { id: str, data: str }
+@derive(std.Json)
+struct PieceBox { chunk: Piece }
+@derive(std.Json)
+struct PieceRef { id: str }
+@derive(std.Json)
+struct ListSince { @std.Json(omit_empty: true) since: Option<u64> = .None }
+@derive(std.Json)
+struct Entry {
+    id: str,
+    at: u64,
+    with: str,
+    @std.Json(rename: "withNumber") number: u64,
+    mine: bool,
+    text: str = "",
+    style: Option<TextStyle> = .None,
+    proof: Option<Proof> = .None,
+    picture: Option<Marker> = .None,
+    control: Option<Marker> = .None,
+}
 
 @derive(std.Json)
 pub struct PresenceList { list: Vec<Presence> }
@@ -580,6 +620,8 @@ pub enum Event {
     WarnSent(WarnSent),
     Warned(Warned),
     Level(u64),
+    HistoryList(HistoryList),
+    HistoryPiece(Piece),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -652,6 +694,8 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "warnSent" { return .WarnSent(v.decode<WarnSent>()?) }
     if name == "warned" { return .Warned(v.decode<Warned>()?) }
     if name == "warningLevel" { let l = v.decode<Level>()?; return .Level(l.level) }
+    if name == "historyList" { return .HistoryList(v.decode<HistoryList>()?) }
+    if name == "historyChunk" { let b = v.decode<PieceBox>()?; return .HistoryPiece(b.chunk) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

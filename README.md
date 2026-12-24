@@ -123,6 +123,10 @@ is Blood's own, which its authors say isn't for production.
 - **The keys stay on this computer**, in `~/.config/palscape-blood/keys`, or `%APPDATA%\Palscape Blood\Keys` on
   Windows. Windows protects them so that only your Windows account can read them. On Linux only your user may open
   them, but any program you run can. Don't just delete the folder: the old device would stay on your account.
+- **IMs from before this computer was added** come from your history on Palscape, if you have one: the encrypted
+  copy that "Keep my encrypted IMs on Palscape", in the settings of Palscape's own apps, keeps for your other devices.
+  This computer asks those devices for its key. Approve it on one of them, and the last week fills in here. Get IMs
+  from Other Devices in the menu under your name, or `/history` in the terminal, asks again or looks for more.
 - **Encrypted IMs you've read or sent are kept there for 7 days**, sealed, because the server can't give them back.
 - **It won't quietly go back to plain IMs.** If someone could decrypt and suddenly can't, your next IM to them
   isn't sent, and the client asks you to send it again. IMs to people whose apps never could are plain, as before.
@@ -133,7 +137,7 @@ is Blood's own, which its authors say isn't for production.
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`) and text styles and links (`markup`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, and `sealed`, which decides what's sent), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`) and text styles and links (`markup`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
 | `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` can't do (`native.c`) |
@@ -144,8 +148,9 @@ is Blood's own, which its authors say isn't for production.
   the rest of the Mac app. Its controls for these are left out.
 - Writing in colors and sizes: you see other people's, and `*bold*`, `_italic_`, `__underline__` and `~strike~`
   work in what you write. The Mac app's fonts don't show, and in the terminal neither do sizes.
-- Pictures in encrypted IMs, which show as "[Picture…]", and the encrypted history that Palscape's apps sync between
-  your devices: a new device starts empty.
+- Pictures in encrypted IMs, which show as "[Picture…]".
+- Adding to your history on Palscape, handing its key to another device, or using a backup phrase. These clients only
+  [read it](#encrypted-ims).
 - Taking an old phone off your encryption devices. You can take off the computer you're on, and a new one when it
   joins. Where You're Signed On only signs devices off.
 - Asking about a new certificate's fingerprint, as the other clients do.

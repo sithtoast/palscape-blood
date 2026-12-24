@@ -67,6 +67,8 @@ pub struct Sealing {
     keep: Vec<Kept> = [],
     /// Conversations to fill with what was kept, by `Chat.id`.
     recall: Vec<u64> = [],
+    /// What our other devices keep for us on the server.
+    pub sync: Sync = Sync {},
     /// The conversation whose safety number was asked for with a command.
     tell: Option<u64> = .None,
 }
@@ -90,13 +92,13 @@ priv fn ring_of(s: State, who: str) -> Option<u64> {
 }
 
 /// The ring for `who` when its devices are known and current.
-priv fn ready(s: State, who: str) -> Option<u64> {
+fn ready(s: State, who: str) -> Option<u64> {
     let .Some(i) = ring_of(s, who) else { return .None }
     if s.sealing.rings[i].known is .Yes && !s.sealing.rings[i].stale { .Some(i) } else { .None }
 }
 
 /// Asks for someone's devices, unless we have or that's under way. `again` asks though it failed before.
-priv fn ask_keys(mut s: State, who: str, again: bool) {
+fn ask_keys(mut s: State, who: str, again: bool) {
     if s.sealing.phase is .Off || s.cut() { return }
     if ring_of(s, who) is .Some(i) {
         let r = s.sealing.rings[i]
@@ -108,7 +110,7 @@ priv fn ask_keys(mut s: State, who: str, again: bool) {
     send(mut s, "getKeys", std.json.encode(NameRef { name: who.clone() }), .Keys { who: who.clone() })
 }
 
-priv fn spoil(mut s: State, who: str) { if ring_of(s, who) is .Some(i) { s.sealing.rings[i].stale = true } }
+fn spoil(mut s: State, who: str) { if ring_of(s, who) is .Some(i) { s.sealing.rings[i].stale = true } }
 
 pub fn State.lock(s: State, i: u64) -> Lock {
     if s.sealing.phase is .Off || !(s.chats[i].kind is .Im) || same_name(s.chats[i].title, s.sealing.host) { return .Unknown }
@@ -142,6 +144,7 @@ fn sealed_welcome(mut s: State, w: Welcome) {
     s.sealing.phase = .Asked
     s.sealing.publish = true
     s.sealing.work = true
+    sync_welcome(mut s, w)
     for i in 0..s.sealing.rings.len() { s.sealing.rings[i].stale = true; if s.sealing.rings[i].known is .Asking { s.sealing.rings[i].known = .Yes } }
 }
 
@@ -256,7 +259,7 @@ fn sealing_off(mut s: State, why: str) {
 // ── the work that needs the keys ────────────────────────────────────────────────────────────
 
 /// What to do once the keys are saved.
-priv enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, Kept) }
+enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, Kept) }
 
 /// Does what there is to do. Call it before sending what's queued. True when there may be something new
 /// to show. Costs nothing when there's nothing to do.
@@ -264,6 +267,7 @@ pub fn State.tend(mut s: State) -> bool needs { pq.Native, std.sys.Env, std.sys.
     if s.token_due && s.online { s.token_due = false; keep_token(s.me, s.number, s.sealing.place, s.token) }
     if s.sealing.erase { erase_here(mut s); return true }
     if s.sealing.phase is .On && s.now >= s.sealing.check_at { s.sealing.publish = true; s.sealing.work = true }
+    if s.sealing.sync.next > 0 && s.now >= s.sealing.sync.next { s.sealing.sync.next = 0; s.sealing.sync.due = true; s.sealing.work = true }
     if !s.sealing.work || s.sealing.phase is .Off || !s.online { return false }
     s.sealing.work = false
     let v: Vault = try { open_vault(s.number, s.sealing.place)? } catch { VaultError { why } => { sealing_off(mut s, why); return true } }
@@ -295,6 +299,7 @@ priv fn tend_with(mut s: State, v: Vault) needs { pq.Native, std.sys.Fs, std.sys
         if s.sealing.phase is .On && post(mut s, mut d, me, mut then) { dirty = true }
     }
     v.keep(keep, s.now)?
+    if !s.cut() && sync_with(mut s, mut d, me, v, mut then)? { dirty = true }
     if dirty { v.save_device(d)? }
     // From here on nothing can fail. An IM goes ahead of what was typed after it, such as /quit.
     let later: Vec<str> = std.mem.take(mut s.outbox)
@@ -329,6 +334,7 @@ priv fn take_keys(mut s: State, mut d: Device, mut then: Vec<Then>) {
                 if !known && !d.strange.contains(x.device) { d.strange.push(x.device.clone()) }
             } }
             d.strange = [x.clone() for x in d.strange if k.devices.view_of().any(|y| y.device == x)]
+            if s.sealing.sync.key.len() == 0 { s.sealing.sync.look = true }
         }
         for c in d.update(k.number, k.devices) {
             if ours {
@@ -351,7 +357,7 @@ priv fn take_keys(mut s: State, mut d: Device, mut then: Vec<Then>) {
 }
 
 /// This computer's name as a device.
-priv fn device_name() -> (str, str) {
+fn device_name() -> (str, str) {
     match std.os.target() { .Windows => ("Palscape Blood on Windows", "Windows"), _ => ("Palscape Blood on Linux", "Linux") }
 }
 
@@ -379,9 +385,12 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
         let mine: bool = m.from_number == s.number
         let with: str = if mine { m.to.clone() } else { m.from.clone() }
         // It comes again until it's acknowledged, and we may have read it before a crash.
-        if s.seen.contains(m.id) || done.contains(m.id) { done.push(m.id.clone()); continue }
+        if done.contains(m.id) { continue }
         let before: Option<Kept> = for k in had { if k.id == m.id { break .Some(k.clone()) } } else { .None }
-        if before is .Some(k) { done.push(m.id.clone()); then.push(.Line(m, a.live, k.clone())); continue }
+        // One we only have from another device still has to be opened: the session counts on it.
+        let copied: bool = if before is .Some(k) { k.synced == .Some(true) } else { false }
+        if s.seen.contains(m.id) && !copied { done.push(m.id.clone()); continue }
+        if before is .Some(k) && !copied { done.push(m.id.clone()); then.push(.Line(m, a.live, k.clone())); continue }
         // In the order they came.
         if wait.view_of().any(|w| w.im.from_number == m.from_number) { wait.push(a.clone()); continue }
         let from: str = "${m.from_number}"
@@ -405,13 +414,13 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
         let p: Option<Read> = try { .Some(d.read_im(me, m)?) } catch { _ => .None }
         moved = true
         let .Some(Read { said, payload, key }) = p else {
+            if before is .Some(k) { then.push(.Line(m, a.live, k.clone())); continue }
             let _ = s.seen.insert(m.id.clone())
             then.push(.Note(with, "A message from ${m.from} couldn't be decrypted on this device."))
             continue
         }
-        // Our devices talking to each other. We don't do that yet.
-        if said.control is .Some(_) { let _ = s.seen.insert(m.id.clone()); continue }
-        let text: str = if said.picture is .Some(_) { if said.text.len() > 0 { "[Picture: this app can't show it yet] ${said.text}" } else { "[Picture: this app can't show it yet]" } } else { said.text.clone() }
+        if said.control is .Some(c) { on_control(mut s, d, m, c); let _ = s.seen.insert(m.id.clone()); continue }
+        let text: str = words_of(said.text, said.picture is .Some(_))
         let proof: Option<Proof> = if m.stamp.len() > 0 { .Some(Proof { id: m.id.clone(), at: m.at, payload, key, commitment: m.commitment.clone(), stamp: m.stamp.clone() }) } else { .None }
         let k = Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text, style: if said.picture is .Some(_) { .None } else { tidy(said.text, said.style) }, proof }
         keep.push(k.clone())
@@ -421,6 +430,9 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
     if done.len() > 0 { then.push(.Send("ackEncrypted", std.json.encode(AckOffline { ids: done }), .Quiet)) }
     moved
 }
+
+/// What an IM's text looks like here. With a picture, it's the caption.
+fn words_of(text: str, picture: bool) -> str { if !picture { text.clone() } else if text.len() > 0 { "[Picture: this app can't show it yet] $text" } else { "[Picture: this app can't show it yet]" } }
 
 priv fn show_opened(mut s: State, m: SealedIm, live: bool, k: Kept) {
     if !s.seen.insert(m.id.clone()) { return }

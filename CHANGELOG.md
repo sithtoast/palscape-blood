@@ -9,6 +9,15 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.9.0] - 2026-12-24
+
+### Added
+- **Encrypted IMs from your other devices** (both). A computer you've just added starts with the last week of them,
+  if another device keeps your history on Palscape. Approve this computer there when it asks, and older IMs fill in,
+  even in a conversation that's open. After that it looks for more every 10 minutes, or when you choose Get IMs from
+  Other Devices in the menu under your name, or type `/history`. These clients only read that history; they don't add
+  to it.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added

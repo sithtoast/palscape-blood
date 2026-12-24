@@ -1,0 +1,210 @@
+/// The synced history, against pieces that Palscape's own code sealed (fixtures/history.json).
+namespace pal
+
+@derive(std.Json)
+priv struct Sheaf { key: str, chunks: Vec<Sheet> }
+@derive(std.Json)
+priv struct Sheet { id: str, key: str, at: u64, data: str }
+
+priv fn sheaf() -> Sheaf needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let text: Vec<u8> = std.sys.Fs.read("core/fixtures/history.json")?
+    std.json.Cursor.new(text[..]).decode<Sheaf>()?
+}
+
+priv fn stored(f: Sheaf) -> Vec<Stored> { [Stored { info: PieceInfo { id: c.id.clone(), key: c.key.clone(), at: c.at }, data: c.data.clone() } for c in f.chunks] }
+
+/// Something `s` says to the devices of `to` that nobody sees.
+priv fn quiet_word(s: State, v: Vault, to: str, c: Control) -> SendSealed needs { pq.Native, std.sys.Fs, std.sys.Random } fails { VaultError, Snag } {
+    let (d, _) = v.device(s.now)?
+    let devices: Vec<(u64, DeviceKeys)> = []
+    for r in s.sealing.rings { if r.number == s.number || same_name(r.name, to) { for k in r.devices { if k.device != d.id { devices.push((r.number, k.clone())) } } } }
+    let m = d.seal_im(d.identity()?, std.json.encode(ControlSay { control: c.clone() }), to, devices)?
+    v.save_device(d)?
+    m
+}
+
+priv fn tell_own(mut h: Hub, mut s: State, to: str, c: Control) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } fails { VaultError } {
+    let v = open_vault(s.number, s.sealing.place)?
+    let m: Option<SendSealed> = try { .Some(quiet_word(s, v, to, c)?) } catch { _ => .None }
+    v.close()
+    if m is .Some(m) { h.answer(mut s, "{\"id\":9999,\"encryptedIM\":${std.json.encode(SendSealedBox { message: m })}}") } else { assert false }
+    h.serve(mut s)
+}
+
+/// Bob on an old computer that has the key and on a new one that doesn't.
+priv fn three(f: Sheaf) -> (Hub, State, State, State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let (h, a, b) = two()
+    h.keeps = true
+    h.history = stored(f)
+    let n = client(h, "bob", "n")
+    h.serve(mut n)
+    changed(mut b, "bob", 2)
+    h.serve(mut b)
+    (h, a, b, n)
+}
+
+priv fn told(s: State) -> u64 { let n: u64 = 0; for l in s.chats[0].lines { if l.text.contains("approve \"") { n += 1 } }; n }
+
+test "Palscape's own pieces open, each only as itself and with its own key" {
+    provide { std.sys.Host } {
+        let f = sheaf()?
+        let key: Vec<u8> = unb64(f.key)?
+        assert key_id(key[..]) == f.chunks[0].key && key_id(key[..]) != f.chunks[2].key
+        let c = f.chunks[0].clone()
+        let all = open_piece(Piece { id: c.id.clone(), data: c.data.clone() }, key[..])?
+        assert [e.id.clone() for e in all] == ["h1", "h2", "h3", "old"] && all[0].text == "are you up? 🎮" && all[1].mine && all[2].picture is .Some(_)
+        let last = open_piece(Piece { id: f.chunks[1].id.clone(), data: f.chunks[1].data.clone() }, key[..])?
+        assert last[1].proof is .Some(_) && last[1].number == 1
+        for p in [Piece { id: "c2", data: c.data.clone() }, Piece { id: "c1", data: f.chunks[2].data.clone() }, Piece { id: "c1", data: "AAAA" }, Piece { id: "c1", data: "?" }] {
+            let bad: bool = try { let _ = open_piece(p, key[..])?; false } catch { _ => true }
+            assert bad
+        }
+    }
+}
+
+test "a new computer asks for the key, and what came before fills in when it's approved" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let f = sheaf()?
+            let (h, a, b, n) = three(f)
+            assert told(n) == 1 && n.alert.contains("approve \"${device_name().0}\"") && n.may_ask_history() && h.fetched.len() == 0
+            // The question reaches the old one, which doesn't show it.
+            h.deliver(mut b)
+            assert talk(b, "bob") == "none"
+            // The conversation is open already.
+            n.submit("/im alice")
+            h.serve(mut n)
+            im(mut h, mut a, "bob", "now")
+            h.deliver(mut n)
+            assert talk(n, "alice") == "<now"
+            tell_own(mut h, mut b, "bob", Control { key: .Some(f.key.clone()), to: .Some(n.sealing.device.clone()) })?
+            h.deliver(mut n)
+            assert talk(n, "alice") == "<are you up? 🎮|>always|<[Picture: this app can't show it yet]|<night|<now"
+            assert n.alert == "Added 4 encrypted IMs from your other devices." && h.fetched == ["c1", "c2"] && talk(n, "bob") == "none"
+            let .Some(i) = n.find_chat(.Im, "alice") else { assert false; return }
+            assert n.chats[i].lines[1].style is .Some(_) && n.chats[i].lines[3].proof is .Some(_)
+            // Nobody is asked again, and what was read isn't fetched again.
+            let again = client(h, "bob", "n")
+            h.serve(mut again)
+            assert told(again) == 0 && again.alert == "" && h.fetched.len() == 2
+            again.submit("/im alice")
+            h.serve(mut again)
+            assert talk(again, "alice") == "<are you up? 🎮|>always|<[Picture: this app can't show it yet]|<night|<now"
+            // Every ten minutes it looks for more.
+            h.history.push(Stored { info: PieceInfo { id: "gone", key: f.chunks[0].key.clone(), at: 1790000000500 }, data: "" })
+            again.now += 599000
+            h.serve(mut again)
+            assert h.fetched.len() == 2
+            again.now += 2000
+            h.serve(mut again)
+            assert h.fetched.len() == 3
+            again.submit("/history")
+            h.serve(mut again)
+            assert again.alert.starts_with("This computer has all") && h.fetched.len() == 3
+        }
+    }
+}
+
+test "nobody else can hand over a key, nor a device that isn't vouched for" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let f = sheaf()?
+            let (h, a, b, n) = three(f)
+            im(mut h, mut a, "bob", "hi")
+            h.deliver(mut n)
+            // From someone else, for another device, and one that's no key.
+            tell_own(mut h, mut a, "bob", Control { key: .Some(f.key.clone()) })?
+            tell_own(mut h, mut b, "bob", Control { key: .Some(f.key.clone()), to: .Some("another") })?
+            tell_own(mut h, mut b, "bob", Control { key: .Some("AAAA") })?
+            h.deliver(mut n)
+            assert n.sealing.sync.key == "" && n.sealing.sync.waiting && h.fetched.len() == 0 && talk(n, "alice") == "<hi"
+            // One that came to the account after us counts once it's vouched for.
+            let late = client(h, "bob", "late")
+            h.serve(mut late)
+            changed(mut n, "bob", 2)
+            h.serve(mut n)
+            assert n.sealing.strangers.len() == 1
+            tell_own(mut h, mut late, "bob", Control { key: .Some(f.key.clone()) })?
+            h.deliver(mut n)
+            assert n.sealing.sync.key == "" && h.fetched.len() == 0
+            n.submit("/device yes")
+            h.serve(mut n)
+            assert n.sealing.sync.key == f.chunks[0].key
+            n.submit("/im alice")
+            h.serve(mut n)
+            assert talk(n, "alice").starts_with("<are you up?") && talk(n, "alice").contains("|<hi")
+            // The first key stays.
+            tell_own(mut h, mut b, "bob", Control { key: .Some(b64([9u8; 32][..])) })?
+            h.deliver(mut n)
+            assert n.sealing.sync.key == f.chunks[0].key
+            // And it goes with everything else.
+            let at: str = file_of(home, 2, "n", "history")
+            assert is_there(at)
+            n.submit("/forget yes")
+            h.serve(mut n)
+            assert !is_there(at) && !is_there("$at.broken")
+        }
+    }
+}
+
+test "an only device asks nobody and makes no key, and a server without history is left alone" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.keeps = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            assert a.alert == "" && !a.may_ask_history() && h.accounts[0].boxes.len() == 0 && !is_there(file_of(home, 1, "a", "history"))
+            a.submit("/history")
+            assert a.alert.starts_with("There's no other device")
+            h.keeps = false
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            let b2 = client(h, "bob", "b2")
+            h.serve(mut b2)
+            assert b2.alert == "" && h.accounts[1].boxes.len() == 0
+            b2.submit("/history")
+            assert b2.alert.starts_with("This server doesn't")
+        }
+    }
+}
+
+test "an IM the history had first still counts for the session when it comes itself" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let f = sheaf()?
+            let (h, a, b, n) = three(f)
+            tell_own(mut h, mut b, "bob", Control { key: .Some(f.key.clone()) })?
+            h.deliver(mut n)
+            // Alice's first IM ever to this device: the next ones hang on it.
+            im(mut h, mut a, "bob", "first")
+            let id: str = "m${h.next - 1}"
+            let sealed: Vec<u8> = joined([5u8; 12][..], seal(unb64(f.key)?[..], [5u8; 12][..], "Palscape history v1\nc9", "[{\"id\":\"$id\",\"at\":1790000009000,\"with\":\"alice\",\"withNumber\":1,\"mine\":false,\"text\":\"first\"}]")?[..])
+            h.history.push(Stored { info: PieceInfo { id: "c9", key: f.chunks[0].key.clone(), at: 1790000000600 }, data: b64(sealed[..]) })
+            n.submit("/im alice")
+            n.submit("/history")
+            h.serve(mut n)
+            assert talk(n, "alice").ends_with("|<first")
+            h.deliver(mut n)
+            im(mut h, mut a, "bob", "second")
+            h.deliver(mut n)
+            assert talk(n, "alice").ends_with("|<first|<second") && h.accounts[1].boxes.view_of().all(|x| x.device != n.sealing.device)
+        }
+    }
+}

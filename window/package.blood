@@ -1,7 +1,7 @@
 /// `palscape.window`: the Palscape client in a native window.
 Package {
     name: "palscape.window"
-    version: "0.8.0"
+    version: "0.9.0"
     entry: "palscape.window.main"
     deps: [
         Dep { name: "pal", caps: [.Fs, .Net], allow_ffi: true }

@@ -107,6 +107,7 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(Line { text: "Sounds…", msg: Msg.Pop(Popup { win: .Main, of: .Sounds, x: 44.0, y: 38.0 }) })
     out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
+    if s.may_ask_history() { out.push(Line { text: "Get IMs from Other Devices", msg: Msg.Command("/history") }) }
     if s.is_device() { out.push(Line { text: "Remove This Computer…", msg: Msg.Ask(.Forget) }) }
     out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
     out
