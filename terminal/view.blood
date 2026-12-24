@@ -14,6 +14,7 @@ priv const LINE: u32 = 0x36303F
 priv const MUTED: u32 = 0xA79FB3
 priv const MINE: u32 = 0xFF6B6B
 priv const THEIRS: u32 = 0x7D95FF
+priv const EMOTE: u32 = 0xC58AF0
 priv const ONLINE: u32 = 0x2FA84F
 priv const AWAY: u32 = 0xE08A00
 
@@ -62,17 +63,20 @@ pub fn clean(s: str) -> str {
 }
 
 /// One row of the conversation, already wrapped.
-pub struct Row { kind: pal.LineKind, time: str, from: str, text: str }
+/// `does` marks an action, "* amy waves".
+pub struct Row { kind: pal.LineKind, time: str, from: str, text: str, does: bool = false }
 
 /// Wraps a conversation to `cols` cells. Only a message's first row carries its time and sender.
 pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64) -> Vec<Row> {
     let rows: Vec<Row> = []
     for l in c.lines {
-        let body: str = terminal.sanitize(l.text)
+        let action: Option<str> = if l.kind is .Note { .None } else { pal.action_in(l.text) }
+        let does: bool = action is .Some(_)
+        let body: str = terminal.sanitize(action ?? l.text)
         let from: str = clean(l.from)
         let time: str = if l.at > 0 && !(l.kind is .Note) { pal.hhmm(l.at, zone) } else { "" }
-        // "12:34 name: " before the first row; later rows start at the edge.
-        let lead: u64 = if l.kind is .Note { 2 } else { time.len() + 1 + from.str_width() + 2 + (if l.kind is .Auto { 7 } else { 0 }) }
+        // "12:34 name: " or "12:34 * name " before the first row; later rows start at the edge.
+        let lead: u64 = if l.kind is .Note { 2 } else if does { time.len() + 1 + from.str_width() + 3 } else { time.len() + 1 + from.str_width() + 2 + (if l.kind is .Auto { 7 } else { 0 }) }
         let at: u64 = 0
         let first: bool = true
         while at <= body.len() {
@@ -80,9 +84,9 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64) -> Vec<Row> {
             let t = ui.tokens.next_wrapped_line_with(body, width, mut at, ui.tokens.WidthMethod.Unicode)
             let text: str = body[t.start..t.end].clone()
             rows.push(if first {
-                Row { kind: l.kind, time: time.clone(), from: from.clone(), text }
+                Row { kind: l.kind, time: time.clone(), from: from.clone(), text, does }
             } else {
-                Row { kind: l.kind, time: "", from: "", text }
+                Row { kind: l.kind, time: "", from: "", text, does }
             })
             first = false
         }
@@ -266,6 +270,9 @@ priv fn chat_row(mut v: tui.View<Msg>, r: Row) {
     v.rich(width: .Fill) { v =>
         if r.kind is .Note {
             v.span("${r.text}", tui.Style { foreground: hue(MUTED), italic: true })
+        } else if r.does {
+            if r.from.len() > 0 { v.span("${r.time} ", tui.Style { foreground: hue(MUTED) }) }
+            v.span("${if r.from.len() > 0 { "* ${r.from} " } else { "" }}${r.text}", tui.Style { foreground: hue(EMOTE), italic: true })
         } else {
             if r.from.len() > 0 {
                 v.span("${r.time} ", tui.Style { foreground: hue(MUTED) })

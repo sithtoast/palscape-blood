@@ -112,3 +112,15 @@ test "only the conversation being typed in hears of it" {
     a.tell_typing()
     assert a.s.outbox.len() == 5 && a.s.outbox[3].contains("\"im\":{\"to\":\"amy\"") && a.s.outbox[4].contains("\"isTyping\":false")
 }
+
+test "/me shows as an action, wrapped too" {
+    let a = app()?
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"amy\",\"text\":\"/me waves\",\"id\":\"1\",\"at\":1790383181505}}")?)
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"amy\",\"text\":\"/me looks for the old quake maps\",\"id\":\"2\",\"at\":1790383181505}}")?)
+    a.s.show(1)
+    let t = tui.TestApp.new<Msg>(90, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("00:39 * amy waves") && !t.contains("/me")
+    let rows = wrap_chat(a.s.chats[1], 30, 0)
+    assert rows.len() == 3 && rows[1].text.trim() == "looks for the old" && rows[2].does && rows[2].from == ""
+}

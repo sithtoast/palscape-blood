@@ -9,6 +9,13 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.4.1] - 2026-12-23
+
+### Fixed
+- **`/me waves` works when you type it** (both), in IMs, group chats and rooms. It used to say there's no such
+  command.
+- **`/me` lines read "\* n00b waves"** (terminal), as they do in the window.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

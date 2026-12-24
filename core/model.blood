@@ -523,11 +523,14 @@ priv fn split_word(t: str) -> (str, str) {
     if at == t.len() { (t.clone(), "") } else { (t[0..at].clone(), t[at..].trim().clone()) }
 }
 
+/// Whether a typed line is for us rather than for whoever it's typed to. "/me waves" is for them.
+priv fn is_command(t: str) -> bool { t.starts_with("/") && !t.starts_with("//") && action_in(t) is .None }
+
 /// What Enter does with the typed line: a `/command`, or a message to the conversation on screen.
 pub fn State.submit(mut s: State, typed: str) {
     let t: str = typed.trim().clone()
     if t.len() == 0 { return }
-    if t.starts_with("/") && !t.starts_with("//") { command(mut s, t); return }
+    if is_command(t) { command(mut s, t); return }
     if t.len() > MAX_TEXT { s.note("Messages can be at most $MAX_TEXT characters."); return }
     let text: str = if t.starts_with("//") { t[1..].clone() } else { t }
     if s.active == 0 { s.note("Open a conversation first: /im NAME or /join ROOM."); return }
@@ -778,7 +781,7 @@ pub fn State.fade(mut s: State) -> bool {
 pub fn State.drafting(mut s: State, i: u64, draft: str) {
     if s.chats[i].kind is .Room { return }
     let t: str = draft.trim().clone()
-    let on: bool = t.len() > 0 && (!t.starts_with("/") || t.starts_with("//"))
+    let on: bool = t.len() > 0 && !is_command(t)
     if on == s.chats[i].told && (!on || s.now < s.chats[i].told_at + TYPING_AGAIN) { return }
     s.chats[i].told = on
     s.chats[i].told_at = s.now
@@ -1024,6 +1027,7 @@ priv fn command(mut s: State, t: str) {
         for h in HELP { s.note(h.clone()) }
         return
     }
+    if word == "/me" { s.note("Say what you're doing, for example: /me waves"); return }
     if word == "/rooms" { send(mut s, "listRooms", "{}", .Quiet); return }
     if word == "/away" {
         let message: str = if rest.len() > 0 { rest } else { "I'm away from my computer right now." }
@@ -1097,7 +1101,7 @@ priv const HELP: [str; 17] = [
     "/block NAME    ignore someone /unblock NAME stop",
     "/move NAME to GROUP  put a buddy in another group",
     "/away MESSAGE  go away        /back         come back",
-    "/quit          sign off",
+    "/me waves      say what you're doing          /quit  sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up and Page Down scroll.",
 ]
 

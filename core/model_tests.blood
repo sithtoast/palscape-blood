@@ -449,3 +449,23 @@ test "someone who walked away stops showing as typing" {
     s.now = 36000
     assert s.fade() && s.chats[1].typing_now() == "" && !s.typed_to()
 }
+
+test "/me goes to whoever it's typed to" {
+    let s = signed_on()?
+    s.submit("/me waves")
+    assert s.outbox.len() == 0
+    s.submit("/im Bob")
+    s.outbox.clear()
+    s.drafting(1, "/me")
+    assert s.outbox.len() == 0
+    s.drafting(1, "/me w")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"isTyping\":true")
+    s.outbox.clear()
+    s.submit("/me waves")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"im\":{\"to\":\"Bob\",\"text\":\"/me waves\"}")
+    s.outbox.clear()
+    s.submit("/me ")
+    s.submit("/mean")
+    let l = s.chats[1].lines
+    assert s.outbox.len() == 0 && l[l.len() - 2].text.contains("for example: /me waves") && l[l.len() - 1].text.contains("There's no /mean command")
+}
