@@ -278,6 +278,10 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Chat(_) => cmds.focus(input_id()),
             .Info(_) => (),
         },
+        .Tuck => { a.menu = false; if a.tray_up { a.tucked = true } },
+        .UseTray(want) => { a.menu = false; a.kept.tray = want },
+        // Only when it can come back from there.
+        .ShutMain => if a.s.online && a.tray_up && a.kept.tray { a.tucked = true } else { cmds.quit() },
         .Quit => cmds.quit(),
     }
 }
@@ -411,6 +415,24 @@ priv fn focus_new(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut met: Vec<Win>)
     for w in up { if !met.contains(w) { any = true; let _ = r.send(mut a, w, .Focus(w), on) } }
     met = up
     any
+}
+
+/// Keeps the tray's icon as it should be and does what was picked there. Whether the windows change.
+priv fn tray(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut pinned: (i32, str)) -> bool needs { ui.WindowHost, Native } {
+    let was: bool = a.tucked
+    let title: str = a.title(.Main)
+    if a.raise && !a.tucked { a.raise = false; let _ = Native.raise(title) }
+    let look: (i32, str) = a.tray_look()
+    if look.0 != pinned.0 || look.1 != pinned.1 { Native.tray(look.0, look.1); pinned = look }
+    let up: bool = Native.tray_up() != 0
+    let changed: bool = up != a.tray_up
+    a.tray_up = up
+    if up && a.kept.tray && !a.tucked && !a.raise && Native.minimized(title) != 0 { a.tucked = true }
+    let pick: i32 = Native.tray_pick()
+    if pick != 0 { let msg: Msg = a.picked(pick); let _ = r.send(mut a, .Main, msg, on) }
+    // It mustn't be left where nobody can get at it.
+    if a.tucked && (!up || !a.s.online) { a.tucked = false; a.raise = true }
+    changed || pick != 0 || was != a.tucked
 }
 
 /// Whether someone's balloon came down since `was`.
@@ -641,6 +663,8 @@ pub fn main() -> u8 {
         ]
         for (slot, file) in faces { r.font(slot, "$lib/fonts/$file.ttf") }
         a.s.now = now_ms()
+        // Signing on at launch doesn't make you idle since 1970.
+        a.touched_at = a.s.now
         if !r.next(mut a, declare, draw, on) || !r.is_open(.Main) {
             std.sys.Stdio.eprintln("palscape-blood: couldn't open a window")
             return 2
@@ -653,6 +677,8 @@ pub fn main() -> u8 {
         let waiting: str = ""
         // When we last asked how long nobody has touched the computer.
         let checked: u64 = 0
+        // What the tray's icon last showed.
+        let pinned: (i32, str) = (-1, "")
         let asks: std.sync.Channel<pal.Target> = std.sync.Channel.new(1)
         defer { std.sync.Channel.release(move asks) }
         let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
@@ -670,6 +696,7 @@ pub fn main() -> u8 {
         let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
             r.set_idle_wait_ms(if soon || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
+                Native.tray(-1, "")
                 if move conn is .Some(c) { c.close() }
                 // It would hold the program up until it connects or gives up.
                 if a.updates.busy { std.sys.Process.exit(0) }
@@ -721,6 +748,9 @@ pub fn main() -> u8 {
                 a.s.quiet(still)
                 if still < THERE_MS { read_front(r, mut a) }
             }
+            // Nobody could get it back from the tray, or see it.
+            if Native.lost(r.window_handle(.Main)) != 0 { r.request_quit() }
+            if tray(mut r, mut a, mut pinned) { redraw = true }
             let seen: bool = a.updates.shown(a.kept)
             match latest.try_recv() { .Ok(v) => { a.updates.hear(mut a.s, mut a.kept, a.s.now, v); redraw = true }, .Err(_) => () }
             if a.updates.tick(mut a.s, mut a.kept, a.s.now) { let _ = looks.try_send(true); redraw = true }
@@ -785,8 +815,8 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         }
         let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min) }, theme: if a.dark { .Dark } else { .Light }
+            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .Quit, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
+        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
     }
 }

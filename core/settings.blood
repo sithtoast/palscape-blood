@@ -15,6 +15,8 @@ pub struct Settings {
     /// Whether to keep the password, and to sign on with it as soon as the program opens.
     @std.Json(rename: "savePassword") save: bool = false,
     @std.Json(rename: "signOnAtLaunch") auto: bool = false,
+    /// Whether the buddy list goes to the tray when it's closed or minimized.
+    tray: bool = true,
     /// Whether to look for new versions, and the one not to mention again.
     @std.Json(rename: "checkForUpdates") updates: bool = true,
     @std.Json(rename: "skipVersion") skip: str = "",

@@ -592,3 +592,49 @@ test "how you signed on is remembered, but not from the command line, and never 
     assert a.kept == pal.Settings { name: "n00b", server: "localhost", encrypt: false, idle_after: 5 }
     assert !std.json.encode(a.kept).contains("hunter22")
 }
+
+test "closing the buddy list puts it in the tray only when it can come back from there" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.tray_up = true
+    on(mut a, .ShutMain, mut cmds)
+    assert a.tucked
+    // From the tray again, and in front.
+    let _ = a.picked(1)
+    assert !a.tucked && a.raise
+    on(mut a, .Tuck, mut cmds)
+    assert a.tucked
+    // Asking for an away message needs the window.
+    assert a.picked(3) is .Ask(.Away) && !a.tucked
+    // No tray, or not wanted there, or nobody signed on.
+    a.tray_up = false
+    on(mut a, .ShutMain, mut cmds)
+    on(mut a, .Tuck, mut cmds)
+    assert !a.tucked
+    a.tray_up = true
+    on(mut a, .UseTray(false), mut cmds)
+    on(mut a, .ShutMain, mut cmds)
+    assert !a.tucked && !a.kept.tray
+    a.kept.tray = true
+    a.s.online = false
+    on(mut a, .ShutMain, mut cmds)
+    assert !a.tucked
+}
+
+test "the tray shows how you are and what's unread" {
+    let a = online()
+    assert a.tray_look().0 == 0 && a.tray_look().1 == "Palscape Blood: n00b (Available)"
+    let _ = im(mut a, "amy")
+    a.s.chats[a.s.chats.len() - 1].unread = 2
+    assert a.tray_look().1 == "Palscape Blood: n00b (Available) · 2 unread messages"
+    a.s.idle = true
+    assert a.tray_look().0 == 2
+    a.s.away = .Some("lunch")
+    assert a.tray_look().0 == 1
+    assert a.picked(2) is .Command(c) && c == "/back"
+    a.kept.tray = false
+    assert a.tray_look().0 < 0
+    a.kept.tray = true
+    a.s.online = false
+    assert a.tray_look().0 < 0 && a.picked(4) is .Never && a.picked(5) is .Quit
+}

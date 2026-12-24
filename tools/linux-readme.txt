@@ -4,7 +4,8 @@ A proof of concept. Blood is an early pre-alpha, and its authors say its encrypt
 Don't use this for anything that matters yet.
 
 1. Unpack the whole folder. Keep "lib" beside palscape-blood.
-2. Run ./palscape-blood for windows, or ./palscape in a terminal.
+2. Run ./palscape-blood for windows, or ./palscape in a terminal. Or run ./install.sh, without sudo: it
+   puts Palscape Blood in your app menu, and palscape-blood-terminal is the terminal one's command.
 3. Sign on. They connect to palscape.chat. No account yet? Click Get a Screen Name, or
    press Ctrl-N in the terminal. palscape.chat takes an invite for that.
 
@@ -34,6 +35,10 @@ card. Someone also uses it on Arch with KDE. Other desktops and most cards are u
 
 Both ask GitHub for the latest version when they open and tell you if there's a newer one. New Versions
 in the menu under your name, or /update off in the terminal, turns that off.
+
+To update, unpack the new version and run its install.sh. To uninstall, run
+   ~/.local/share/palscape-blood/install.sh --uninstall
+which leaves your settings and keys in ~/.config/palscape-blood.
 
 Source and changes: https://github.com/sithtoast/palscape-blood
 Licenses: LICENSE.txt, "licenses", and the OFL and Unicode files in lib/fonts.

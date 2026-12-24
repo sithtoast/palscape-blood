@@ -38,6 +38,8 @@ pub enum Msg {
     Sounds(str),
     /// A new version is out: its page, not now, or never mind this one.
     GetUpdate, LaterUpdate, SkipUpdate,
+    /// Puts the buddy list away in the tray, has one or not, and what closing the buddy list does.
+    Tuck, UseTray(bool), ShutMain,
     Focus(Win), Quit,
 }
 
@@ -125,6 +127,10 @@ pub struct App {
     /// Whether to save the password, and to sign on with it when the program opens.
     save: bool = false,
     auto: bool = false,
+    /// Our icon is in the tray, the buddy list is away in it, and it has to come up in front.
+    tray_up: bool = false,
+    tucked: bool = false,
+    raise: bool = false,
     /// The command line said where and who, so none of this is remembered.
     told: bool = false,
     /// To look for a password saved for the name that's typed, whether that's where the one in the field

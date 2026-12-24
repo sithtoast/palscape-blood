@@ -9,6 +9,26 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.13.0] - 2026-12-24
+
+### Added
+- **An installer for Linux.** `./install.sh` in the unpacked folder puts Palscape Blood in the app menu, which also
+  makes GNOME show its icon, and adds the commands `palscape-blood` and `palscape-blood-terminal`. It needs no root.
+  Running a newer version's replaces the one before, and `--uninstall` removes it but keeps your settings and keys.
+  Running the programs without installing still works.
+- **The tray** (window). While you're signed on there's an icon by the clock with your status on it. Closing the buddy
+  list puts it there and you stay signed on, as in the regular Palscape app; on Windows minimizing does too. Click the
+  icon to get it back. Its menu has Available, Away, Sign Off and Quit. Don't Use the Tray in the menu under your name
+  makes closing quit again, as it still does on desktops without a tray, like plain GNOME.
+
+### Changed
+- **The trim is red** (window), like the icon. It was purple.
+
+### Fixed
+- **Windows on GNOME have a title bar** (window, Linux). GNOME on Wayland leaves that to each program, and there was
+  none. They can be moved, resized, minimized, maximized and closed as usual.
+- **Signing on at launch doesn't show you as idle** (window, Linux). On Wayland it did, until you touched the window.
+
 ## [0.12.0] - 2026-12-24
 
 ### Added

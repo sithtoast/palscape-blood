@@ -28,21 +28,40 @@ static BOOL CALLBACK same_title(HWND w, LPARAM p) {
     return FALSE;
 }
 
+static HWND ours(const uint8_t *title, size_t len) {
+    struct Look look = {{0}, NULL};
+    int n = len && len <= 1024 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)title, (int)len, look.title, 255) : 0;
+    if (n <= 0) return NULL;
+    look.title[n] = 0;
+    EnumThreadWindows(GetCurrentThreadId(), same_title, (LPARAM)&look);
+    return look.found;
+}
+
 // Moves this program's window with that title sideways, from `was` to `to` points off its place. 0 when
 // it can't, or when it fills the screen.
 int32_t palscape_nudge(const uint8_t *title, size_t len, int32_t was, int32_t to) {
-    struct Look look = {{0}, NULL};
-    if (len == 0 || len > 1024) return 0;
-    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)title, (int)len, look.title, 255);
-    if (n <= 0) return 0;
-    look.title[n] = 0;
-    EnumThreadWindows(GetCurrentThreadId(), same_title, (LPARAM)&look);
+    HWND w = ours(title, len);
     RECT r;
-    if (!look.found || IsZoomed(look.found) || IsIconic(look.found) || !GetWindowRect(look.found, &r)) return 0;
+    if (!w || IsZoomed(w) || IsIconic(w) || !GetWindowRect(w, &r)) return 0;
     // Each place is rounded, not each step, so it ends up where it began.
-    int dpi = (int)GetDpiForWindow(look.found), by = MulDiv(to, dpi, 96) - MulDiv(was, dpi, 96);
-    return SetWindowPos(look.found, NULL, r.left + by, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
+    int dpi = (int)GetDpiForWindow(w), by = MulDiv(to, dpi, 96) - MulDiv(was, dpi, 96);
+    return SetWindowPos(w, NULL, r.left + by, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
 }
+
+int32_t palscape_minimized(const uint8_t *title, size_t len) {
+    HWND w = ours(title, len);
+    return w && IsIconic(w);
+}
+
+int32_t palscape_raise(const uint8_t *title, size_t len) {
+    HWND w = ours(title, len);
+    if (!w) return 0;
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    return SetForegroundWindow(w) != 0;
+}
+
+// Windows ends a program itself, or says so (tray.c).
+int32_t palscape_lost(uint64_t window) { (void)window; return 0; }
 
 // Windows plays it from here, so it stays until the next one. That stops this one.
 int32_t palscape_play(const uint8_t *wav, size_t len) {
@@ -112,6 +131,14 @@ int64_t palscape_quiet_ms(void) {
 
 // Wayland doesn't let a program move its windows, so the window's contents shake instead.
 int32_t palscape_nudge(const uint8_t *title, size_t len, int32_t was, int32_t to) { (void)title; (void)len; (void)was; (void)to; return 0; }
+
+// From tools/ui-lost.patch. Tests have no windows.
+extern uint64_t blood_linux_is_lost(uint64_t) __attribute__((weak));
+int32_t palscape_lost(uint64_t window) { return blood_linux_is_lost && blood_linux_is_lost(window); }
+
+// Nor does it tell one that a window is minimized. A window that's shown again comes up in front by itself.
+int32_t palscape_minimized(const uint8_t *title, size_t len) { (void)title; (void)len; return 0; }
+int32_t palscape_raise(const uint8_t *title, size_t len) { (void)title; (void)len; return 0; }
 
 // PulseAudio, or what stands in for it: PipeWire on most systems, and WSL's own. Without it there's no sound.
 typedef struct { int format; uint32_t rate; uint8_t channels; } SampleSpec;

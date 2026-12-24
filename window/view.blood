@@ -2,8 +2,10 @@
 /// and StatusViews.swift). Drawing is pure, so tests draw without a window.
 namespace palscape.window
 
-pub const ACCENT: u32 = 0x5C2190
-pub const ACCENT2: u32 = 0x8C40BF
+/// The trim is red, like the icon, where the Mac app's is purple. The title bar in tools/ui-title-bar.patch
+/// has the first of them too.
+pub const ACCENT: u32 = 0x8C1A1F
+pub const ACCENT2: u32 = 0xC23A38
 pub const GOLD: u32 = 0xFFCC33
 pub const WHITE: u32 = 0xFFFFFF
 pub const EMOTE: u32 = 0x8C33B2
@@ -140,7 +142,7 @@ pub fn strip_style() -> ui.Style {
     ui.Style { clip_children: true, gradient: .Some(ui.Gradient { from: hue(ACCENT), to: hue(ACCENT2), vertical: true }) }
 }
 
-/// The glossy purple title strip, very 2002.
+/// The glossy title strip, very 2002.
 pub fn header(a: App, p: Pen, mut v: ui.View<Msg>, title: str, under: str) {
     let bar = v.style(strip_style())
     v.col("strip", ui.Box { h: .Fixed(if under.len() > 0 { 42.0 } else { 28.0 }), justify: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>

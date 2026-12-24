@@ -45,6 +45,16 @@ docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:r
 rm -rf "$dir/$name"; mkdir -p "$dir/$name/licenses"
 cp "$tmp/out/palscape" "$tmp/out/palscape-blood" "$dir/$name/"
 cp -r lib "$dir/$name/"; cp "$tmp/out/libwgpu_native.so" "$dir/$name/lib/"
+cp tools/linux-install.sh "$dir/$name/install.sh"
+# The app menu's icon is the largest one in the .ico, which is a PNG already.
+python3 -I - icon/palscape-blood.ico "$dir/$name/lib/palscape-blood.png" <<'PY'
+import struct, sys
+ico = open(sys.argv[1], "rb").read()
+size, at = max(struct.unpack_from("<II", ico, 6 + 16 * i + 8) for i in range(struct.unpack_from("<H", ico, 4)[0]))
+png = ico[at:at + size]
+assert png.startswith(b"\x89PNG") and struct.unpack_from(">II", png, 16) == (256, 256), "not a 256-pixel PNG"
+open(sys.argv[2], "wb").write(png)
+PY
 cp LICENSE "$dir/$name/LICENSE.txt"
 cp pkg/LICENSE "$dir/$name/licenses/Blood.txt"
 cp pkg/THIRD-PARTY-NOTICES.md "$dir/$name/licenses/Blood-third-party.md"

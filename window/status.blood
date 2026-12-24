@@ -12,6 +12,18 @@ pub extern service Native {
     fn play(wav: [u8]) -> i32 = "palscape_play";
     /// Opens a web page in the browser. 0 when it can't.
     fn browse(link: [u8]) -> i32 = "palscape_browse";
+    /// Whether our window with that title is minimized, where the system says so (Windows), and brings it in front.
+    fn minimized(title: [u8]) -> i32 = "palscape_minimized";
+    fn raise(title: [u8]) -> i32 = "palscape_raise";
+    /// Whether the desktop behind our window (`Runner.window_handle`) has gone, as when you log out.
+    fn lost(window: u64) -> i32 = "palscape_lost";
+    /// The icon in the tray, with a status (`App.tray_look`) and what it says when you point at it.
+    /// Below 0 takes it away.
+    fn tray(status: i32, tip: [u8]) = "palscape_tray";
+    /// Whether it's there. Not every desktop has a tray.
+    fn tray_up() -> i32 = "palscape_tray_up";
+    /// What was picked in it since the last time: `App.picked`.
+    fn tray_pick() -> i32 = "palscape_tray_pick";
 }
 
 /// "Set a Status" as it stands. The words are in `App.answer`.
@@ -110,8 +122,34 @@ priv fn lines(a: App) -> Vec<Line> {
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
     if s.may_ask_history() { out.push(Line { text: "Get IMs from Other Devices", msg: Msg.Command("/history") }) }
     if s.is_device() { out.push(Line { text: "Remove This Computer…", msg: Msg.Ask(.Forget) }) }
+    out.push(rule)
+    if a.tray_up { out.push(Line { text: "Minimize to Tray", msg: Msg.Tuck }) }
+    out.push(Line { text: if a.kept.tray { "Don't Use the Tray" } else { "Use the Tray" }, msg: Msg.UseTray(!a.kept.tray) })
     out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
+    out.push(Line { text: "Quit", msg: Msg.Quit })
     out
+}
+
+// ── the tray ────────────────────────────────────────────────────────────────────────────────
+
+/// What the tray's icon shows (0 available, 1 away, 2 idle, 3 busy, as in tray.c) and says. Below 0
+/// there's none: it's for while you're signed on.
+pub fn App.tray_look(a: App) -> (i32, str) {
+    let s = a.s
+    if !s.online || !a.kept.tray { return (-1, "") }
+    let busy: bool = if s.custom_now() is .Some(c) { c.busy ?? false } else { false }
+    let status: i32 = if s.away is .Some(_) { 1 } else if s.idle { 2 } else if busy { 3 } else { 0 }
+    let new: u64 = 0
+    for c in s.chats { if c.kind is .Room { continue }; if c.kind is .Group && c.group.muted { continue }; new += c.unread }
+    let more: str = if new == 0 { "" } else if new == 1 { " · 1 unread message" } else { " · $new unread messages" }
+    (status, "Palscape Blood: ${s.me} (${if s.cut() { "not connected" } else { s.my_standing() }})$more")
+}
+
+/// What to do about something picked in the tray's menu (tray.c numbers them).
+pub fn App.picked(mut a: App, pick: i32) -> Msg {
+    if pick == 1 || pick == 3 { a.tucked = false; a.raise = true }
+    if !a.s.online && pick != 5 { return .Never }
+    match pick { 2 => .Command(if a.s.away is .Some(_) { "/back" } else { "/available" }), 3 => .Ask(.Away), 4 => .Command("/signoff"), 5 => .Quit, _ => .Never }
 }
 
 pub fn status_menu(a: App, p: Pen, mut v: ui.View<Msg>) {

@@ -26,7 +26,12 @@ version it installed, and gets Microsoft's Visual C++ runtime from Microsoft if 
 does ask about. Uninstalling leaves your settings and keys in `%APPDATA%\Palscape Blood`. It isn't signed, so Windows
 may warn you.
 
-For the zip and the `tar.gz`, unpack the whole folder; its `README.txt` says what it needs.
+For the zip and the `tar.gz`, unpack the whole folder; its `README.txt` says what it needs. On Linux you can run the
+programs from there, or run `./install.sh`, which needs no root. It copies them to `~/.local/share/palscape-blood`, puts
+Palscape Blood in the app menu, and adds the commands `palscape-blood` and `palscape-blood-terminal` in `~/.local/bin`.
+(`palscape` is the regular Palscape app's command.) A newer version's `install.sh` replaces it, and
+`~/.local/share/palscape-blood/install.sh --uninstall` removes it but leaves your settings and keys in
+`~/.config/palscape-blood`.
 
 ## Build
 
@@ -88,8 +93,8 @@ The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./pals
 `./palscape` takes the same options and runs in the terminal. `/help` lists the commands in both.
 
 `./palscape-blood --dark` starts in [dark mode](docs/window-dark.png); the menu under your name switches
-too. Closing an IM or a group chat keeps its conversation, closing a room leaves it, and closing the buddy
-list quits.
+too. Closing an IM or a group chat keeps its conversation, and closing a room leaves it. Closing the buddy list
+puts it in the tray, where there is one; Quit is in the tray icon's menu and in the one under your name.
 
 Your name, and in the window the server, dark mode and sounds, are remembered for next time, unless the command
 line named them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
@@ -194,8 +199,12 @@ On Windows:
 
 In the window, on Linux:
 
-- On Wayland the icon shows on desktops that take one from the program itself, as KDE Plasma does
-  (tried on 6.3). The others, GNOME among them, only look for an installed `.desktop` file, which there isn't.
+- On Wayland the icon shows without installing only on desktops that take one from the program itself, as KDE Plasma
+  does (tried on 6.3). The others, GNOME among them, look for a `.desktop` file, which `install.sh` makes.
+- On GNOME with Wayland the title bar is the client's own (`tools/ui-title-bar.patch`), since GNOME leaves that to each
+  program. It doesn't follow your theme, and its buttons are always on the right.
+- The tray needs a desktop that has one, as KDE Plasma does. GNOME only does with its AppIndicator extension. Without
+  one, closing the buddy list quits.
 - Chinese, Japanese and Korean show as empty boxes: [blood#2861](https://github.com/anomalyco/blood/issues/2861).
   Emoji do too, so the client draws its own pictures. A field you're typing in still shows boxes.
 - Inter stands in for Apple's San Francisco and Nunito for its rounded cut, which only Macs may use.

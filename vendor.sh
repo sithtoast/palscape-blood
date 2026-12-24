@@ -39,6 +39,11 @@ git apply tools/ui-right-click.patch
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi
 # On Wayland the icon goes to the desktop another way. Linux only, and it fits on top of ui-app-id.patch.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-wayland-icon.patch; fi
+# GNOME leaves title bars on Wayland to each program, and `ui` drew none. Linux only, and it fits on top of
+# ui-wayland-icon.patch.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-title-bar.patch; fi
+# The buddy list hides in the tray when it's closed, but not when the desktop has gone. Linux only.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-lost.patch; fi
 
 # ML-KEM and ML-DSA: each release's exact commit, and only the library itself.
 native() {

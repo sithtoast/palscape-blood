@@ -1,0 +1,19 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 47269af..382fc5e 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1509,6 +1509,14 @@ uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible) {
+     return 1;
+ }
+ 
++// Whether the window lost its connection to the desktop. It tells the app to quit as a close button does,
++// and an app that would rather hide its window can't then.
++uint64_t blood_linux_is_lost(uint64_t host);
++uint64_t blood_linux_is_lost(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && atomic_load_explicit(&s->dead, memory_order_acquire) ? 1u : 0u;
++}
++
+ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+     BORROW_SHELL(s, host);
+     return s ? toggle_fullscreen(s) : 0;

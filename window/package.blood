@@ -1,7 +1,7 @@
 /// `palscape.window`: the Palscape client in a native window.
 Package {
     name: "palscape.window"
-    version: "0.12.0"
+    version: "0.13.0"
     entry: "palscape.window.main"
     deps: [
         Dep { name: "pal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
@@ -11,9 +11,9 @@ Package {
     ]
     // wgpu-native isn't a system library here: look beside the program too.
     ffi: Ffi {
-        symbols: ["palscape_quiet_ms", "palscape_nudge", "palscape_play", "palscape_browse"]
-        common: Link { c_sources: ["native.c"] }
-        windows: Link { libs: ["user32", "winmm", "shell32"] }
+        symbols: ["palscape_quiet_ms", "palscape_nudge", "palscape_play", "palscape_browse", "palscape_minimized", "palscape_raise", "palscape_lost", "palscape_tray", "palscape_tray_up", "palscape_tray_pick"]
+        common: Link { c_sources: ["native.c", "tray.c"] }
+        windows: Link { libs: ["user32", "winmm", "shell32", "gdi32"] }
         linux: Link { ld_flags: ["-Wl,-rpath,$$ORIGIN/lib"] }
     }
 }
