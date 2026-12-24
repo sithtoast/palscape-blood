@@ -1,0 +1,98 @@
+/// The sounds, made here from notes rather than kept as files. They're Palscape's own "Chiptune" and "Soft"
+/// packs (Sources/PalscapeServerKit/WebClient/soundpacks.js).
+namespace palscape.window
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Wave { Square, Triangle, Sine }
+
+/// The packs, as they're remembered and as they're shown.
+pub const PACKS: [(str, str); 3] = [("chiptune", "Chiptune"), ("soft", "Soft"), ("off", "None")]
+
+/// Samples a second.
+priv const RATE: u64 = 22050
+
+/// A cue's notes, each a pitch in hertz and a length in milliseconds, what makes them, and how loud.
+pub fn notes_of(pack: str, c: pal.Cue) -> (Vec<(u64, u64)>, Wave, f32) {
+    if pack == "soft" {
+        return match c {
+            .DoorOpen => ([(440, 120), (554, 180)], .Sine, 0.06),
+            .DoorClose => ([(554, 120), (440, 200)], .Sine, 0.06),
+            .Message => ([(880, 100), (1047, 160)], .Sine, 0.05),
+            .Sent => ([(1047, 60)], .Sine, 0.035),
+            .Buzz => ([(196, 80), (165, 80), (196, 80), (165, 140)], .Triangle, 0.08),
+            .First => ([(659, 100), (880, 100), (1047, 180)], .Sine, 0.05),
+            .SignOn => ([(392, 120), (494, 120), (587, 220)], .Sine, 0.06),
+            .SignOff => ([(587, 120), (494, 120), (392, 240)], .Sine, 0.06),
+            .Group => ([(784, 100), (988, 140)], .Sine, 0.045),
+            .Alert => ([(523, 140), (392, 220)], .Triangle, 0.07),
+        }
+    }
+    match c {
+        .DoorOpen => ([(523, 90), (659, 90), (784, 160)], .Triangle, 0.08),
+        .DoorClose => ([(784, 90), (587, 90), (392, 180)], .Triangle, 0.08),
+        .Message => ([(988, 70), (1319, 120)], .Square, 0.04),
+        .Sent => ([(1175, 50)], .Sine, 0.05),
+        .Buzz => ([(220, 60), (180, 60), (220, 60), (180, 60), (220, 60), (180, 120)], .Square, 0.06),
+        .First => ([(784, 60), (988, 60), (1319, 140)], .Square, 0.04),
+        .SignOn => ([(392, 80), (523, 80), (659, 80), (784, 200)], .Triangle, 0.08),
+        .SignOff => ([(784, 80), (659, 80), (523, 80), (392, 200)], .Triangle, 0.08),
+        .Group => ([(880, 60), (1175, 100)], .Square, 0.035),
+        .Alert => ([(660, 100), (440, 100), (660, 100), (440, 160)], .Square, 0.05),
+    }
+}
+
+/// Where a wave is `at` of the way through its cycle, -1 to 1.
+priv fn wave_at(w: Wave, at: f32) -> f32 {
+    match w {
+        .Square => if at < 0.5 { 1.0 } else { -1.0 },
+        .Triangle => if at < 0.5 { 4.0 * at - 1.0 } else { 3.0 - 4.0 * at },
+        // Bhaskara's sine, within a fifth of a percent.
+        .Sine => { let half: bool = at < 0.5; let x: f32 = if half { at * 2.0 } else { at * 2.0 - 1.0 }; let y: f32 = 16.0 * x * (1.0 - x) / (5.0 - 4.0 * x * (1.0 - x)); if half { y } else { -y } },
+    }
+}
+
+/// One after another, each fading as it goes, as the bytes of a WAV file: one channel of 16 bits.
+pub fn wav_of(notes: Vec<(u64, u64)>, w: Wave, loud: f32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put(mut out, "RIFF    WAVEfmt ")
+    let total: u64 = 0
+    for (_, ms) in notes { total += ms * RATE / 1000 }
+    le(mut out, 16, 4); le(mut out, 1, 2); le(mut out, 1, 2); le(mut out, RATE, 4); le(mut out, RATE * 2, 4); le(mut out, 2, 2); le(mut out, 16, 2)
+    put(mut out, "data")
+    le(mut out, total * 2, 4)
+    let size: Vec<u8> = []
+    le(mut size, 36 + total * 2, 4)
+    for i in 0..4 { out[4 + i] = size[i] }
+    for (pitch, ms) in notes {
+        let n: u64 = ms * RATE / 1000
+        let step: f32 = pitch.to_f32() / RATE.to_f32()
+        let at: f32 = 0.0
+        // It's down to e⁻⁵ when it ends.
+        let level: f32 = loud * 4.4 * 32767.0
+        let fade: f32 = 1.0 - 5.0 / n.to_f32()
+        for i in 0..n {
+            // The first moments come up gently, or each note would click.
+            let soft: f32 = if i < 32 { i.to_f32() / 32.0 } else { 1.0 }
+            let v: i64 = (wave_at(w, at) * level * soft).to_i64()
+            le(mut out, (if v < 0 { v + 65536 } else { v }).to_u64(), 2)
+            level *= fade
+            at += step
+            if at >= 1.0 { at -= 1.0 }
+        }
+    }
+    out
+}
+
+priv fn put(mut out: Vec<u8>, t: str) { for i in 0..t.len() { out.push(t.byte(i)) } }
+
+/// Lowest byte first.
+priv fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let x: u64 = n; for _ in 0..bytes { out.push((x % 256).to_u8()); x /= 256 } }
+
+/// Plays what just happened. When it's several things, the last one.
+pub fn sound(mut a: App) needs { Native } {
+    let all: Vec<pal.Cue> = std.mem.take(mut a.s.cues)
+    let n: u64 = all.len()
+    if n == 0 || a.kept.sounds == "off" { return }
+    let (notes, w, loud) = notes_of(a.kept.sounds, all[n - 1])
+    let _ = Native.play(wav_of(notes, w, loud))
+}

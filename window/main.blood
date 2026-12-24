@@ -18,6 +18,9 @@ priv struct Call { job: std.tasks.Task<(), std.tasks.NoError>, turn: u64 }
 /// How often to look for something from the server, in milliseconds.
 priv const CHECK_MS: u64 = 20
 
+/// Someone who touched the computer this recently is taken to be there.
+priv const THERE_MS: u64 = 60000
+
 /// How often the server is asked how many people are on, in milliseconds.
 priv const STATS_MS: u64 = 60000
 
@@ -32,7 +35,13 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         a.popup = .None
     }
     match move m {
-        .NameEdit(c) => { let _ = a.name.apply_change(c) },
+        .NameEdit(c) => {
+            let was: str = a.name.value.clone()
+            let _ = a.name.apply_change(c)
+            // The code was for the other account.
+            if a.name.value != was { a.code_wanted = false; a.code.set("") }
+        },
+        .CodeEdit(c) => { let _ = a.code.apply_change(c) },
         .PasswordEdit(c) => { let _ = a.password.apply_change(c) },
         .ServerEdit(c) => { let _ = a.server.apply_change(c) },
         .Encrypt(want) => a.encrypt = want,
@@ -41,6 +50,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if !(a.stage is .SignedOff) { return }
             if a.name.value.trim().len() == 0 { cmds.focus(name_id()); return }
             if a.password.value.len() == 0 { cmds.focus(password_id()); return }
+            if a.code_wanted && a.typed_code().len() == 0 { cmds.focus(code_id()); return }
             a.s.problem = ""
             a.turn += 1
             a.stage = .Asked
@@ -83,6 +93,43 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Menu(up) => { a.menu = up; close_sheet(mut a, mut cmds) },
         .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c) },
+        .About(what, name) => {
+            a.menu = false
+            a.whom = name
+            a.ask = .Some(what)
+            a.ask_win = from
+            a.answer.set("")
+            if what is .Report {
+                // What was said where it's reported from, or in their IMs.
+                let here: Option<u64> = if from is .Chat(id) { a.chat_ix(id) } else { .None }
+                let c: Option<u64> = if here is .Some(_) { here } else { a.s.find_chat(.Im, a.whom) }
+                a.report = Report { chat: match c { .Some(i) => a.s.chats[i].id, .None => 0 }, filed: a.s.filing.filed }
+                a.s.filing.trouble = ""
+                cmds.focus(answer_id())
+            }
+        },
+        .Reason(i) => a.report.reason = i,
+        .Along(want) => a.report.with = want,
+        .AlsoBlock(want) => a.report.block = want,
+        .FileIt => {
+            if a.s.filing.busy || a.reported() { return }
+            let (reason, _) = pal.REASONS[a.report.reason]
+            let with: Vec<pal.Evidence> = if a.report.with { a.proofs() } else { [] }
+            a.s.report(a.whom, reason, a.answer.value, with)
+        },
+        .Warn(hidden) => { let who: str = a.whom.clone(); close_sheet(mut a, mut cmds); a.s.show(0); a.s.warn(who, hidden) },
+        .Eject(id) => { a.s.show(0); a.s.eject(id) },
+        .Known => a.s.newcomer = .None,
+        .Link(win, to) => {
+            if pal.host_of(to).len() == 0 { return }
+            if a.ours(to) { a.browse = to; return }
+            a.link = to
+            a.ask = .Some(Ask.Link)
+            a.ask_win = win
+        },
+        .OpenLink => { a.browse = a.link.clone(); close_sheet(mut a, mut cmds) },
+        .CopyLink => { a.copy = a.link.clone(); close_sheet(mut a, mut cmds) },
+        .Sounds(pack) => { a.kept.sounds = pack; a.s.cues = [pal.Cue.Message] },
         .Dark(want) => { a.dark = want; a.kept.dark = want; a.menu = false },
         .Idle(minutes) => a.s.idle_after = minutes,
         .Preset(i) => { a.menu = false; a.s.show(0); let (e, t, busy) = pal.PRESETS[i]; a.s.set_custom(.Some(pal.CustomStatus { text: t.clone(), emoji: .Some(e.clone()), busy: if busy { .Some(true) } else { .None } })) },
@@ -98,7 +145,8 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Ask(what) => {
             a.menu = false
             a.ask = .Some(what)
-            a.ask_win = from
+            // These are only asked for in the buddy list. A menu may still be up in another window.
+            a.ask_win = if what is .Devices | .Forget | .Away | .Status | .VisibleTo { .Main } else { from }
             a.ticked = []
             a.others.set("")
             a.answer.set(match what {
@@ -113,6 +161,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 if now is .Some(c) { a.answer.set(c.text); a.draft.emoji = c.emoji ?? ""; a.draft.busy = c.busy == .Some(true); if c.until is .Some(t) { a.draft.clear = .At(t) } }
             }
             if what is .VisibleTo { a.s.alert = "" }
+            if what is .Devices { a.s.newcomer = .None; return }
             cmds.focus(if what is .Invite(_) { others_id() } else if what is .Status | .VisibleTo { status_id() } else { answer_id() })
         },
         .Tick(name) => {
@@ -132,7 +181,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             match what {
                 .Away => a.s.submit("/away $said"),
                 .Status => a.s.set_custom(.Some(status)),
-                .VisibleTo => (),
+                .VisibleTo | .Devices | .Warn | .Report | .Link => (),
                 .Forget => a.s.forget(),
                 .AddBuddy => a.s.submit("/add $said"),
                 .NewGroup => a.s.add_group(said),
@@ -193,7 +242,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Enter(room) => enter(mut a, room),
         .EnterTyped => { let room: str = a.room.value.trim().clone(); a.room.set(""); if room.len() > 0 { enter(mut a, room) } },
         .Focus(win) => match win {
-            .Main => if !a.s.online { cmds.focus(if a.name.value.len() == 0 { name_id() } else { password_id() }) },
+            .Main => if !a.s.online { cmds.focus(if a.name.value.len() == 0 { name_id() } else if a.code_wanted && a.password.value.len() > 0 { code_id() } else { password_id() }) },
             .Rooms => cmds.focus(room_id()),
             .Find => cmds.focus(query_id()),
             .Edit => (),
@@ -365,7 +414,8 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
         if got is .Data { a.s.heard() }
         // Signing on again uses the new name.
         if me.len() > 0 && a.s.me != me && pal.same_name(a.name.value, me) { let now: str = a.s.me.clone(); a.name.set(now) }
-        if news { a.settle(); a.s.show(0); a.touched = true }
+        if a.s.online && a.code_wanted { a.code_wanted = false; a.code = ui.TextField {} }
+        if news { also_block(mut a); a.settle(); a.s.show(0); a.touched = true }
         if got is .Closed(why) { ended = why } else if !a.s.pulse() { ended = "The server stopped answering." }
     }
     if !a.s.quit && a.s.problem.len() == 0 && ended.len() == 0 { return (.Some(c), news) }
@@ -378,6 +428,11 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
     (.None, true)
 }
 
+/// Once a report has arrived, blocks whoever it was about, if that was asked for.
+priv fn also_block(mut a: App) {
+    if a.report.block && a.reported() { a.report.block = false; let who: str = a.whom.clone(); a.s.show(0); a.s.block(who, true) }
+}
+
 /// 0 to 1000, to spread tries out.
 priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 1001 }
 
@@ -385,10 +440,15 @@ priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 100
 priv fn start_over(mut a: App) {
     // The next try starts clean but says why this one ended.
     let why: str = a.s.problem.clone()
+    let off: bool = a.s.quit
+    // The password was right, so it needn't be typed again.
+    a.code_wanted = a.s.code_wanted
+    a.code = ui.TextField {}
     a.s = pal.State.new()
     a.s.idle_after = a.kept.idle_after
     a.s.problem = why
-    a.password = ui.TextField {}
+    if off { a.s.cues = [pal.Cue.SignOff] }
+    if !a.code_wanted { a.password = ui.TextField {} }
     a.stage = .SignedOff
     a.turn += 1
     a.talks = []
@@ -423,8 +483,12 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     a.s.idle_after = a.kept.idle_after
     a.s.device = device.clone()
     let (host, port) = split_server(a.server.value)
-    a.s.sealing = pal.Sealing.new("$host:$port", pal.can_keep_keys())
-    a.s.sign_on(a.name.value.trim(), a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None })
+    let place: str = "$host:$port"
+    a.s.sealing = pal.Sealing.new(place, pal.can_keep_keys())
+    let who: str = a.name.value.trim().clone()
+    let code: str = if a.code_wanted { a.typed_code() } else { "" }
+    let token: str = pal.token_for(who, place)
+    a.s.sign_on(who, a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None }, code, token)
     a.stage = .Connected
     exchange(mut a, move c)
 }
@@ -443,6 +507,23 @@ priv fn clipboard(mut a: App, window: u64, what: Clip) needs { ui.WindowHost } {
     }
     a.edit = .Some(e)
     a.touched = true
+}
+
+/// Opens or copies the link someone chose to.
+priv fn follow(mut a: App, window: u64) needs { ui.WindowHost, Native } {
+    let to: str = std.mem.take(mut a.browse)
+    if to.len() > 0 && Native.browse(to) == 0 { a.s.alert = "Couldn't open a browser for $to"; a.touched = true }
+    let kept: str = std.mem.take(mut a.copy)
+    if kept.len() > 0 { let _ = ui.engine.host_clipboard_write(window, kept) }
+}
+
+/// Someone at the computer is looking at what's in the window in front, so other devices needn't keep it unread.
+priv fn read_front(r: ui.app.Runner<Win, Msg>, mut a: App) needs { ui.WindowHost } {
+    for t in 0..a.talks.len() {
+        if !a.talks[t].open { continue }
+        let id: u64 = a.talks[t].id
+        if a.chat_ix(id) is .Some(c) && a.s.chats[c].kind is .Im && r.window(.Chat(id)) is .Some(w) && w.focused { a.s.read_to_end(c) }
+    }
 }
 
 /// The folder of fonts and emoji beside the program.
@@ -515,6 +596,7 @@ pub fn main() -> u8 {
                 break 0
             }
             if a.clip is .Some(what) { a.clip = .None; clipboard(mut a, r.window_handle(.Edit), what); r.invalidate_all(); r.wake_now() }
+            if a.browse.len() > 0 || a.copy.len() > 0 { follow(mut a, r.window_handle(a.ask_win)) }
             soon = focus_new(mut r, mut a, mut met)
             let was: u64 = a.s.now
             a.s.now = now_ms()
@@ -554,8 +636,11 @@ pub fn main() -> u8 {
             if a.s.now >= checked + 1000 || a.s.now < checked {
                 checked = a.s.now
                 let ms: i64 = Native.quiet_ms()
-                a.s.quiet(if ms >= 0 { ms.to_u64() } else if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 })
+                let still: u64 = if ms >= 0 { ms.to_u64() } else if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 }
+                a.s.quiet(still)
+                if still < THERE_MS { read_front(r, mut a) }
             }
+            sound(mut a)
             remember(mut a, told)
             if a.kept != saved { saved = a.kept.clone(); pal.save_settings(saved) }
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }

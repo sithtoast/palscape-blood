@@ -199,12 +199,13 @@ fn seal_body(payload: [u8]) -> Sealed needs { std.sys.Random } fails { Snag } {
     Sealed { key, body, commitment: commitment[..].to_vec() }
 }
 
-/// The payload. Every device that accepts a message reads the same one: the commitment sees to that.
-fn open_body(key: [u8], body: [u8], commitment: [u8]) -> Vec<u8> fails { Snag } {
+/// The payload, and the key to its commitment. Every device that accepts a message reads the same one: the
+/// commitment sees to that.
+fn open_franked(key: [u8], body: [u8], commitment: [u8]) -> (Vec<u8>, Vec<u8>) fails { Snag } {
     if key.len != 32 || body.len < 48 || commitment.len != 32 { fail .CannotDecrypt }
     let plain: Vec<u8> = unseal(key, ZEROS[0..12], BODY, body)?
     if !std.crypto.hmac_sha256_verify(plain[0..32], plain[32..], commitment) { fail .BadCommitment }
-    plain[32..].to_vec()
+    (plain[32..].to_vec(), plain[0..32].to_vec())
 }
 
 // ── safety numbers ──────────────────────────────────────────────────────────────────────────

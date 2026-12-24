@@ -1,0 +1,219 @@
+namespace pal
+
+priv fn on_two() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"devices\",\"warnings\",\"safety\",\"imHistory\"]}}")?
+    feed(mut s, "{\"devices\":{\"list\":[{\"id\":\"a\",\"client\":\"Palscape 0.71.7\",\"platform\":\"macOS 26\",\"since\":1789999000000,\"country\":\"CA\",\"idle\":true},{\"id\":\"b\",\"client\":\"Palscape Blood\",\"since\":1790000000000,\"current\":true}]}}")?
+    s.outbox.clear()
+    s.cues = []
+    s
+}
+
+priv const IM: str = "{\"im\":{\"from\":\"Bob\",\"text\":\"hi\",\"id\":\"m1\",\"at\":1790000000500}}"
+
+// ── sign-in codes ───────────────────────────────────────────────────────────────────────────
+
+test "an account with sign-in codes asks for one, and the server's token stands in for it later" {
+    let s = State.new()
+    s.sign_on("n00b", "hunter22")
+    assert s.outbox[0].contains("\"twoFactor\"") && !s.outbox[0].contains("\"code\"") && !s.outbox[0].contains("deviceToken")
+    feed(mut s, "{\"re\":1,\"signOnFailed\":{\"reason\":\"Enter the code from your authenticator app.\",\"code\":\"codeNeeded\"}}")?
+    assert s.code_wanted && !s.online && s.problem.contains("authenticator")
+    let again = State.new()
+    again.sign_on("n00b", "hunter22", .None, "123456", "old")
+    assert again.outbox[0].contains("\"code\":\"123456\"") && !again.outbox[0].contains("deviceToken")
+    feed(mut again, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002}}")?
+    feed(mut again, "{\"rememberedDevice\":{\"token\":\"t0k\"}}")?
+    assert again.token == "t0k" && again.token_due
+    // A code works once, so getting a dropped connection back takes the token.
+    assert again.dropped(0)
+    again.come_back("hunter22")
+    assert again.outbox[0].contains("\"deviceToken\":\"t0k\"") && !again.outbox[0].contains("\"code\"")
+}
+
+test "a wrong code asks again, and a wrong password doesn't ask for one" {
+    let s = State.new()
+    s.sign_on("n00b", "hunter22", .None, "000000")
+    feed(mut s, "{\"re\":1,\"signOnFailed\":{\"reason\":\"That code isn't right.\",\"code\":\"badCode\"}}")?
+    assert s.code_wanted
+    let t = State.new()
+    t.sign_on("n00b", "wrong")
+    feed(mut t, "{\"re\":1,\"signOnFailed\":{\"reason\":\"Wrong password.\",\"code\":\"badCredentials\"}}")?
+    assert !t.code_wanted
+}
+
+test "a new screen name keeps the token under the new name" {
+    let s = on_two()?
+    s.token = "t0k"
+    feed(mut s, "{\"renamed\":{\"number\":10002,\"from\":\"n00b\",\"to\":\"l33t\"}}")?
+    assert s.token_due && s.me == "l33t"
+}
+
+// ── several devices ─────────────────────────────────────────────────────────────────────────
+
+test "a device that signs on later is news, and the first list isn't" {
+    let s = on_two()?
+    assert s.newcomer is .None && s.seats.len() == 2
+    assert s.seats[0].shown() == "Palscape 0.71.7 on macOS 26" && s.seats[0].about("5:36 PM") == "Since 5:36 PM · Canada · idle"
+    feed(mut s, "{\"devices\":{\"list\":[{\"id\":\"a\",\"client\":\"Palscape 0.71.7\",\"platform\":\"macOS 26\"},{\"id\":\"b\",\"current\":true},{\"id\":\"c\",\"client\":\"Palscape Web\"}]}}")?
+    let .Some(n) = s.newcomer else { assert false; return }
+    assert n.id == "c" && s.cues == [Cue.Alert]
+    // One that goes away and comes right back isn't.
+    s.newcomer = .None
+    feed(mut s, "{\"devices\":{\"list\":[{\"id\":\"b\",\"current\":true},{\"id\":\"c\",\"client\":\"Palscape Web\"}]}}")?
+    feed(mut s, "{\"devices\":{\"list\":[{\"id\":\"b\",\"current\":true},{\"id\":\"c\",\"client\":\"Palscape Web\"},{\"id\":\"d\",\"client\":\"Palscape 0.71.7\",\"platform\":\"macOS 26\"}]}}")?
+    assert s.newcomer is .None
+}
+
+test "signing another device off, but not this one" {
+    let s = on_two()?
+    s.submit("/devices off 2")
+    assert s.outbox.len() == 0
+    s.submit("/devices off 1")
+    assert s.outbox[0].contains("\"signOffDevice\":{\"device\":\"a\"}")
+    feed(mut s, "{\"re\":2,\"ok\":{}}")?
+    let n: u64 = s.chats[0].lines.len()
+    assert s.chats[0].lines[n - 1].text == "Palscape 0.71.7 on macOS 26 is signed off."
+}
+
+test "an IM sent on another device shows here once, and counts as reading" {
+    let s = on_two()?
+    feed(mut s, IM)?
+    let i: u64 = s.find_chat(.Im, "Bob") ?? 0
+    assert s.chats[i].unread == 1 && s.chats[i].heard == 1
+    for _ in 0..2 { feed(mut s, "{\"sentIM\":{\"to\":\"Bob\",\"toNumber\":3,\"text\":\"yo\",\"id\":\"m2\",\"at\":1790000001000}}")? }
+    assert s.chats[i].lines.len() == 2 && s.chats[i].lines[1].kind is .Mine && s.chats[i].lines[1].from == "n00b"
+    // It doesn't open a window.
+    assert s.chats[i].unread == 0 && s.chats[i].heard == 1
+}
+
+test "reading on one device clears the other" {
+    let s = on_two()?
+    feed(mut s, IM)?
+    let i: u64 = s.find_chat(.Im, "Bob") ?? 0
+    feed(mut s, "{\"read\":{\"with\":\"Bob\",\"withNumber\":3,\"through\":1790000000400}}")?
+    assert s.chats[i].unread == 1
+    feed(mut s, "{\"read\":{\"with\":\"Bob\",\"withNumber\":3,\"through\":1790000000500}}")?
+    assert s.chats[i].unread == 0
+    // It's been said already.
+    s.read_to_end(i)
+    assert s.outbox.len() == 0
+    feed(mut s, "{\"im\":{\"from\":\"Bob\",\"text\":\"still there?\",\"id\":\"m3\",\"at\":1790000002000}}")?
+    s.read_to_end(i)
+    s.read_to_end(i)
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"markRead\":{\"with\":\"Bob\",\"through\":1790000002000}")
+    // If it can't be, that's no concern of theirs.
+    let n: u64 = s.chats[i].lines.len() + s.chats[0].lines.len()
+    feed(mut s, "{\"re\":2,\"error\":{\"message\":\"There's no one called Bob.\",\"code\":\"noSuchUser\"}}")?
+    assert s.chats[i].lines.len() + s.chats[0].lines.len() == n
+}
+
+test "what another device read while we were cut off isn't news" {
+    let s = on_two()?
+    feed(mut s, IM)?
+    let i: u64 = s.find_chat(.Im, "Bob") ?? 0
+    assert s.dropped(0)
+    s.come_back("hunter22")
+    let id: str = "${s.next_id - 1}"
+    feed(mut s, "{\"re\":$id,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"devices\",\"imHistory\"]}}")?
+    let heard: u64 = s.chats[i].heard
+    let ask: str = "${s.next_id - 1}"
+    feed(mut s, "{\"re\":$ask,\"imHistory\":{\"messages\":[{\"id\":\"m4\",\"at\":1790000003000,\"from\":\"Bob\",\"fromNumber\":3,\"to\":\"n00b\",\"text\":\"a\"},{\"id\":\"m5\",\"at\":1790000009000,\"from\":\"Bob\",\"fromNumber\":3,\"to\":\"n00b\",\"text\":\"b\"}],\"reads\":[{\"with\":\"Bob\",\"withNumber\":3,\"through\":1790000003000},{\"with\":\"Zed\",\"withNumber\":9,\"through\":5}]}}")?
+    assert s.chats[i].heard == heard + 1
+    // Someone we've only read before doesn't get a conversation.
+    assert s.find_chat(.Im, "Zed") is .None
+}
+
+test "an away message goes from device to device" {
+    let s = on_two()?
+    feed(mut s, "{\"myPresence\":{\"presence\":{\"name\":\"n00b\",\"status\":\"away\",\"awayMessage\":\"at the mall\",\"avatar\":\"x\"}}}")?
+    assert s.away == .Some("at the mall") && s.my_standing() == "Away: at the mall"
+    feed(mut s, "{\"myPresence\":{\"presence\":{\"name\":\"n00b\",\"status\":\"online\",\"avatar\":\"x\"}}}")?
+    assert s.away is .None
+}
+
+test "coming back doesn't undo what another device did, and a restarted server hears we're away" {
+    for others in [true, false] {
+        let s = on_two()?
+        s.away = .Some("brb")
+        assert s.dropped(0)
+        s.come_back("hunter22")
+        let id: str = "${s.next_id - 1}"
+        feed(mut s, "{\"re\":$id,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"devices\"]}}")?
+        feed(mut s, "{\"myPresence\":{\"presence\":{\"name\":\"n00b\",\"status\":\"online\",\"avatar\":\"x\"}}}")?
+        s.outbox.clear()
+        let more: str = if others { "{\"id\":\"a\"}," } else { "" }
+        feed(mut s, "{\"devices\":{\"list\":[$more{\"id\":\"e\",\"current\":true}]}}")?
+        assert (s.away is .Some(_)) == !others && (s.outbox.len() == 1) == !others
+    }
+}
+
+// ── warnings and reports ────────────────────────────────────────────────────────────────────
+
+test "warning someone, and being warned" {
+    let s = on_two()?
+    feed(mut s, IM)?
+    let i: u64 = s.find_chat(.Im, "Bob") ?? 0
+    s.submit("/warn Bob anonymously")
+    assert s.outbox[0].contains("\"warn\":{\"name\":\"Bob\",\"anonymous\":true}")
+    feed(mut s, "{\"re\":2,\"warnSent\":{\"name\":\"Bob\",\"level\":3}}")?
+    assert s.chats[i].lines[1].text == "You warned Bob. Their warning level is now 3%."
+    feed(mut s, "{\"warned\":{\"level\":10}}")?
+    assert s.warning == 10 && s.alert.starts_with("You have been warned anonymously.") && s.my_standing() == "Available · Warned 10%"
+    feed(mut s, "{\"warningLevel\":{\"level\":0}}")?
+    assert s.my_standing() == "Available"
+}
+
+test "a report takes the conversation along, and says so first" {
+    let s = on_two()?
+    feed(mut s, "{\"im\":{\"from\":\"Mall Rat\",\"text\":\"buy my mp3s\",\"id\":\"m1\",\"at\":1790000000500}}")?
+    s.submit("/report Mall Rat")
+    let n: u64 = s.chats[0].lines.len()
+    assert s.outbox.len() == 0 && s.chats[0].lines[n - 1].text.contains("The last 1 messages")
+    s.submit("/report Mall Rat SPAM every day")
+    assert s.outbox[0].contains("\"report\":{\"name\":\"Mall Rat\",\"reason\":\"spam\",\"note\":\"every day\",\"evidence\":[{\"from\":\"Mall Rat\",\"text\":\"buy my mp3s\",\"at\":1790000000500}]}")
+    feed(mut s, "{\"re\":2,\"ok\":{}}")?
+    assert s.filing.filed == 1 && !s.filing.busy
+    s.report("Mall Rat", "spam", "", [])
+    assert s.filing.busy && !s.outbox[1].contains("evidence")
+    feed(mut s, "{\"re\":3,\"error\":{\"message\":\"Slow down.\",\"code\":\"slowDown\"}}")?
+    assert !s.filing.busy && s.filing.trouble == "Slow down."
+}
+
+// ── sounds ──────────────────────────────────────────────────────────────────────────────────
+
+test "what has a sound" {
+    let s = on_two()?
+    feed(mut s, "{\"buddies\":{\"list\":[{\"name\":\"Bob\",\"status\":\"offline\"}]}}")?
+    assert s.cues.len() == 0
+    feed(mut s, "{\"presence\":{\"buddy\":{\"name\":\"Bob\",\"status\":\"online\"}}}")?
+    feed(mut s, "{\"presence\":{\"buddy\":{\"name\":\"Bob\",\"status\":\"away\"}}}")?
+    feed(mut s, "{\"presence\":{\"buddy\":{\"name\":\"Bob\",\"status\":\"offline\"}}}")?
+    assert s.cues == [Cue.DoorOpen, Cue.DoorClose]
+    s.cues = []
+    feed(mut s, IM)?
+    assert s.cues == [Cue.First]
+    feed(mut s, "{\"im\":{\"from\":\"Bob\",\"text\":\"hi?\",\"id\":\"m2\",\"at\":1790000001500}}")?
+    assert s.cues == [Cue.First, Cue.Message]
+    feed(mut s, "{\"buzz\":{\"from\":\"Bob\"}}")?
+    assert s.cues.contains(Cue.Buzz)
+}
+
+// ── styles ──────────────────────────────────────────────────────────────────────────────────
+
+test "a message keeps its style, and what the client cuts off moves it" {
+    let s = on_two()?
+    feed(mut s, "{\"im\":{\"from\":\"Bob\",\"text\":\"so BIG\",\"id\":\"m1\",\"at\":1,\"style\":{\"color\":\"#FF0000\",\"font\":\"comic\",\"spans\":[{\"from\":3,\"to\":6,\"size\":\"huge\"}]}}}")?
+    let i: u64 = s.find_chat(.Im, "Bob") ?? 0
+    let l = s.chats[i].lines[0]
+    let b = bits(l.text, l.style, 0xFFFFFF, 0)
+    assert b.len() == 2 && b[1].text == "BIG" && b[1].scale == 1.8 && b[1].color == .Some(0xFF0000)
+    feed(mut s, "{\"re\":9,\"roomState\":{\"room\":{\"name\":\"Lobby\"},\"occupants\":[]}}")?
+    feed(mut s, "{\"said\":{\"room\":\"Lobby\",\"from\":\"Bob\",\"text\":\"!hey you\",\"id\":\"r\",\"at\":2,\"style\":{\"spans\":[{\"from\":1,\"to\":4,\"color\":\"#0000ff\"}]}}}")?
+    let r: u64 = s.find_chat(.Room, "Lobby") ?? 0
+    let n: u64 = s.chats[r].lines.len()
+    let said = s.chats[r].lines[n - 1]
+    assert said.text == "hey you" && bits(said.text, said.style, 0xFFFFFF, 0)[0].text == "hey"
+}

@@ -8,6 +8,10 @@ pub extern service Native {
     fn quiet_ms() -> i64 = "palscape_quiet_ms";
     /// Moves our window with that title sideways, from `was` to `to` points off its place. 0 when it can't.
     fn nudge(title: [u8], was: i32, to: i32) -> i32 = "palscape_nudge";
+    /// Plays a WAV file's bytes, without waiting. 0 when it can't.
+    fn play(wav: [u8]) -> i32 = "palscape_play";
+    /// Opens a web page in the browser. 0 when it can't.
+    fn browse(link: [u8]) -> i32 = "palscape_browse";
 }
 
 /// "Set a Status" as it stands. The words are in `App.answer`.
@@ -100,7 +104,9 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(rule.clone())
     out.push(Line { text: "My Profile", msg: Msg.Info(s.me.clone()) })
     out.push(Line { text: "Show Me as Idle…", msg: Msg.Pop(Popup { win: .Main, of: .Idle, x: 44.0, y: 38.0 }) })
+    out.push(Line { text: "Sounds…", msg: Msg.Pop(Popup { win: .Main, of: .Sounds, x: 44.0, y: 38.0 }) })
     out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
+    if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
     if s.is_device() { out.push(Line { text: "Remove This Computer…", msg: Msg.Ask(.Forget) }) }
     out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
     out

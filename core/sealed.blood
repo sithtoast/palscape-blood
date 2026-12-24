@@ -207,6 +207,7 @@ fn on_letter_sent(mut s: State, to: str, text: str, number: u64, r: Sent) {
     let i: u64 = open_chat(mut s, .Im, to)
     let me: str = s.me.clone()
     add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+    cue(mut s, .Sent)
     if r.stored == .Some(true) { note_in(mut s, i, "$to is offline and will get this later.") }
     s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone() })
     s.sealing.work = true
@@ -255,11 +256,12 @@ fn sealing_off(mut s: State, why: str) {
 // ── the work that needs the keys ────────────────────────────────────────────────────────────
 
 /// What to do once the keys are saved.
-priv enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, str) }
+priv enum Then { Send(str, str, Pending), Note(str, str), Console(str), Line(SealedIm, bool, Kept) }
 
 /// Does what there is to do. Call it before sending what's queued. True when there may be something new
 /// to show. Costs nothing when there's nothing to do.
 pub fn State.tend(mut s: State) -> bool needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if s.token_due && s.online { s.token_due = false; keep_token(s.me, s.number, s.sealing.place, s.token) }
     if s.sealing.erase { erase_here(mut s); return true }
     if s.sealing.phase is .On && s.now >= s.sealing.check_at { s.sealing.publish = true; s.sealing.work = true }
     if !s.sealing.work || s.sealing.phase is .Off || !s.online { return false }
@@ -300,7 +302,7 @@ priv fn tend_with(mut s: State, v: Vault) needs { pq.Native, std.sys.Fs, std.sys
         .Send(message, body, why) => send(mut s, message, body, why.clone()),
         .Note(who, text) => { let i: u64 = open_chat(mut s, .Im, who); note_in(mut s, i, text.clone()) },
         .Console(text) => { s.alert = text.clone(); say(mut s, text.clone()) },
-        .Line(m, live, text) => show_opened(mut s, m, live, text),
+        .Line(m, live, k) => show_opened(mut s, m, live, k),
     } }
     for line in later { s.outbox.push(line.clone()) }
     ask_whose(mut s, d)
@@ -379,7 +381,7 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
         // It comes again until it's acknowledged, and we may have read it before a crash.
         if s.seen.contains(m.id) || done.contains(m.id) { done.push(m.id.clone()); continue }
         let before: Option<Kept> = for k in had { if k.id == m.id { break .Some(k.clone()) } } else { .None }
-        if before is .Some(k) { done.push(m.id.clone()); then.push(.Line(m, a.live, k.text.clone())); continue }
+        if before is .Some(k) { done.push(m.id.clone()); then.push(.Line(m, a.live, k.clone())); continue }
         // In the order they came.
         if wait.view_of().any(|w| w.im.from_number == m.from_number) { wait.push(a.clone()); continue }
         let from: str = "${m.from_number}"
@@ -400,9 +402,9 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
             }
         }
         done.push(m.id.clone())
-        let p: Option<Payload> = try { .Some(d.open_im(me, m)?) } catch { _ => .None }
+        let p: Option<Read> = try { .Some(d.read_im(me, m)?) } catch { _ => .None }
         moved = true
-        let .Some(said) = p else {
+        let .Some(Read { said, payload, key }) = p else {
             let _ = s.seen.insert(m.id.clone())
             then.push(.Note(with, "A message from ${m.from} couldn't be decrypted on this device."))
             continue
@@ -410,21 +412,23 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
         // Our devices talking to each other. We don't do that yet.
         if said.control is .Some(_) { let _ = s.seen.insert(m.id.clone()); continue }
         let text: str = if said.picture is .Some(_) { if said.text.len() > 0 { "[Picture: this app can't show it yet] ${said.text}" } else { "[Picture: this app can't show it yet]" } } else { said.text.clone() }
-        keep.push(Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text: text.clone() })
-        then.push(.Line(m, a.live, text))
+        let proof: Option<Proof> = if m.stamp.len() > 0 { .Some(Proof { id: m.id.clone(), at: m.at, payload, key, commitment: m.commitment.clone(), stamp: m.stamp.clone() }) } else { .None }
+        let k = Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text, style: if said.picture is .Some(_) { .None } else { tidy(said.text, said.style) }, proof }
+        keep.push(k.clone())
+        then.push(.Line(m, a.live, k))
     }
     s.sealing.arrived = wait
     if done.len() > 0 { then.push(.Send("ackEncrypted", std.json.encode(AckOffline { ids: done }), .Quiet)) }
     moved
 }
 
-priv fn show_opened(mut s: State, m: SealedIm, live: bool, text: str) {
+priv fn show_opened(mut s: State, m: SealedIm, live: bool, k: Kept) {
     if !s.seen.insert(m.id.clone()) { return }
     let mine: bool = m.from_number == s.number
     let with: str = if mine { m.to.clone() } else { m.from.clone() }
-    let line = ChatLine { kind: if mine { .Mine } else { .Theirs }, from: m.from.clone(), text: text.clone(), at: m.at, late: !live && !mine }
+    let line = ChatLine { kind: if mine { .Mine } else { .Theirs }, from: m.from.clone(), text: k.text.clone(), at: m.at, late: !live && !mine, style: k.style.clone(), proof: k.proof.clone() }
     let i: u64 = open_chat(mut s, .Im, with)
-    if !mine { heard_typing(mut s, i, with, false) }
+    if !mine { heard_typing(mut s, i, with, false); cue_im(mut s, i) }
     if live { add_line(mut s, i, line) } else { slot_in(mut s, with, line) }
 }
 
@@ -496,7 +500,7 @@ priv fn recall(mut s: State, i: u64, all: Vec<Kept>) {
     for n in 0..all.len() {
         let k = all[all.len() - 1 - n]
         if (if number > 0 { k.number != number } else { !same_name(k.with, who) }) || !s.seen.insert(k.id.clone()) { continue }
-        let _ = file_line(mut s, i, ChatLine { kind: if k.mine { .Mine } else { .Theirs }, from: if k.mine { me.clone() } else { who.clone() }, text: k.text.clone(), at: k.at })
+        let _ = file_line(mut s, i, ChatLine { kind: if k.mine { .Mine } else { .Theirs }, from: if k.mine { me.clone() } else { who.clone() }, text: k.text.clone(), at: k.at, style: k.style.clone(), proof: k.proof.clone() })
     }
 }
 
@@ -594,10 +598,13 @@ pub fn State.forget(mut s: State) {
 }
 
 /// Deletes the files and signs off. Staying on would only make it a device again.
-priv fn erase_here(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+priv fn erase_here(mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
     s.sealing.erase = false
     s.sealing.phase = .Off
     let clean: bool = erase_vault(s.number, s.sealing.place)
+    // It's a stranger here too, for an account with sign-in codes.
+    s.token = ""
+    keep_token(s.me, s.number, s.sealing.place, "")
     send(mut s, "signOff", "{}", .Quiet)
     s.problem = if clean { "This computer is off your account. Signing on here again adds it back." }
         else { "This computer is off your account, but some of its keys couldn't be deleted. They're in the \"keys\" folder beside the settings." }

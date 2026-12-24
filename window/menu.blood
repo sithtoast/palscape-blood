@@ -4,7 +4,7 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Reason }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
@@ -25,6 +25,7 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             Item { text: "Move to…", on: a.s.groups.len() > 1, msg: Msg.MoveTo(name.clone()) },
             line.clone(), blocking(a, name),
             Item { text: "Remove Buddy", msg: Msg.Command("/remove $name") },
+            line.clone(), warning(a, name), reporting(a, name),
         ],
         .MoveTo(name) => [Item { text: g.name.clone(), on: !g.members.view_of().any(|m| pal.same_name(m, name)), msg: Msg.Move(name.clone(), g.name.clone()) } for g in a.s.groups],
         .Group(name) => {
@@ -59,6 +60,8 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             out
         },
         .Idle => [Item { text: if m == 0 { "Never" } else { "After $m minutes" }, on: a.s.idle_after != m, msg: Msg.Idle(m) } for m in IDLES],
+        .Sounds => [Item { text: name.clone(), on: a.kept.sounds != id, msg: Msg.Sounds(id.clone()) } for (id, name) in PACKS],
+        .Reason => { let out: Vec<Item> = []; for i in 0..pal.REASONS.len() { let (_, name) = pal.REASONS[i]; out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: a.report.reason != i, msg: Msg.Reason(i) }) }; out },
         .Clear => [Item { text: c.name(a.zone), on: a.draft.clear != c, msg: Msg.Clear(c) } for c in CLEARS],
         .MyCountry => {
             let now: str = if a.edit is .Some(e) { e.country.clone() } else { "" }
@@ -72,7 +75,7 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
                 Item { text: "Send Instant Message", msg: Msg.OpenIm(name.clone()) },
                 Item { text: "Get Info", msg: Msg.Info(name.clone()) },
                 Item { text: "Add Buddy", on: a.buddy(name) is .None, msg: Msg.Command("/add $name") },
-                line.clone(), blocking(a, name),
+                line.clone(), blocking(a, name), warning(a, name), reporting(a, name),
             ]
         },
     }
@@ -82,6 +85,9 @@ priv fn blocking(a: App, name: str) -> Item {
     let is: bool = a.s.is_blocked(name)
     Item { text: if is { "Unblock" } else { "Block" }, msg: Msg.Block(name.clone(), !is) }
 }
+
+priv fn warning(a: App, name: str) -> Item { Item { text: "Warn…", on: a.s.can_warn, msg: Msg.About(.Warn, name.clone()) } }
+priv fn reporting(a: App, name: str) -> Item { Item { text: "Report…", on: a.s.can_report, msg: Msg.About(.Report, name.clone()) } }
 
 /// Opens `of`'s menu when the node just drawn is right-clicked.
 pub fn menu_for(mut v: ui.View<Msg>, win: Win, of: Subject) {
@@ -101,7 +107,7 @@ pub fn popup(a: App, p: Pen, up: Popup, mut v: ui.View<Msg>) {
     let tall: f32 = 10.0
     for it in all { tall += if it.text.len() > 0 { 22.0 } else { 11.0 } }
     // All of it stays in the window. The countries stay under their button, and scroll.
-    let room: f32 = v.height() - 8.0 - if up.of is .Country | .MyCountry { up.y } else { 0.0 }
+    let room: f32 = v.height() - 8.0 - if up.of is .Country | .MyCountry | .Reason { up.y } else { 0.0 }
     let h: f32 = std.num.min(tall, std.num.max(room, 32.0))
     let x: f32 = std.num.max(std.num.min(up.x, v.width() - MENU_W - 4.0), 0.0)
     let y: f32 = std.num.max(std.num.min(up.y, v.height() - h - 4.0), 0.0)

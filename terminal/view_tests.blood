@@ -187,3 +187,44 @@ test "the name that got you on is remembered, but not one from the command line"
     b.keep_name = true
     assert !b.remember() && b.kept.name == ""
 }
+
+test "a sign-in code gets its own field, and the password stays" {
+    let a = App.new("bob", "pw", "localhost:5190", 0)
+    a.form.field = 1
+    assert press(mut a, terminal.KEY_ENTER) is .Connect && a.form.typed_code() == ""
+    a.s.sign_on("bob", "pw")
+    a.s.apply(pal.decode("{\"re\":1,\"signOnFailed\":{\"reason\":\"Enter the code from your authenticator app.\",\"code\":\"codeNeeded\"}}")?)
+    a.start_over()
+    assert a.form.field == 2 && a.form.password.text() == "pw"
+    let t = tui.TestApp.new<Msg>(80, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("Sign-in code") && t.contains("your authenticator")
+    assert press(mut a, terminal.KEY_ENTER) is .Stay
+    let typed: [u32; 7] = ['1', '2', '3', ' ', '4', '5', '6']
+    for c in typed { let _ = press(mut a, c) }
+    assert press(mut a, terminal.KEY_ENTER) is .Connect && a.form.typed_code() == "123456"
+    // Tab goes round all three.
+    let _ = press(mut a, terminal.KEY_TAB)
+    assert a.form.field == 0
+    // Another account may not have one.
+    let _ = press(mut a, 'x')
+    assert !a.form.code_wanted && a.form.typed_code() == ""
+    // A wrong password clears it, as ever.
+    a.s.problem = "Wrong password."
+    a.start_over()
+    assert a.form.password.is_empty() && a.form.field == 1
+}
+
+test "styles show, and wrap with their text" {
+    let c = pal.Chat { id: 1, kind: .Im, title: "amy" }
+    let red: Option<pal.TextStyle> = .Some(pal.TextStyle { spans: .Some([pal.Span { from: 0, to: 3, color: .Some("#ff5555") }]) })
+    c.lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "red and *bold words that wrap* https://x.com", at: 1, style: red })
+    c.lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "/me *waves*", at: 2 })
+    let rows = wrap_chat(c, 24, 0)
+    for r in rows { assert std.text.join([p.text.clone() for p in r.parts], "") == r.text }
+    assert rows[0].parts[0].text == "red" && rows[0].parts[0].color is .Some(_)
+    let bold: str = ""
+    let link: str = ""
+    for r in rows { for p in r.parts { if p.has(pal.BOLD) { bold.push(p.text); bold.push("|") }; if p.link.len() > 0 { link = p.link.clone() } } }
+    assert bold.contains("bold") && bold.contains("wrap") && bold.ends_with("waves|") && !bold.contains("*") && link == "https://x.com"
+}

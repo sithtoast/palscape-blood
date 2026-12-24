@@ -9,6 +9,28 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.8.0] - 2026-12-24
+
+### Added
+- **Sign-in codes** (both). An account that asks for a code from an authenticator app can sign on: the code gets its
+  own field after your password. The server then remembers this computer, so it only asks once, and a dropped
+  connection comes back without one. Codes are turned on and off in Palscape's own apps.
+- **Several devices** (both). IMs you send or read on another device show here, and so does your away message. You're
+  told when one signs on, and Where You're Signed On in the menu, or `/devices` in the terminal, lists them and signs
+  them off.
+- **Text styles** (both): `*bold*`, `_italic_`, `__underline__` and `~strike~`, and the colors, rainbows, highlights
+  and sizes people send. The terminal has one size of text, so sizes don't show there.
+- **Links** (both) are underlined. In the window they can be clicked, and it asks before it opens your browser.
+- **Warn** (both), from a right-click, the new ⋯ button over an IM, or `/warn NAME`. Warning levels show beside
+  buddies, and yours under your name.
+- **Report** (both), in the same places or `/report NAME`. It shows which messages go to the server's operators, and
+  you can leave them out. Encrypted IMs come with proof that they're real.
+- **Sounds** (window): doors, IMs, buzzes and the rest, as in Palscape's Chiptune or Soft pack. Sounds in the menu
+  under your name changes the pack or turns them off.
+
+### Changed
+- An away message you ended on another device no longer comes back when the connection does (both).
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

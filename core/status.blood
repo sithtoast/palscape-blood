@@ -42,7 +42,8 @@ pub fn State.custom_now(s: State) -> Option<CustomStatus> {
 pub fn State.my_standing(s: State) -> str {
     let mine: Option<CustomStatus> = s.custom_now()
     let is: str = if s.away is .Some(m) { "Away: $m" } else if mine is .Some(c) { c.shown() } else { "" }
-    if s.invisible { if is.len() > 0 { "👻 Invisible · $is" } else { "👻 Invisible" } } else if is.len() > 0 { is } else { "Available" }
+    let all: str = if s.invisible { if is.len() > 0 { "👻 Invisible · $is" } else { "👻 Invisible" } } else if is.len() > 0 { is } else { "Available" }
+    if s.warning > 0 { "$all · Warned ${s.warning}%" } else { all }
 }
 
 // ── idle ────────────────────────────────────────────────────────────────────────────────────
@@ -117,6 +118,7 @@ fn on_buzz(mut s: State, b: Buzz) {
     let i: u64 = open_chat(mut s, .Im, b.from)
     s.chats[i].buzzed_at = s.now
     s.buzzes += 1
+    cue(mut s, .Buzz)
     add_line(mut s, i, ChatLine { kind: .Buzz, from: b.from.clone(), text: "BUZZ!!!", at: s.now })
 }
 
@@ -151,12 +153,13 @@ fn on_past(mut s: State, id: u64, h: History) {
     s.chats[i].past.more = h.more && h.messages.len() > 0
     if h.messages.len() > 0 { s.chats[i].past.from = h.messages[0].at }
     let me: str = s.me.clone()
+    for r in h.reads { if same_name(r.with, s.chats[i].title) { s.chats[i].read = std.num.max(s.chats[i].read, r.through) } }
     // Newest first, so a conversation that fills up loses the oldest.
     for n in 0..h.messages.len() {
         let m = h.messages[h.messages.len() - 1 - n]
         if !s.seen.insert(m.id.clone()) { continue }
         let mine: bool = m.from_number == s.number
-        let _ = file_line(mut s, i, ChatLine { kind: if mine { .Mine } else { .Theirs }, from: if mine { me.clone() } else { m.from.clone() }, text: m.text.clone(), at: m.at })
+        let _ = file_line(mut s, i, ChatLine { kind: if mine { .Mine } else { .Theirs }, from: if mine { me.clone() } else { m.from.clone() }, text: m.text.clone(), at: m.at, style: tidy(m.text, m.style) })
     }
 }
 

@@ -6,7 +6,7 @@ namespace palscape.window
 pub enum Win { Main, Rooms, Find, Edit, Chat(u64), Info(u64) }
 
 pub enum Msg {
-    NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), Encrypt(bool),
+    NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
     Pick(u64), SignOn,
     Edit(u64, ui.FieldChange), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
     OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush, Own(bool),
@@ -25,6 +25,13 @@ pub enum Msg {
     Idle(u64), Buzz(u64),
     /// Shows or hides what the lock over a conversation means.
     Lock(u64),
+    /// A sheet about someone, and what's chosen in it.
+    About(Ask, str), Warn(bool), Reason(u64), Along(bool), AlsoBlock(bool), FileIt,
+    /// Signs another device off, or says a new one is known.
+    Eject(str), Known,
+    /// A link that was clicked in a window, and what the sheet about it says to do.
+    Link(Win, str), OpenLink, CopyLink,
+    Sounds(str),
     Focus(Win), Quit,
 }
 
@@ -63,7 +70,7 @@ pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
 /// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
+pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64), Devices, Warn, Report, Link }
 
 /// One conversation's window.
 pub struct Talk {
@@ -101,6 +108,9 @@ pub struct App {
     password: ui.TextField,
     server: ui.TextField,
     encrypt: bool = true,
+    /// The account signs on with a code too, so there's a field for it.
+    code_wanted: bool = false,
+    code: ui.TextField,
     /// The emoji picked on the sign-on screen, an index into `AVATARS`.
     picked: Option<u64> = .None,
     stage: Stage = .SignedOff,
@@ -128,6 +138,13 @@ pub struct App {
     others: ui.TextField,
     /// The group `Ask.Rename` is about.
     renaming: str = "",
+    /// Who `Ask.Warn` and `Ask.Report` are about, and where `Ask.Link` goes.
+    whom: str = "",
+    report: Report = Report {},
+    link: str = "",
+    /// What the main loop should open in the browser, and what it should put on the clipboard.
+    browse: str = "",
+    copy: str = "",
     popup: Option<Popup> = .None,
     /// How many menus have opened. Each has its own id, so none starts where another was scrolled to.
     popups: u64 = 0,
@@ -165,7 +182,7 @@ pub const GROUP_CHATS: str = " group chats"
 
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
-        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
+        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
         encrypt, dark, zone, book: move book
     }
     a.name.set(name)
@@ -185,6 +202,9 @@ pub fn App.talk_ix(a: App, id: u64) -> Option<u64> {
 pub fn App.info_ix(a: App, id: u64) -> Option<u64> {
     for i in 0..a.s.infos.len() { if a.s.infos[i].id == id { break .Some(i) } } else { .None }
 }
+
+/// The sign-in code as the server takes it. People type "123 456".
+pub fn App.typed_code(a: App) -> str { a.code.value.replace(" ", "") }
 
 /// Fills "Edit My Profile" in once our profile is here, and closes it once it's saved.
 priv fn App.fill_edit(mut a: App) {

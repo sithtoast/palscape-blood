@@ -47,6 +47,7 @@ pub fn type_style(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style {
 pub fn name_id() -> ui.Id { ui.key("root").child("page").child("form").child("name-row").child("name") }
 pub fn password_id() -> ui.Id { ui.key("root").child("page").child("form").child("password-row").child("password") }
 pub fn answer_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("answer") }
+pub fn code_id() -> ui.Id { ui.key("root").child("page").child("form").child("code-row").child("code") }
 /// The same field in "Set a Status" and "Visible To".
 pub fn status_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("words").child("answer") }
 pub fn others_id() -> ui.Id { ui.key("root").child("sheet").child("card").child("others") }
@@ -98,6 +99,30 @@ pub fn put_pieces(a: App, p: Pen, mut v: ui.View<Msg>, parts: Vec<Piece>, size: 
         if t.trim().len() == 0 { continue }
         v.stack_at("t", i, ui.Box.hug()) { mut v => v.text("t", t.trim(), look) }
         if t.ends_with(" ") { v.stack_at("b", i, ui.Box { w: .Fixed(space), h: .Fixed(1.0) }) { mut v => v.space() } }
+    }
+}
+
+/// A row's pieces in their own inks. A link's can be clicked.
+pub fn put_inked(a: App, p: Pen, mut v: ui.View<Msg>, parts: Vec<Piece>, inks: Vec<Ink>) {
+    for i in 0..parts.len() {
+        let ink = inks[parts[i].ink]
+        let t: str = parts[i].text
+        let look = v.style(type_style(ink.size, ink.face, hue(ink.color)))
+        let line = v.style(ui.Style { bg: .Some(hue(ink.color)) })
+        let back = v.style(ui.Style { bg: if ink.back is .Some(b) { .Some(hue(b)) } else { .None } })
+        let space: f32 = ink.size * 0.28
+        let win: Win = p.win
+        v.stack_at("p", i, ui.Box { w: .Hug, h: .Hug, style: back }) { mut v =>
+            if ink.link.len() > 0 { v.on_click(.Link(win, ink.link.clone())) }
+            if parts[i].emoji { emoji(a, p, mut v, "i", t, emoji_side(ink.size)); return }
+            // Text drops the spaces at its ends.
+            v.row("t", ui.Box { w: .Hug }) { mut v =>
+                if t.starts_with(" ") { v.spacer("a", .Fixed(space), .Fixed(1.0)) }
+                if t.trim().len() > 0 { v.text("t", t.trim(), look); if t.ends_with(" ") { v.spacer("b", .Fixed(space), .Fixed(1.0)) } }
+            }
+            if ink.under { v.col("under", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: 1.0 } }) { mut v => v.rect("l", ui.Box { h: .Fixed(1.0), style: line }) } }
+            if ink.strike { v.col("strike", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("l", ui.Box { h: .Fixed(1.0), style: line }) } }
+        }
     }
 }
 
@@ -159,7 +184,7 @@ pub fn masked(f: ui.TextField) -> ui.TextField { ui.TextField { value: "*".repea
 
 priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
     let busy: bool = !(a.stage is .SignedOff)
-    let ready: bool = !busy && a.name.value.trim().len() > 0 && a.password.value.len() > 0
+    let ready: bool = !busy && a.name.value.trim().len() > 0 && a.password.value.len() > 0 && (!a.code_wanted || a.typed_code().len() > 0)
     let caption = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(p.look.muted)) })
     let warning = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(ORANGE)) })
     let trouble = v.style(ui.Style { text_align: .Some(.Center), ..type_style(10.0, REGULAR, hue(RED)) })
@@ -188,6 +213,12 @@ priv fn sign_on(a: App, p: Pen, mut v: ui.View<Msg>) {
             v.row("password-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 label(p, mut v, "Password")
                 v.text_field("password", "", masked(a.password), field_spec(p, mut v, a.password, true), |move c| Msg.PasswordEdit(move c))
+            }
+            if a.code_wanted {
+                v.row("code-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    label(p, mut v, "Code")
+                    v.text_field("code", "123 456", a.code, field_spec(p, mut v, a.code, true), |move c| Msg.CodeEdit(move c))
+                }
             }
             v.row("server-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 label(p, mut v, "Server")
@@ -247,7 +278,8 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         my_header(a, p, mut v)
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
-        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) }
+        // One question at a time: a device that's new to the account's encryption has just signed on too.
+        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
             let all = sections(a.s)
@@ -356,12 +388,16 @@ priv fn buddy_row(a: App, p: Pen, mut v: ui.View<Msg>, i: u64) {
     let quiet: bool = off || b.status == "idle"
     let doing: str = if a.s.is_blocked(b.name) { "Blocked" } else { b.doing(a.s.now) }
     let look = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)), clip_children: true })
+    let warned = v.style(type_style(10.0, REGULAR, hue(ORANGE)))
     let name = v.style(type_style(13.0, if off { REGULAR } else if away { SEMIBOLD_ITALIC } else { SEMIBOLD }, hue(if quiet { p.look.muted } else { p.look.ink })))
     v.row_at("buddy", i, ui.Box { h: .Fixed(if doing.len() > 0 { 37.0 } else { 28.0 }), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
         v.on_click(.OpenIm(b.name.clone()))
         emoji(a, p, mut v, "face", if waiting { WAITING } else if off { ASLEEP } else { b.avatar.clone() }, 18.0)
         v.col("who", ui.Box {}) { mut v =>
-            v.text("name", b.name, name)
+            v.row("who", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.text("name", b.name, name)
+                if !off && b.warning is .Some(n) { v.text("warned", "($n%)", warned) }
+            }
             if doing.len() > 0 { line_of(a, p, mut v, "doing", doing, 10.0, REGULAR, hue(p.look.muted)) }
         }
         if away { icon(p, mut v, "note", .Note, hue(ORANGE)) }
@@ -452,6 +488,7 @@ priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
         .Status => ("Set a Status", "", "Set"),
         .VisibleTo => ("Visible To", "", ""),
         .Forget => ("Remove This Computer?", "", "Remove"),
+        .Devices | .Warn | .Report | .Link => { safety_sheet(a, p, mut v, what); return },
         .AddBuddy => ("Add Buddy", "Screen name or #", "Add"),
         .NewGroup => ("New Group", "Group name", "Add"),
         .Rename => ("Rename Group", "Group name", "Rename"),

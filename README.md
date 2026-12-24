@@ -9,7 +9,9 @@ windows that look like the Mac app. They share everything but the drawing, and s
 
 They do sign-on, a live buddy list with groups, [encrypted IMs](#encrypted-ims) (with offline delivery and typing), group chats, rooms,
 away messages, statuses, going idle, appearing offline, buzzes, profiles (and editing yours), finding people, Random Chat,
-blocking and buddy requests. Opening an IM brings back what was said in the last days. Right-click a buddy, a group or someone in a room for more.
+blocking, warning and reporting people, and buddy requests. They work with accounts that have
+[sign-in codes](#sign-in-codes) and ones signed on in several places, and show Palscape's colors, sizes and
+`*bold*` text. The window has its sounds. Opening an IM brings back what was said in the last days. Right-click a buddy, a group or someone in a room for more.
 
 **Don't use them for anything that matters yet.** Blood is an early pre-alpha, and its authors say
 its crypto and TLS are unaudited and not for production. That goes for the encrypted IMs too.
@@ -82,11 +84,23 @@ The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./pals
 too. Closing an IM or a group chat keeps its conversation, closing a room leaves it, and closing the buddy
 list quits.
 
-Your name, and in the window the server and dark mode, are filled in next time, unless the command line named
-them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
+Your name, and in the window the server, dark mode and sounds, are remembered for next time, unless the command
+line named them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
 Windows. Your password isn't.
 
+Where You're Signed On, in the menu under your name, lists your account's other devices and can sign one off. In
+the terminal it's `/devices`. IMs you send or read on one show up as such on the others.
+
+A link in a message asks before it opens your browser, unless it goes to the server you're on.
+
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
+
+## Sign-in codes
+
+If your account asks for a code from an authenticator app, the sign-on window asks for it after your password.
+The server then remembers this computer, so it won't ask again here. What it's remembered by is kept as your
+encryption keys are, and Remove This Computer (`/forget`) deletes it. Turning codes on or off, and the list of
+remembered computers, are in Palscape's own apps.
 
 ## Encrypted IMs
 
@@ -119,18 +133,21 @@ is Blood's own, which its authors say isn't for production.
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`) and how others see you (`status`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, and `sealed`, which decides what's sent), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`) and text styles and links (`markup`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, and `sealed`, which decides what's sent), what's remembered (`settings`), country names (`countries`) and TCP and TLS (`net`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), text with emoji (`text`), the loop (`main`), and what `ui` can't do (`native.c`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` can't do (`native.c`) |
 
 ## Not here
 
-- Making an account, changing your password, props, making rooms, reporting someone, pictures, rich
-  text and the rest of the Mac app. Its controls for these are left out.
+- Making an account, changing your password, turning sign-in codes on or off, props, making rooms, pictures and
+  the rest of the Mac app. Its controls for these are left out.
+- Writing in colors and sizes: you see other people's, and `*bold*`, `_italic_`, `__underline__` and `~strike~`
+  work in what you write. The Mac app's fonts don't show, and in the terminal neither do sizes.
 - Pictures in encrypted IMs, which show as "[Picture…]", and the encrypted history that Palscape's apps sync between
   your devices: a new device starts empty.
-- A list of your devices. You can take off the computer you're on, and a new one when it joins, but not an old phone.
+- Taking an old phone off your encryption devices. You can take off the computer you're on, and a new one when it
+  joins. Where You're Signed On only signs devices off.
 - Asking about a new certificate's fingerprint, as the other clients do.
 
 On Windows:
@@ -155,6 +172,7 @@ In the window, on Linux:
   500 to 600 MB on the CPU.
 - You're idle when nobody has typed or clicked in Palscape for a while, even if you're busy in another program:
   Wayland and WSL don't say. X11 does, if `libXss` is installed. The terminal client counts its own keys everywhere.
+- Sounds need PulseAudio, or PipeWire's stand-in for it (`libpulse-simple.so.0`). Without it there are none.
 - A buzz shakes what's in the window, not the window, since Wayland doesn't let a program move its own.
 - `ui` can't watch a socket, so the client checks it every 20 ms.
 - `ui` can't be a normal dependency, hence `pkg`: [blood#229](https://github.com/anomalyco/blood/issues/229).

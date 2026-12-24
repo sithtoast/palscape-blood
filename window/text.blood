@@ -62,7 +62,32 @@ pub fn plain(emoji: str) -> str {
 }
 
 @derive(std.Eq, std.Show)
-pub struct Piece { emoji: bool, text: str }
+pub struct Piece {
+    emoji: bool,
+    text: str,
+    /// Which of the message's `Ink`s it's in.
+    ink: u64 = 0,
+}
+
+/// How a stretch of a message is drawn.
+@derive(std.Eq, std.Show)
+pub struct Ink { size: f32, face: u8, color: u32, back: Option<u32> = .None, under: bool = false, strike: bool = false, link: str = "" }
+
+/// A message's bits as stretches of text and the inks they're in, over how its text looks without any.
+/// ":)" becomes 🙂 in them.
+pub fn inked(bits: Vec<pal.Bit>, plain: Ink, link: u32, mut runs: Vec<(str, u64)>, mut inks: Vec<Ink>) {
+    for b in bits {
+        let bold: bool = b.has(pal.BOLD) || plain.face == BOLD
+        let italic: bool = b.has(pal.ITALIC) || plain.face == ITALIC
+        let face: u8 = if bold && italic { SEMIBOLD_ITALIC } else if bold { BOLD } else if italic { ITALIC } else { plain.face }
+        let to: bool = b.link.len() > 0
+        inks.push(Ink {
+            size: plain.size * b.scale, face, color: b.color ?? (if to { link } else { plain.color })
+            back: b.back, under: to || b.has(pal.UNDERLINE), strike: b.has(pal.STRIKE), link: b.link.clone()
+        })
+        runs.push((if to { b.text.clone() } else { smile(b.text) }, inks.len() - 1))
+    }
+}
 
 /// The longest emoji in the book starting at `i`, in bytes, or 0.
 priv fn emoji_len(b: Book, t: str, i: u64) -> u64 {
@@ -124,69 +149,74 @@ pub struct Row { pieces: Vec<Piece>, w: f32 }
 
 /// Wraps text into rows no wider than `wide`, the first starting `indent` in, after a name.
 /// Words stay whole unless one is wider than a row.
-pub fn wrap(b: Book, t: str, size: f32, face: u8, wide: f32, indent: f32) -> Vec<Row> {
-    let rows: Vec<Row> = []
-    let row: Vec<Piece> = []
-    let used: f32 = indent
-    let space: f32 = width_of(" ", size, face)
-    let gap: bool = false
-    let first: bool = true
-    for para in t.split("\n") {
-        if !first { rows.push(Row { pieces: std.mem.take(mut row), w: used }); used = 0.0; gap = false }
-        first = false
-        for word in para.split(" ") {
-            if word.len() == 0 { if row.len() > 0 { gap = true }; continue }
-            let parts: Vec<Piece> = pieces(b, word)
-            let w: f32 = 0.0
-            for p in parts { w += piece_width(p, size, face) }
-            let lead: f32 = if gap { space } else { 0.0 }
-            if used + lead + w > wide && (row.len() > 0 || used > 0.0) {
-                rows.push(Row { pieces: std.mem.take(mut row), w: used })
-                used = 0.0
-                gap = false
-            }
-            if gap { join(mut row, Piece { emoji: false, text: " " }); used += space }
-            for p in parts {
-                // A run of emoji can break between any two.
-                if p.emoji && used > 0.0 && used + piece_width(p, size, face) > wide {
-                    rows.push(Row { pieces: std.mem.take(mut row), w: used })
-                    used = 0.0
-                }
-                if p.emoji || used + piece_width(p, size, face) <= wide {
-                    used += piece_width(p, size, face)
-                    join(mut row, p.clone())
-                    continue
-                }
-                // One long word: cut it wherever the row ends.
-                let from: u64 = 0
-                let i: u64 = 0
-                while i < p.text.len() {
-                    let n: u64 = std.text.decode_char(p.text, i).len
-                    let cw: f32 = width_of(p.text[i..i + n], size, face)
-                    if used + cw > wide && i > from {
-                        join(mut row, Piece { emoji: false, text: p.text[from..i].clone() })
-                        rows.push(Row { pieces: std.mem.take(mut row), w: used })
-                        used = 0.0
-                        from = i
-                    }
-                    used += cw
-                    i += n
-                }
-                join(mut row, Piece { emoji: false, text: p.text[from..].clone() })
-            }
-            gap = true
+pub fn wrap(b: Book, t: str, size: f32, face: u8, wide: f32, indent: f32) -> Vec<Row> { wrap_inked(b, [(t.clone(), 0)], [Ink { size, face, color: 0 }], wide, indent) }
+
+/// The row being filled, and the ones before it.
+priv struct Rows { done: Vec<Row> = [], row: Vec<Piece> = [], used: f32 = 0.0 }
+
+priv fn Rows.turn(mut r: Rows) { r.done.push(Row { pieces: std.mem.take(mut r.row), w: r.used }); r.used = 0.0 }
+
+/// The same for stretches in different inks. A word can be in several.
+pub fn wrap_inked(b: Book, runs: Vec<(str, u64)>, inks: Vec<Ink>, wide: f32, indent: f32) -> Vec<Row> {
+    let r = Rows { used: indent }
+    let word: Vec<Piece> = []
+    // The ink of the space before the word, if there's one.
+    let gap: Option<u64> = .None
+    for (t, ink) in runs {
+        let from: u64 = 0
+        for i in 0..t.len() + 1 {
+            let c: u8 = if i < t.len() { t.byte(i) } else { 0 }
+            if i < t.len() && c != ' ' && c != '\n' { continue }
+            if i > from { for p in pieces(b, t[from..i]) { word.push(Piece { ink, ..p.clone() }) } }
+            from = i + 1
+            if i == t.len() { break }
+            put_word(mut r, std.mem.take(mut word), mut gap, inks, wide)
+            if c == '\n' { r.turn(); gap = .None } else if r.row.len() > 0 { gap = .Some(ink) }
         }
     }
-    rows.push(Row { pieces: row, w: used })
-    rows
+    put_word(mut r, word, mut gap, inks, wide)
+    r.turn()
+    r.done
 }
 
-priv fn piece_width(p: Piece, size: f32, face: u8) -> f32 { if p.emoji { emoji_side(size) } else { width_of(p.text, size, face) } }
+priv fn put_word(mut r: Rows, word: Vec<Piece>, mut gap: Option<u64>, inks: Vec<Ink>, wide: f32) {
+    if word.len() == 0 { return }
+    let w: f32 = 0.0
+    for p in word { w += piece_width(p, inks[p.ink]) }
+    let lead: f32 = if gap is .Some(k) { width_of(" ", inks[k].size, inks[k].face) } else { 0.0 }
+    if r.used + lead + w > wide && (r.row.len() > 0 || r.used > 0.0) { r.turn(); gap = .None }
+    if gap is .Some(k) { join(mut r.row, Piece { emoji: false, text: " ", ink: k }); r.used += lead }
+    gap = .None
+    for p in word {
+        let ink = inks[p.ink]
+        let pw: f32 = piece_width(p, ink)
+        // A run of emoji can break between any two.
+        if p.emoji && r.used > 0.0 && r.used + pw > wide { r.turn() }
+        if p.emoji || r.used + pw <= wide { r.used += pw; join(mut r.row, p.clone()); continue }
+        // One long word: cut it wherever the row ends.
+        let from: u64 = 0
+        let i: u64 = 0
+        while i < p.text.len() {
+            let n: u64 = std.text.decode_char(p.text, i).len
+            let cw: f32 = width_of(p.text[i..i + n], ink.size, ink.face)
+            if r.used + cw > wide && i > from {
+                join(mut r.row, Piece { emoji: false, text: p.text[from..i].clone(), ink: p.ink })
+                r.turn()
+                from = i
+            }
+            r.used += cw
+            i += n
+        }
+        join(mut r.row, Piece { emoji: false, text: p.text[from..].clone(), ink: p.ink })
+    }
+}
+
+priv fn piece_width(p: Piece, ink: Ink) -> f32 { if p.emoji { emoji_side(ink.size) } else { width_of(p.text, ink.size, ink.face) } }
 
 /// Adds a piece to a row, growing its last stretch of text when it can.
 priv fn join(mut row: Vec<Piece>, move p: Piece) {
     let n: u64 = row.len()
-    if n > 0 && !p.emoji && !row[n - 1].emoji { row[n - 1].text.push(p.text); return }
+    if n > 0 && !p.emoji && !row[n - 1].emoji && row[n - 1].ink == p.ink { row[n - 1].text.push(p.text); return }
     row.push(move p)
 }
 

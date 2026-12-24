@@ -23,10 +23,13 @@ priv const SIDE_COLS: u16 = 28
 /// What a click asks for.
 pub enum Msg { OpenIm(str), Show(u64) }
 
-/// The sign-on card's fields. `field` 0 is the screen name, 1 the password.
+/// The sign-on card's fields. `field` 0 is the screen name, 1 the password, and 2 the sign-in code, which
+/// is only there once the server has asked for one.
 pub struct Form {
     name: tui.TextInputState,
     password: tui.TextInputState,
+    code: tui.TextInputState,
+    code_wanted: bool = false,
     field: u64 = 0,
     busy: bool = false,
 }
@@ -56,6 +59,7 @@ pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
     let form = Form {
         name: tui.TextInputState.single_line().with_text(name.clone()),
         password: tui.TextInputState.single_line().with_text(password.clone()),
+        code: tui.TextInputState.single_line(),
         field: if name.len() > 0 { 1 } else { 0 },
     }
     App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), place: place.clone(), zone }
@@ -69,8 +73,21 @@ pub fn clean(s: str) -> str {
 }
 
 /// One row of the conversation, already wrapped.
-/// `does` marks an action, "* amy waves".
-pub struct Row { kind: pal.LineKind, time: str, from: str, text: str, does: bool = false }
+/// `does` marks an action, "* amy waves". `parts` are what `text` is made of, each in its own style.
+pub struct Row { kind: pal.LineKind, time: str, from: str, text: str, does: bool = false, parts: Vec<pal.Bit> = [] }
+
+/// The stretch of `parts` from byte `from` to `to` of their text.
+priv fn cut_parts(parts: Vec<pal.Bit>, from: u64, to: u64) -> Vec<pal.Bit> {
+    let out: Vec<pal.Bit> = []
+    let at: u64 = 0
+    for b in parts {
+        let end: u64 = at + b.text.len()
+        let (x, y): (u64, u64) = (std.num.max(from, at), std.num.min(to, end))
+        if x < y { out.push(pal.Bit { text: b.text[x - at..y - at].clone(), ..b.clone() }) }
+        at = end
+    }
+    out
+}
 
 /// Wraps a conversation to `cols` cells. Only a message's first row carries its time and sender.
 /// A day that isn't the one before's gets a row over it, once `now` is known.
@@ -81,7 +98,11 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
         if pal.new_day(c.lines, i, now, zone) is .Some(day) { rows.push(Row { kind: .Note, time: "", from: "", text: "— $day —" }) }
         let action: Option<str> = if l.kind is .Note { .None } else { pal.action_in(l.text) }
         let does: bool = action is .Some(_)
-        let body: str = terminal.sanitize(action ?? l.text)
+        let parts: Vec<pal.Bit> = if l.kind is .Note | .Buzz { [pal.Bit { text: l.text.clone() }] } else {
+            pal.bits(action ?? l.text, if does { pal.cut_style(l.style, l.text, 4) } else { l.style.clone() }, PAPER, INK)
+        }
+        for b in 0..parts.len() { parts[b].text = terminal.sanitize(parts[b].text) }
+        let body: str = std.text.join([b.text.clone() for b in parts], "")
         let from: str = clean(l.from)
         let time: str = if l.at > 0 && !(l.kind is .Note) { pal.hhmm(l.at, zone) } else { "" }
         // "12:34 name: " or "12:34 * name " before the first row; later rows start at the edge.
@@ -93,9 +114,9 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
             let t = ui.tokens.next_wrapped_line_with(body, width, mut at, ui.tokens.WidthMethod.Unicode)
             let text: str = body[t.start..t.end].clone()
             rows.push(if first {
-                Row { kind: l.kind, time: time.clone(), from: from.clone(), text, does }
+                Row { kind: l.kind, time: time.clone(), from: from.clone(), text, does, parts: cut_parts(parts, t.start, t.end) }
             } else {
-                Row { kind: l.kind, time: "", from: "", text, does }
+                Row { kind: l.kind, time: "", from: "", text, does, parts: cut_parts(parts, t.start, t.end) }
             })
             first = false
         }
@@ -130,6 +151,7 @@ priv fn title_strip(mut v: tui.View<Msg>, a: App) {
         }
         v.spacer(.Fill, .fixed(1))
         if a.s.cut() { v.text("not connected", foreground: hue(HIGHLIGHT), background: hue(ACCENT), bold: true) }
+        if a.s.warning > 0 { v.text("warned ${a.s.warning}%", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         if a.s.invisible { v.text("invisible", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         if a.s.away is .Some(_) { v.text("away", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         else if a.s.custom_now() is .Some(c) { v.text(clean(c.shown()), foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
@@ -152,6 +174,11 @@ priv fn sign_on_card(mut v: tui.View<Msg>, a: App) {
             for _ in 0..a.form.password.text().char_count() { secret.push("•") }
             // The caret always sits at the end: bullets don't line up with the bytes they hide.
             edit_line(mut v, secret, secret.len(), a.form.field == 1, 40)
+            if a.form.code_wanted {
+                v.spacer(.Fill, .fixed(1))
+                v.text("Sign-in code", foreground: hue(MUTED))
+                edit_line(mut v, a.form.code.text(), a.form.code.caret(), a.form.field == 2, 40)
+            }
             v.spacer(.Fill, .fixed(1))
             if a.form.busy {
                 v.text("Signing on…", foreground: hue(INK))
@@ -216,6 +243,7 @@ priv fn side(mut v: tui.View<Msg>, a: App) {
                 v.text(dot, foreground: hue(color))
                 v.rich(width: .Fill) { v =>
                     v.span(clean(b.name), tui.Style { foreground: hue(if on { INK } else { MUTED }), bold: on })
+                    if on && b.warning is .Some(n) { v.span(" ($n%)", tui.Style { foreground: hue(AWAY) }) }
                     v.span(extra, tui.Style { foreground: hue(MUTED), italic: true })
                 }
             }
@@ -282,13 +310,21 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
     }
 }
 
+/// How a part looks where text is `ink`. A terminal has one size of text, so sizes don't show.
+priv fn styled(b: pal.Bit, ink: u32, italic: bool) -> tui.Style {
+    let st = tui.Style { foreground: hue(b.color ?? ink), bold: b.has(pal.BOLD), italic: italic || b.has(pal.ITALIC), underline: b.has(pal.UNDERLINE) || b.link.len() > 0, strike: b.has(pal.STRIKE) }
+    if b.back is .Some(c) { st.background = hue(c) }
+    st
+}
+
 priv fn chat_row(mut v: tui.View<Msg>, r: Row) {
     v.rich(width: .Fill) { v =>
         if r.kind is .Note {
             v.span("${r.text}", tui.Style { foreground: hue(MUTED), italic: true })
         } else if r.does {
             if r.from.len() > 0 { v.span("${r.time} ", tui.Style { foreground: hue(MUTED) }) }
-            v.span("${if r.from.len() > 0 { "* ${r.from} " } else { "" }}${r.text}", tui.Style { foreground: hue(EMOTE), italic: true })
+            if r.from.len() > 0 { v.span("* ${r.from} ", tui.Style { foreground: hue(EMOTE), italic: true }) }
+            for b in r.parts { v.span(b.text, styled(b, EMOTE, true)) }
         } else {
             if r.from.len() > 0 {
                 v.span("${r.time} ", tui.Style { foreground: hue(MUTED) })
@@ -296,7 +332,7 @@ priv fn chat_row(mut v: tui.View<Msg>, r: Row) {
                 v.span("${r.from}: ", tui.Style { foreground: hue(if r.kind is .Mine { MINE } else { THEIRS }), bold: true })
                 if r.kind is .Auto { v.span("(away) ", tui.Style { foreground: hue(AWAY), italic: true }) }
             }
-            v.span(r.text, tui.Style { foreground: hue(INK) })
+            for b in r.parts { v.span(b.text, styled(b, INK, false)) }
         }
     }
 }

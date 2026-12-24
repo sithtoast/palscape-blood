@@ -1,0 +1,383 @@
+/// How a message looks: `*bold*`, `_italic_`, `__underline__` and `~strike~` in the text, the sender's
+/// colors and sizes, and links (Sources/PalscapeProtocol/TextStyle.swift). Its tests use Palscape's own
+/// cases. Pure.
+namespace pal
+
+pub const BOLD: u8 = 1
+pub const ITALIC: u8 = 2
+pub const UNDERLINE: u8 = 4
+pub const STRIKE: u8 = 8
+
+/// A stretch of a message that looks the same throughout.
+@derive(std.Eq, std.Show)
+pub struct Bit {
+    text: str,
+    /// `BOLD` and the others, added up.
+    marks: u8 = 0,
+    /// The sender's color, readable on what's behind it. None is the usual one.
+    color: Option<u32> = .None,
+    scale: f32 = 1.0,
+    /// A highlight.
+    back: Option<u32> = .None,
+    /// Where it goes when it's clicked, or "".
+    link: str = "",
+}
+
+pub fn Bit.has(b: Bit, mark: u8) -> bool { (b.marks & mark) != 0 }
+
+/// One character of the text, before the bits are cut.
+@derive(Copy)
+priv struct Mark { c: u32, at: u64, len: u64, unit: u64, marks: u8 = 0, hidden: bool = false, linked: bool = false }
+
+/// The most spans a message keeps.
+priv const MAX_SPANS: u64 = 100
+/// Rainbows change with every letter until here, and then with every word.
+priv const RAINBOW_LETTERS: u64 = 240
+
+// ── styles ──────────────────────────────────────────────────────────────────────────────────
+
+priv fn units_in(c: u32) -> u64 { if c >= 0x10000 { 2 } else { 1 } }
+
+priv fn known_size(s: Option<str>) -> Option<str> {
+    let .Some(z) = s else { return .None }
+    for k in ["small", "normal", "large", "larger", "huge"] { if k == z { return .Some(z.clone()) } }
+    .None
+}
+
+fn scale_of(size: Option<str>) -> f32 {
+    let .Some(z) = size else { return 1.0 }
+    match z { "small" => 0.85, "large" => 1.2, "larger" => 1.45, "huge" => 1.8, _ => 1.0 }
+}
+
+/// "#FF8800" as its number.
+fn color_of(s: str) -> Option<u32> {
+    if s.len() != 7 || s.byte(0) != '#' { return .None }
+    let n: u32 = 0
+    for i in 1..7 {
+        let c: u8 = s.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+priv fn known_color(s: Option<str>, rainbow: bool) -> Option<str> {
+    let .Some(c) = s else { return .None }
+    let low: str = std.text.lower(c)
+    if low == "rainbow" { return if rainbow { .Some(low) } else { .None } }
+    if color_of(low) is .Some(_) { .Some(low) } else { .None }
+}
+
+/// Only what's allowed of a style. Spans end up inside the text, in order, and not overlapping. The server
+/// does this too, but it can't for encrypted IMs.
+pub fn tidy(text: str, style: Option<TextStyle>) -> Option<TextStyle> {
+    let .Some(s) = style else { return .None }
+    let out = TextStyle { size: known_size(s.size), color: known_color(s.color, true) }
+    if out.size == .Some("normal") { out.size = .None }
+    if s.font is .Some(f) { for k in ["serif", "comic", "mono", "script"] { if k == f { out.font = .Some(f.clone()) } } }
+    if s.spans is .Some(spans) {
+        let starts: Vec<i64> = []
+        let units: u64 = 0
+        let i: u64 = 0
+        while i < text.len() { let d = std.text.decode_char(text, i); starts.push(units.to_i64()); units += units_in(d.c); i += d.len }
+        starts.push(units.to_i64())
+        let raw: Vec<Span> = []
+        for n in 0..std.num.min(spans.len(), MAX_SPANS) {
+            let x = Span { from: snap(starts, spans[n].from), to: snap(starts, spans[n].to), color: known_color(spans[n].color, true), size: known_size(spans[n].size), back: known_color(spans[n].back, false) }
+            if x.from < x.to && !(x.color is .None && x.size is .None && x.back is .None) { raw.push(x) }
+        }
+        let cuts: Vec<i64> = []
+        for x in raw { cuts.push(x.from); cuts.push(x.to) }
+        cuts.sort()
+        let done: Vec<Span> = []
+        for n in 1..std.num.max(cuts.len(), 1) {
+            if cuts[n - 1] == cuts[n] { continue }
+            let p = Span { from: cuts[n - 1], to: cuts[n] }
+            // Later ones win.
+            for x in raw {
+                if x.from > p.from || x.to < p.to { continue }
+                if x.color is .Some(_) { p.color = x.color.clone() }
+                if x.size is .Some(_) { p.size = x.size.clone() }
+                if x.back is .Some(_) { p.back = x.back.clone() }
+            }
+            // What the whole message already says.
+            if p.color == out.color { p.color = .None }
+            if p.size is .Some(z) && z == (match out.size { .Some(all) => all.clone(), .None => "normal" }) { p.size = .None }
+            if p.color is .None && p.size is .None && p.back is .None { continue }
+            let m: u64 = done.len()
+            if m > 0 && done[m - 1].to == p.from && done[m - 1].color == p.color && done[m - 1].size == p.size && done[m - 1].back == p.back { done[m - 1].to = p.to } else { done.push(p) }
+        }
+        if done.len() > 0 { out.spans = .Some(done) }
+    }
+    if out == (TextStyle {}) { .None } else { .Some(out) }
+}
+
+/// The nearest place at or before `at` where a character starts. `starts` ends with the text's length.
+priv fn snap(starts: Vec<i64>, at: i64) -> i64 {
+    let lo: u64 = 0
+    let hi: u64 = starts.len()
+    while lo + 1 < hi { let mid: u64 = (lo + hi) / 2; if starts[mid] <= at { lo = mid } else { hi = mid } }
+    starts[lo]
+}
+
+/// The same style once the first `n` bytes of `text` are cut off, as "/me " is.
+pub fn cut_style(style: Option<TextStyle>, text: str, n: u64) -> Option<TextStyle> {
+    let .Some(s) = style else { return .None }
+    let .Some(spans) = s.spans else { return style.clone() }
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < n && i < text.len() { let d = std.text.decode_char(text, i); units += units_in(d.c); i += d.len }
+    let by: i64 = units.to_i64()
+    let left: Vec<Span> = [Span { from: std.num.max(x.from - by, 0), to: x.to - by, ..x.clone() } for x in spans if x.to > by]
+    .Some(TextStyle { spans: if left.len() > 0 { .Some(left) } else { .None }, ..s.clone() })
+}
+
+// ── what's in the text ──────────────────────────────────────────────────────────────────────
+
+priv fn is_space(c: u32) -> bool { (c >= 9 && c <= 13) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+
+/// Punctuation and symbols, near enough: all of ASCII's and Latin-1's, and the blocks that are made of them.
+priv fn is_mark(c: u32) -> bool {
+    if c < 0x80 { return c > 0x20 && c < 0x7F && !is_word(c) }
+    if c < 0x100 { return (c >= 0xA1 && c <= 0xBF && !(c == 0xAA || c == 0xB2 || c == 0xB3 || c == 0xB5 || c == 0xB9 || c == 0xBA || (c >= 0xBC && c <= 0xBE))) || c == 0xD7 || c == 0xF7 }
+    (c >= 0x2010 && c <= 0x205E) || (c >= 0x20A0 && c <= 0x20CF) || (c >= 0x2190 && c <= 0x245F) || (c >= 0x249C && c <= 0x24E9) || (c >= 0x2500 && c <= 0x2BFF) || (c >= 0x2E00 && c <= 0x2E7F)
+        || (c >= 0x3001 && c <= 0x3003) || (c >= 0x3008 && c <= 0x3020) || (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) || (c >= 0x1F000 && c <= 0x1FAFF)
+}
+/// A letter or a digit.
+priv fn is_word(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80 }
+
+/// Where in `t` a link starts at byte `i`, without regard to case: the length of "https://", "http://" or "www.", or 0.
+priv fn link_start(t: str, i: u64) -> u64 {
+    for p in ["https://", "http://", "www."] {
+        if i + p.len() > t.len() { continue }
+        let same: bool = for k in 0..p.len() { let c: u8 = t.byte(i + k); if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != p.byte(k) { break false } } else { true }
+        if same { return p.len() }
+    }
+    0
+}
+
+/// Characters that end a link we'd open: ones that quote it, and ones that hide or turn around what's after them.
+priv fn ends_link(c: u32) -> bool {
+    c <= 0x20 || c == 0x7F || c == '"' || c == '<' || c == '>' || c == '`' || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+}
+
+/// The links in `t`: from which byte, up to which one can click, and up to which nothing is markup.
+priv fn links_in(t: str) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let i: u64 = 0
+    let before: u32 = 0x20
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        let head: u64 = if (d.c == 'h' || d.c == 'H' || d.c == 'w' || d.c == 'W') && !is_word(before) && before != '_' { link_start(t, i) } else { 0 }
+        let c: u32 = d.c
+        before = c
+        if head == 0 { i += d.len; continue }
+        let end: u64 = i + head
+        let clicks: u64 = 0
+        while end < t.len() {
+            let e = std.text.decode_char(t, end)
+            if clicks == 0 && ends_link(e.c) { clicks = end }
+            if is_space(e.c) { break }
+            end += e.len
+        }
+        if clicks == 0 { clicks = end }
+        // A sentence's own punctuation isn't part of it. A ) is when the link has the (.
+        while clicks > i + head {
+            let c: u8 = t.byte(clicks - 1)
+            let closes: bool = c == ')' && !t[i..clicks].contains("(")
+            if ends_a_sentence(c) || c == ':' || c == ';' || c == '\'' || c == ']' || c == '}' || c == '*' || c == '~' || closes { clicks -= 1 } else { break }
+        }
+        if end > i + head { out.push((i, if clicks > i + head { clicks } else { i }, end)) }
+        i = std.num.max(end, i + 1)
+    }
+    out
+}
+
+/// Finds the pairs of markers: what's between them gets their marks, and they're hidden.
+priv fn find_marks(mut all: Vec<Mark>) {
+    let n: u64 = all.len()
+    let kinds: [(u32, u64, u8); 4] = [('_', 2, UNDERLINE), ('*', 1, BOLD), ('_', 1, ITALIC), ('~', 1, STRIKE)]
+    // When one has no partner, no later one of its kind has.
+    let alone: [bool; 4] = [false; 4]
+    let i: u64 = 0
+    while i < n {
+        let k: u64 = kind_at(all, i, kinds)
+        if k == 4 || alone[k] || all[i].hidden || !(i == 0 || edge(all[i - 1].c)) { i += 1; continue }
+        let (_, wide, mark) = kinds[k]
+        let first: u64 = i + wide
+        if first >= n || is_space(all[first].c) { i += 1; continue }
+        let close: Option<u64> = loop (j: u64 = first + 1) {
+            if j >= n { break .None }
+            if !all[j].hidden && kind_at(all, j, kinds) == k && !is_space(all[j - 1].c) && (j + wide >= n || edge(all[j + wide].c)) { break .Some(j) }
+            continue(j + 1)
+        }
+        let .Some(end) = close else { alone[k] = true; i += 1; continue }
+        for x in 0..wide { all[i + x].hidden = true; all[end + x].hidden = true }
+        for x in first..end { all[x].marks |= mark }
+        i = first
+    }
+}
+
+priv fn edge(c: u32) -> bool { is_space(c) || is_mark(c) }
+
+/// Which marker is at `i`, or 4. Links have none, and neither does the * of an emoji.
+priv fn kind_at(all: Vec<Mark>, i: u64, kinds: [(u32, u64, u8); 4]) -> u64 {
+    let c: u32 = all[i].c
+    if (c != '*' && c != '_' && c != '~') || all[i].linked { return 4 }
+    if i + 1 < all.len() && (all[i + 1].c == 0xFE0F || all[i + 1].c == 0x20E3) { return 4 }
+    for k in 0..4 {
+        let (m, wide, _) = kinds[k]
+        if c == m && (wide == 1 || (i + 1 < all.len() && all[i + 1].c == m && !all[i + 1].linked)) { return k }
+    }
+    4
+}
+
+/// The message in stretches, as they're drawn on `page` where text is usually `ink`. `style` has been through `tidy`.
+pub fn bits(t: str, style: Option<TextStyle>, page: u32, ink: u32) -> Vec<Bit> {
+    let marked: bool = has_byte(t, '*') || has_byte(t, '_') || has_byte(t, '~')
+    let links: Vec<(u64, u64, u64)> = if has_byte(t, '.') || has_byte(t, ':') { links_in(t) } else { [] }
+    if !marked && links.len() == 0 && style is .None { return if t.len() > 0 { [Bit { text: t.clone() }] } else { [] } }
+    let all: Vec<Mark> = []
+    let i: u64 = 0
+    let unit: u64 = 0
+    let next: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        while next < links.len() && links[next].2 <= i { next += 1 }
+        all.push(Mark { c: d.c, at: i, len: d.len, unit, linked: next < links.len() && links[next].0 <= i })
+        unit += units_in(d.c)
+        i += d.len
+    }
+    if marked { find_marks(mut all) }
+    let whole: TextStyle = style ?? TextStyle {}
+    let spans: Vec<Span> = whole.spans ?? []
+    // The colors of each span, then of the rest.
+    let paints: Vec<(Option<u32>, f32, Option<u32>, bool)> = [paint(whole, .Some(x.clone()), page, ink) for x in spans]
+    paints.push(paint(whole, .None, page, ink))
+    let out: Vec<Bit> = []
+    let link: u64 = 0
+    let last: u64 = links.len()
+    let span: u64 = 0
+    let shown: u64 = 0
+    let hues: u64 = 0
+    for m in all {
+        if m.hidden { continue }
+        while span < spans.len() && spans[span].to <= m.unit.to_i64() { span += 1 }
+        while link < links.len() && links[link].1 <= m.at { link += 1 }
+        let here: u64 = if link < links.len() && links[link].0 <= m.at { link } else { links.len() }
+        let (color, scale, back, rainbow) = paints[if span < spans.len() && spans[span].from <= m.unit.to_i64() { span } else { spans.len() }]
+        if rainbow {
+            if !is_space(m.c) { if shown < RAINBOW_LETTERS || hues == 0 { hues += 1 }; shown += 1 } else if shown >= RAINBOW_LETTERS { hues += 1 }
+            color = .Some(rainbow_hue(std.num.max(hues, 1) - 1, back ?? page))
+        }
+        let piece: str = t[m.at..m.at + m.len]
+        let k: u64 = out.len()
+        if k > 0 && here == last && out[k - 1].marks == m.marks && out[k - 1].color == color && out[k - 1].scale == scale && out[k - 1].back == back { out[k - 1].text.push(piece); continue }
+        last = here
+        let to: str = if here < links.len() { t[links[here].0..links[here].1].clone() } else { "" }
+        // "www.example.com" goes somewhere too.
+        if to.len() > 0 && (to.byte(0) == 'w' || to.byte(0) == 'W') { to = "https://$to" }
+        out.push(Bit { text: piece.clone(), marks: m.marks, color, scale, back, link: to })
+    }
+    out
+}
+
+priv fn has_byte(t: str, b: u8) -> bool { std.bytes.find_byte(t, 0, t.len(), b) < t.len() }
+
+/// Its color, size and highlight, and whether it's a rainbow.
+priv fn paint(whole: TextStyle, span: Option<Span>, page: u32, ink: u32) -> (Option<u32>, f32, Option<u32>, bool) {
+    let x: Span = span ?? Span { from: 0, to: 0 }
+    let back: Option<u32> = if x.back is .Some(b) { color_of(b) } else { .None }
+    let named: Option<str> = if x.color is .Some(_) { x.color.clone() } else { whole.color.clone() }
+    let scale: f32 = scale_of(if x.size is .Some(_) { x.size } else { whole.size })
+    if named == .Some("rainbow") { return (.None, scale, back, true) }
+    let color: Option<u32> = if named is .Some(c) && color_of(c) is .Some(n) { .Some(readable(n, back ?? page)) } else if back is .Some(b) { .Some(ink_on(ink, b)) } else { .None }
+    (color, scale, back, false)
+}
+
+/// The text without its markers, on one line, for a title or a list.
+pub fn plain_text(t: str) -> str { std.text.join([b.text.clone() for b in bits(t, .None, 0, 0)], "") }
+
+// ── colors people can read ──────────────────────────────────────────────────────────────────
+
+/// How much lighter than what's behind it (or darker) text has to be, as WCAG counts it.
+priv const ENOUGH: f64 = 3.5
+
+priv fn rgb(c: u32) -> [f64; 3] { [((c >> 16) & 255).to_f64() / 255.0, ((c >> 8) & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0] }
+
+priv fn number_of(c: [f64; 3]) -> u32 {
+    let out: u32 = 0
+    for v in c { out = out * 256 + (std.num.min(std.num.max(v, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
+    out
+}
+
+/// `x` to the power 2.4, for 0 to 1. The fifth root of x² is found by Newton's method.
+priv fn power(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let y: f64 = 1.0
+    for _ in 0..24 { let y4: f64 = y * y * y * y; y -= (y4 * y - x * x) / (5.0 * y4) }
+    x * x * y
+}
+
+priv fn luminance(c: [f64; 3]) -> f64 {
+    let v: [f64; 3] = [0.0; 3]
+    for i in 0..3 { v[i] = if c[i] <= 0.03928 { c[i] / 12.92 } else { power((c[i] + 0.055) / 1.055) } }
+    0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+}
+
+priv fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (x, y): (f64, f64) = (luminance(a), luminance(b))
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+/// `color`, or the nearest mix of it with white or black that can be read on `page`.
+fn readable(color: u32, page: u32) -> u32 {
+    let c: [f64; 3] = rgb(color)
+    let bg: [f64; 3] = rgb(page)
+    if contrast(c, bg) >= ENOUGH { return color }
+    let to: f64 = if luminance(bg) < 0.5 { 1.0 } else { 0.0 }
+    let mixed: [f64; 3] = c
+    let t: f64 = 0.0
+    while t < 1.0 && contrast(mixed, bg) < ENOUGH { t += 0.05; for i in 0..3 { mixed[i] = c[i] + (to - c[i]) * t } }
+    number_of(mixed)
+}
+
+/// Text without a color of its own on a highlight.
+priv fn ink_on(ink: u32, back: u32) -> u32 {
+    if contrast(rgb(ink), rgb(back)) >= ENOUGH { return ink }
+    if contrast(rgb(0), rgb(back)) >= contrast(rgb(0xFFFFFF), rgb(back)) { 0 } else { 0xFFFFFF }
+}
+
+/// The color of a rainbow's letter number `n`.
+priv fn rainbow_hue(n: u64, page: u32) -> u32 {
+    let l: f64 = if luminance(rgb(page)) < 0.5 { 0.62 } else { 0.42 }
+    let a: f64 = 0.85 * std.num.min(l, 1.0 - l)
+    let c: [f64; 3] = [0.0; 3]
+    let from: [u64; 3] = [0, 8, 4]
+    for i in 0..3 { let k: f64 = ((from[i] + n % 12) % 12).to_f64(); c[i] = l - a * std.num.max(-1.0, std.num.min(std.num.min(k - 3.0, 9.0 - k), 1.0)) }
+    readable(number_of(c), page)
+}
+
+// ── opening links ───────────────────────────────────────────────────────────────────────────
+
+/// Who a link goes to: "example.com" of "https://user@example.com:81/a". Or "" when it isn't one we open.
+pub fn host_of(link: str) -> str {
+    let low: str = std.text.lower(link)
+    let from: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return "" }
+    let end: u64 = from
+    while end < low.len() && low.byte(end) != '/' && low.byte(end) != '?' && low.byte(end) != '#' && low.byte(end) != '\\' { end += 1 }
+    for i in from..end { if low.byte(i) == '@' { from = i + 1 } }
+    let host: str = low[from..end].clone()
+    // An IPv6 address has colons of its own.
+    let colon: u64 = std.bytes.find_byte(host, if host.starts_with("[") { std.bytes.find_byte(host, 0, host.len(), ']') } else { 0 }, host.len(), ':')
+    if colon < host.len() { host[0..colon].clone() } else { host }
+}
+
+/// What to say before a link is opened: a title, and what's under it.
+pub fn link_words(link: str) -> (str, str) {
+    let end: u64 = std.num.min(link.len(), 200)
+    while !link.is_char_boundary(end) { end -= 1 }
+    let shown: str = if end < link.len() { "${link[0..end]}…" } else { link.clone() }
+    let bare: str = if std.text.lower(link).starts_with("https://") { "" } else { " It isn't a secure (https) page." }
+    ("Open ${host_of(link)}?", "$shown\n\nThis link leaves Palscape.$bare Only open links from people you trust, and don't sign in or give your password on a page a link took you to.")
+}

@@ -32,7 +32,8 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8], w: u16, h: u16) ->
         let text: str = std.text.from_utf8_lossy(rx[span.off..span.off + span.len])
         if a.s.online { let _ = a.input.paste(text) }
         else if a.form.field == 0 { let _ = a.form.name.paste(text) }
-        else { let _ = a.form.password.paste(text) }
+        else if a.form.field == 1 { let _ = a.form.password.paste(text) }
+        else { let _ = a.form.code.paste(text) }
         return .Stay
     }
     let terminal.Event.Key { code, mods, kind, .. } = ev else { return .Stay }
@@ -88,15 +89,37 @@ priv fn scroll_by(mut a: App, rows: u64, w: u16, h: u16) {
     if a.scroll == most && a.s.online { let i: u64 = a.s.active; let _ = a.s.ask_older(i) }
 }
 
+/// The sign-in code as the server takes it. People type "123 456".
+fn Form.typed_code(f: Form) -> str { if f.code_wanted { f.code.text().replace(" ", "") } else { "" } }
+
+/// Keeps what's needed for another try after one ended. The password was right if it's only the code that's missing.
+fn App.start_over(mut a: App) {
+    // The next try starts clean but says why this one ended.
+    let why: str = a.s.problem.clone()
+    a.form.busy = false
+    a.form.code_wanted = a.s.code_wanted
+    a.form.code.clear()
+    if !a.form.code_wanted { a.form.password.clear() }
+    a.form.field = if a.form.code_wanted { 2 } else { 1 }
+    a.s = pal.State.new()
+    a.s.problem = why
+}
+
 priv fn form_key(mut a: App, key: tui.KeyEvent) -> Act {
     if key.code == terminal.KEY_TAB || key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN {
-        a.form.field = 1 - a.form.field
+        let n: u64 = if a.form.code_wanted { 3 } else { 2 }
+        let back: bool = key.code == terminal.KEY_UP || (key.mods & terminal.MOD_SHIFT) != 0
+        a.form.field = (a.form.field + if back { n - 1 } else { 1 }) % n
         return .Stay
     }
-    let did = if a.form.field == 0 { a.form.name.handle_key(key) } else { a.form.password.handle_key(key) }
+    let was: str = a.form.name.text()
+    let did = if a.form.field == 0 { a.form.name.handle_key(key) } else if a.form.field == 1 { a.form.password.handle_key(key) } else { a.form.code.handle_key(key) }
+    // The code was for the other account.
+    if a.form.name.text() != was { a.form.code_wanted = false; a.form.code.clear() }
     if !(did is .Submit) { return .Stay }
     if a.form.name.is_empty() { a.form.field = 0; return .Stay }
     if a.form.password.is_empty() { a.form.field = 1; return .Stay }
+    if a.form.code_wanted && a.form.typed_code().len() == 0 { a.form.field = 2; return .Stay }
     .Connect
 }
 
@@ -149,6 +172,9 @@ priv fn wait(mut sc: Screen, mut a: App, fd: i32, max_ns: i64) -> (Act, bool)
     (act, (ready & terminal.WAIT_EXTRA) != 0)
 }
 
+/// Someone who pressed a key this recently is taken to be there.
+priv const THERE_MS: u64 = 60000
+
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 /// 0 to 1000, to spread tries out.
@@ -184,6 +210,8 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
         a.s.now = now_ms()
         a.tell_typing()
         a.s.quiet(if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 })
+        // Whoever pressed a key lately has read what's on screen.
+        if a.s.online && a.scroll == 0 && a.s.now < a.touched_at + THERE_MS { let i: u64 = a.s.active; a.s.read_to_end(i) }
         if a.remember() { pal.save_settings(a.kept) }
         let _ = a.s.fade()
         if readable {
@@ -272,7 +300,9 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
         let first = dial(mut sc, mut a, target)
         if move first is .Some(conn) {
             let secret: str = a.form.password.text()
-            a.s.sign_on(a.form.name.text(), secret)
+            let who: str = a.form.name.text()
+            let token: str = pal.token_for(who.trim(), "${target.host}:${target.port}")
+            a.s.sign_on(who, secret, .None, a.form.typed_code(), token)
             loop (c: pal.Conn = conn) {
                 if session(mut sc, mut a, move c) { return }
                 if !a.s.cut() || a.s.problem.len() > 0 { break }
@@ -282,13 +312,7 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
                 continue(next)
             }
         }
-        a.form.busy = false
-        // The next try starts clean but says why this one ended.
-        let why: str = a.s.problem.clone()
-        a.s = pal.State.new()
-        a.s.problem = why
-        a.form.password.clear()
-        a.form.field = 1
+        a.start_over()
     }
 }
 

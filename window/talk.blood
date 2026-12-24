@@ -80,7 +80,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.PageDown, ui.Mods {}, .Scroll(talk.id, -talk.log_h * 0.9))
 }
 
-/// The strip over an IM, with buttons for the encryption and their profile. A right-click has the rest.
+/// The strip over an IM, with buttons for the encryption, their profile and the rest, which a right-click has too.
 priv fn im_header(a: App, p: Pen, chat: pal.Chat, lock: pal.Lock, id: u64, mut v: ui.View<Msg>) {
     let title: str = chat.title.clone()
     let under: str = "Not on your buddy list"
@@ -88,11 +88,14 @@ priv fn im_header(a: App, p: Pen, chat: pal.Chat, lock: pal.Lock, id: u64, mut v
         let who = a.s.buddies[b]
         if who.number is .Some(n) { title = "${who.name}  #$n" }
         under = standing(who, a.s.now)
+        if who.warning is .Some(w) { under = "$under · Warning: $w%" }
     }
     if a.s.is_blocked(chat.title) { under = "Blocked" }
     let round = v.style(ui.Style { radius: 5.0, hover_bg: .Some(sheer(WHITE, 0.2)) })
+    let menu = Popup { win: p.win, of: Subject.Person(chat.title.clone()), x: v.width(), y: 36.0 }
     v.stack("head", ui.Box { h: .Fixed(42.0) }) { mut v =>
-        header(a, p, mut v, title, under)
+        let room: f32 = v.width() - 100.0
+        header(a, p, mut v, title, cut(under, 10.0, REGULAR, room))
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             if !(lock is .Unknown) {
                 v.row("lock", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
@@ -103,6 +106,10 @@ priv fn im_header(a: App, p: Pen, chat: pal.Chat, lock: pal.Lock, id: u64, mut v
             v.row("info", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
                 v.on_click(.Info(chat.title.clone()))
                 icon(p, mut v, "i", .Info, hue(WHITE))
+            }
+            v.row("more", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                v.on_click(.Pop(menu.clone()))
+                icon(p, mut v, "i", .More, hue(WHITE))
             }
         }
     }
@@ -138,7 +145,7 @@ priv fn lock_card(a: App, p: Pen, c: u64, id: u64, wide: f32, mut v: ui.View<Msg
 }
 
 /// Small print, wrapped to `wide`.
-priv fn note_of(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, look: ui.StyleId, wide: f32) {
+pub fn note_of(a: App, p: Pen, mut v: ui.View<Msg>, key: str, text: str, look: ui.StyleId, wide: f32) {
     let rows: Vec<Row> = wrap(a.book, text, 11.0, REGULAR, wide, 0.0)
     v.col(key, ui.Box {}) { mut v =>
         for r in 0..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(14.0), align: .Center }) { mut v => put_pieces(a, p, mut v, rows[r].pieces, 11.0, look) } }
@@ -180,31 +187,43 @@ priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<
     let does: Option<str> = if note || buzz { .None } else { pal.action_in(l.text) }
     let (size, face, color): (f32, u8, u32) = if note { (11.0, ITALIC, p.look.muted) } else if buzz { (14.0, BOLD, RED) } else if does is .Some(_) { (13.0, ITALIC, EMOTE) } else { (13.0, REGULAR, p.look.ink) }
     let name: str = if note || buzz || does is .Some(_) { "" } else if l.kind is .Auto { l.from.clone() } else { "${l.from}:" }
-    let text: str = if note { l.text.clone() } else if buzz { "${l.from}: ${l.text}" } else if does is .Some(d) { "* ${l.from} ${smile(d)}" } else { smile(l.text) }
+    let plain = Ink { size, face, color }
+    let inks: Vec<Ink> = [plain.clone()]
+    let runs: Vec<(str, u64)> = []
+    if note { runs.push((l.text.clone(), 0)) } else if buzz { runs.push(("${l.from}: ${l.text}", 0)) } else {
+        let style: Option<pal.TextStyle> = if does is .Some(_) { runs.push(("* ${l.from} ", 0)); pal.cut_style(l.style, l.text, 4) } else { l.style.clone() }
+        inked(pal.bits(does ?? l.text, style, p.look.page, p.look.ink), plain, p.look.link, mut runs, mut inks)
+    }
     let auto: str = if l.kind is .Auto { "<AUTO-RESPONSE>:" } else { "" }
     let lead: f32 = width_of(name, 13.0, BOLD) + if name.len() > 0 { 4.0 } else { 0.0 } + if auto.len() > 0 { width_of(auto, 10.0, BOLD) + 4.0 } else { 0.0 }
-    let rows: Vec<Row> = wrap(a.book, text, size, face, std.num.max(wide - time_w - 22.0, 80.0), lead)
+    let rows: Vec<Row> = wrap_inked(a.book, runs, inks, std.num.max(wide - time_w - 22.0, 80.0), lead)
     let stamp = v.style(type_style(10.0, REGULAR, hue(p.look.faint)))
     let from = v.style(type_style(13.0, BOLD, hue(if l.kind is .Mine { p.look.mine } else { p.look.theirs })))
     let robot = v.style(type_style(10.0, BOLD, hue(p.look.muted)))
-    let words = v.style(type_style(size, face, hue(color)))
-    let h: f32 = if note { 15.0 } else { 17.0 }
+    let least: f32 = if note { 15.0 } else { 17.0 }
     v.row_ix(i, ui.Box { pad: ui.Insets.xy(8.0, 1.5) }) { mut v =>
-        v.row("when", ui.Box { w: .Fixed(time_w), h: .Fixed(h), align: .Center }) { mut v => v.text("t", time, stamp) }
+        v.row("when", ui.Box { w: .Fixed(time_w), h: .Fixed(row_h(rows[0], inks, least)), align: .Center }) { mut v => v.text("t", time, stamp) }
         v.col("what", ui.Box {}) { mut v =>
             for r in 0..rows.len() {
-                v.row_ix(r, ui.Box { h: .Fixed(h), align: .Center }) { mut v =>
+                v.row_ix(r, ui.Box { h: .Fixed(row_h(rows[r], inks, least)), align: .Center }) { mut v =>
                     if r == 0 && name.len() > 0 {
                         v.text("from", name, from)
                         v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
                         if auto.len() > 0 { v.text("auto", auto, robot); v.spacer("gap2", .Fixed(4.0), .Fixed(1.0)) }
                     }
-                    put_pieces(a, p, mut v, rows[r].pieces, size, words)
+                    put_inked(a, p, mut v, rows[r].pieces, inks)
                 }
             }
             if l.late { v.row("late", ui.Box { h: .Fixed(13.0), align: .Center }) { mut v => v.text("t", pal.LATE, stamp) } }
         }
     }
+}
+
+/// A row's height: enough for the largest text on it.
+priv fn row_h(r: Row, inks: Vec<Ink>, least: f32) -> f32 {
+    let h: f32 = least
+    for p in r.pieces { h = std.num.max(h, (inks[p.ink].size * 1.3).round()) }
+    h
 }
 
 // ── who's here ──────────────────────────────────────────────────────────────────────────────
@@ -320,16 +339,18 @@ priv fn person(a: App, p: Pen, who: pal.Person, mut v: ui.View<Msg>) {
 priv fn balloon(a: App, p: Pen, who: pal.Person, most: f32, mut v: ui.View<Msg>) {
     let shout: bool = who.balloon is .Shout
     let face: u8 = if shout { BOLD } else { REGULAR }
-    let text: str = if pal.action_in(who.said) is .Some(d) { "_${d}_" } else { who.said.clone() }
-    let rows: Vec<Row> = wrap(a.book, smile(text), 12.0, face, most - 20.0, 0.0)
+    let does: Option<str> = pal.action_in(who.said)
+    let inks: Vec<Ink> = []
+    let runs: Vec<(str, u64)> = []
+    inked(pal.bits(does ?? who.said, .None, WHITE, 0), Ink { size: 12.0, face: if does is .Some(_) { ITALIC } else { face }, color: 0 }, 0x0A60D8, mut runs, mut inks)
+    let rows: Vec<Row> = wrap_inked(a.book, runs, inks, most - 20.0, 0.0)
     let widest: f32 = 0.0
     for r in rows { widest = std.num.max(widest, r.w) }
     let radius: f32 = if who.balloon is .Sticky { 2.0 } else if who.balloon is .Think { 14.0 } else { 10.0 }
     let look = v.style(ui.Style { bg: .Some(hue(if who.balloon is .Sticky { 0xFFF299 } else { WHITE })), border: .Some(hue(0)), border_w: if shout { 2.0 } else { 1.0 }, radius })
-    let ink = v.style(type_style(12.0, face, hue(0)))
     v.col("balloon", ui.Box { w: .Fixed(widest + 18.0), pad: ui.Insets.xy(8.0, 5.0), style: look }) { mut v =>
         for r in 0..std.num.min(rows.len(), 4) {
-            v.row_ix(r, ui.Box { h: .Fixed(15.0), align: .Center }) { mut v => put_pieces(a, p, mut v, rows[r].pieces, 12.0, ink) }
+            v.row_ix(r, ui.Box { h: .Fixed(15.0), align: .Center }) { mut v => put_inked(a, p, mut v, rows[r].pieces, inks) }
         }
     }
     if who.balloon is .Think {

@@ -60,7 +60,8 @@ pub fn State.come_back(mut s: State, password: str) {
     s.outbox.clear()
     s.heard()
     let me: str = "${s.number}"
-    s.sign_on(me, password)
+    let token: str = s.token.clone()
+    s.sign_on(me, password, .None, "", token)
 }
 
 /// Something came from the server, so the connection works.
@@ -100,9 +101,9 @@ fn give_up_waiting(mut s: State) {
             .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
             .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
-            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) => on_fault(mut s, late, why),
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } => on_fault(mut s, late, why),
             .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
-            .Quiet | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
+            .Quiet | .Hushed | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
         }
     }
     sealed_dropped(mut s)
@@ -120,7 +121,7 @@ fn refuse(mut s: State, message: str, why: Pending) {
         if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         return
     }
-    for m in ["typing", "groupChatTyping", "markGroupChatRead", "getStats", "setStatus", "move", "ackOffline", "ackEncrypted", "signOff"] { if m == message { return } }
+    for m in ["typing", "groupChatTyping", "markGroupChatRead", "markRead", "getStats", "setStatus", "move", "ackOffline", "ackEncrypted", "signOff"] { if m == message { return } }
     on_fault(mut s, Refusal { message: NOT_CONNECTED, code: "notConnected" }, why)
 }
 
@@ -128,8 +129,10 @@ fn refuse(mut s: State, message: str, why: Pending) {
 fn returned(mut s: State) {
     s.lost = .None
     note_in(mut s, 0, "Back online.")
-    if s.away is .Some(m) { let message: str = m.clone(); send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet) }
-    else if s.idle { send(mut s, "setStatus", std.json.encode(SetStatus { status: "idle" }), .Quiet) }
+    // One of our other devices may have come back from it meanwhile. The server says so next.
+    if s.can_seats { s.was_away = s.away.clone(); s.unseat() }
+    else if s.away is .Some(m) { let message: str = m.clone(); send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet) }
+    if s.idle && s.away is .None { send(mut s, "setStatus", std.json.encode(SetStatus { status: "idle" }), .Quiet) }
     for i in 1..s.chats.len() {
         s.chats[i].group.loaded = false
         if !(s.chats[i].kind is .Room) { continue }
@@ -153,21 +156,28 @@ fn own_up(mut s: State, why: str) {
 /// Adds a line to the IM with `who` where its time belongs, among what came since.
 fn slot_in(mut s: State, who: str, move line: ChatLine) {
     let i: u64 = open_chat(mut s, .Im, who)
-    let theirs: bool = line.kind is .Theirs
+    let theirs: bool = line.kind is .Theirs && line.at > s.chats[i].read
     if file_line(mut s, i, move line) && theirs { is_news(mut s, i) }
 }
 
 /// Files the IMs we missed, ours included, and asks for the rest if there are more.
 fn catch_up(mut s: State, h: History) {
     let before: u64 = s.im_at
+    // What another device showed and we answered or read there isn't news.
+    for r in h.reads {
+        // Only where there's something to read: a mark alone doesn't make a conversation.
+        if s.find_chat(.Im, r.with) is .None && !h.messages.view_of().any(|m| same_name(m.from, r.with)) { continue }
+        let i: u64 = open_chat(mut s, .Im, r.with)
+        s.chats[i].read = std.num.max(s.chats[i].read, r.through)
+    }
     for m in h.messages {
         s.im_at = std.num.max(s.im_at, m.at)
         if !s.seen.insert(m.id.clone()) { continue }
-        if m.from_number != s.number { slot_in(mut s, m.from, ChatLine { kind: .Theirs, from: m.from.clone(), text: m.text.clone(), at: m.at }); continue }
+        if m.from_number != s.number { slot_in(mut s, m.from, ChatLine { kind: .Theirs, from: m.from.clone(), text: m.text.clone(), at: m.at, style: tidy(m.text, m.style) }); continue }
         let at: Option<u64> = for u in 0..s.unsure.len() { if same_name(s.unsure[u].chat, m.to) && s.unsure[u].text == m.text { break .Some(u) } } else { .None }
         if at is .Some(u) { let _ = s.unsure.try_remove(u) }
         let me: str = s.me.clone()
-        slot_in(mut s, m.to, ChatLine { kind: .Mine, from: me, text: m.text.clone(), at: m.at })
+        slot_in(mut s, m.to, ChatLine { kind: .Mine, from: me, text: m.text.clone(), at: m.at, style: tidy(m.text, m.style) })
     }
     if h.more && s.im_at > before { ask_missed(mut s) } else { own_up(mut s, "the connection dropped.") }
 }

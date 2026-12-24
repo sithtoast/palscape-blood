@@ -1,0 +1,180 @@
+/// Sign-in codes, devices, warnings, reports, links, styles and sounds in the windows.
+namespace palscape.window
+
+priv fn hear(mut a: App, line: str) fails { std.json.Bad } { a.s.apply(pal.decode(line)?) }
+priv fn tap(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, m, mut cmds) }
+
+/// On a server with all of it, with an IM from amy open.
+priv fn with_amy() -> (App, u64) fails { std.json.Bad } {
+    let a = online()
+    a.s.number = 7
+    a.s.can_seats = true
+    a.s.can_warn = true
+    a.s.can_report = true
+    a.s.now = 1790000001000
+    hear(mut a, "{\"im\":{\"from\":\"amy\",\"text\":\"hi *there* see https://x.example/a\",\"id\":\"1\",\"at\":1790000000500}}")?
+    let id: u64 = im(mut a, "amy")
+    (a, id)
+}
+
+test "an account with sign-in codes asks for one, and keeps the password" {
+    let a = signed_off("n00b")
+    a.password.set("hunter22")
+    a.s.sign_on("n00b", "hunter22")
+    hear(mut a, "{\"re\":1,\"signOnFailed\":{\"reason\":\"Enter the code from your authenticator app.\",\"code\":\"codeNeeded\"}}")?
+    start_over(mut a)
+    assert a.code_wanted && a.password.value == "hunter22" && a.s.problem.contains("authenticator")
+    let _ = drawn(.Main, a)
+    tap(mut a, .SignOn)
+    assert a.stage == .SignedOff
+    a.code.set("123 456")
+    tap(mut a, .SignOn)
+    assert a.stage == .Asked && a.typed_code() == "123456"
+    // Another account may not have one.
+    a.stage = .SignedOff
+    tap(mut a, .NameEdit(typed(a.name, "x")))
+    assert !a.code_wanted && a.code.value == ""
+}
+
+test "a sheet about someone draws in every window, and Escape's message closes it" {
+    let (a, id) = with_amy()?
+    hear(mut a, "{\"devices\":{\"list\":[{\"id\":\"a\",\"client\":\"Palscape 0.71.7\",\"platform\":\"macOS 26\",\"since\":1789999000000,\"country\":\"CA\"},{\"id\":\"b\",\"current\":true,\"since\":1790000000000}]}}")?
+    for what in [Ask.Devices, Ask.Warn, Ask.Report, Ask.Link] {
+        for win in [Win.Main, Win.Chat(id)] {
+            a.link = "https://x.example/a"
+            a.ask_win = win
+            tap(mut a, .About(what, "amy"))
+            a.ask_win = win
+            let _ = drawn(win, a)
+            assert a.ask == .Some(what)
+            tap(mut a, .Menu(false))
+            assert a.ask is .None
+        }
+    }
+}
+
+test "warning from the menu" {
+    let (a, _) = with_amy()?
+    a.s.outbox.clear()
+    tap(mut a, .About(.Warn, "amy"))
+    tap(mut a, .Warn(true))
+    assert a.ask is .None && a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"warn\":{\"name\":\"amy\",\"anonymous\":true}")
+}
+
+test "a report sends what it shows, waits for the server, and blocks if asked" {
+    let (a, id) = with_amy()?
+    a.s.outbox.clear()
+    tap(mut a, .About(.Report, "amy"))
+    assert a.report.chat == id && a.proofs().len() == 1
+    tap(mut a, .Reason(1))
+    tap(mut a, .AlsoBlock(true))
+    tap(mut a, .FileIt)
+    tap(mut a, .FileIt)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"reason\":\"harassment\"") && a.s.outbox[0].contains("hi *there*")
+    also_block(mut a)
+    assert a.s.outbox.len() == 1 && !a.reported()
+    hear(mut a, "{\"re\":${a.s.next_id - 1},\"ok\":{}}")?
+    also_block(mut a)
+    also_block(mut a)
+    assert a.reported() && a.s.outbox.len() == 2 && a.s.outbox[1].contains("amy")
+    // Without the messages.
+    tap(mut a, .About(.Report, "amy"))
+    assert !a.reported()
+    tap(mut a, .Along(false))
+    tap(mut a, .FileIt)
+    assert !a.s.outbox[2].contains("evidence")
+}
+
+test "a link asks first, unless it's the server's own" {
+    let (a, id) = with_amy()?
+    tap(mut a, .Link(.Chat(id), "https://x.example/a"))
+    assert a.browse == "" && a.ask == .Some(Ask.Link)
+    tap(mut a, .CopyLink)
+    assert a.copy == "https://x.example/a" && a.ask is .None
+    tap(mut a, .Link(.Chat(id), "https://x.example/a"))
+    tap(mut a, .OpenLink)
+    assert a.browse == "https://x.example/a"
+    a.browse = ""
+    a.server.set("pal.example")
+    tap(mut a, .Link(.Chat(id), "https://pal.example/people"))
+    assert a.browse == "https://pal.example/people" && a.ask is .None
+    a.browse = ""
+    for bad in ["http://pal.example/", "https://pal.example@evil.example/"] { tap(mut a, .Link(.Chat(id), bad.clone())); assert a.browse == "" }
+    tap(mut a, .Menu(false))
+    tap(mut a, .Link(.Chat(id), "file:///etc/passwd"))
+    assert a.ask is .None && a.browse == ""
+}
+
+test "a device that signs on shows until someone looks" {
+    let (a, id) = with_amy()?
+    hear(mut a, "{\"devices\":{\"list\":[{\"id\":\"b\",\"current\":true}]}}")?
+    hear(mut a, "{\"devices\":{\"list\":[{\"id\":\"b\",\"current\":true},{\"id\":\"c\",\"client\":\"Palscape Web\"}]}}")?
+    assert a.s.newcomer is .Some(_)
+    let _ = drawn(.Main, a)
+    // Even with a menu up over the IM, the sheet is the buddy list's.
+    tap(mut a, .Pop(Popup { win: .Chat(id), of: .Person("amy"), x: 1.0, y: 1.0 }))
+    tap(mut a, .Ask(.Devices))
+    assert a.s.newcomer is .None && a.ask == .Some(Ask.Devices) && a.ask_win == .Main
+    a.s.outbox.clear()
+    tap(mut a, .Eject("c"))
+    assert a.s.outbox[0].contains("\"signOffDevice\":{\"device\":\"c\"}")
+}
+
+test "styled words wrap in their own inks, and lose nothing" {
+    let b = Book.parse([])
+    let plain = Ink { size: 13.0, face: REGULAR, color: 0 }
+    let inks: Vec<Ink> = [plain.clone()]
+    let runs: Vec<(str, u64)> = []
+    let style = pal.tidy("so BIG and *bold*er :) www.x.example", .Some(pal.TextStyle { spans: .Some([pal.Span { from: 3, to: 6, size: .Some("huge"), back: .Some("#ffff00") }]) }))
+    inked(pal.bits("so BIG and *bold* :) www.x.example", style, 0xFFFFFF, 0), plain, 0x0A60D8, mut runs, mut inks)
+    let rows = wrap_inked(b, runs, inks, 130.0, 20.0)
+    let text: str = ""
+    let big: f32 = 0.0
+    let to: str = ""
+    for r in rows {
+        assert r.w <= 130.0
+        if text.len() > 0 { text.push(" ") }
+        for p in r.pieces {
+            text.push(p.text)
+            let k = inks[p.ink]
+            big = std.num.max(big, k.size)
+            if p.text.trim() == "bold" { assert k.face == BOLD }
+            if p.text.trim() == "BIG" { assert k.size > 23.0 && k.back == .Some(0xFFFF00) }
+            if k.link.len() > 0 { to = k.link.clone(); assert k.under }
+        }
+    }
+    assert text == "so BIG and bold 🙂 www.x.example" && big > 23.0 && to == "https://www.x.example"
+}
+
+test "every sound is a proper WAV file, and none is loud enough to clip" {
+    for pack in ["chiptune", "soft"] {
+        for c in [pal.Cue.DoorOpen, pal.Cue.DoorClose, pal.Cue.First, pal.Cue.Message, pal.Cue.Sent, pal.Cue.Buzz, pal.Cue.SignOn, pal.Cue.SignOff, pal.Cue.Group, pal.Cue.Alert] {
+            let (notes, w, loud) = notes_of(pack, c)
+            let b = wav_of(notes, w, loud)
+            assert b[0] == 'R' && b[8] == 'W' && b[36] == 'd'
+            let said: u64 = b[40].to_u64() + b[41].to_u64() * 256 + b[42].to_u64() * 65536
+            assert said + 44 == b.len() && said > 1000
+            let most: i64 = 0
+            let i: u64 = 44
+            while i + 1 < b.len() {
+                let v: i64 = b[i].to_i64() + b[i + 1].to_i64() * 256
+                if v > 32767 { v = 65536 - v }
+                most = std.num.max(most, v)
+                i += 2
+            }
+            assert most > 1500 && most < 16000
+        }
+    }
+    assert wave_at(.Sine, 0.25) > 0.99 && wave_at(.Sine, 0.75) < -0.99 && wave_at(.Triangle, 0.5) == 1.0
+}
+
+test "each menu that's new has what it should" {
+    let (a, _) = with_amy()?
+    assert items(a, Subject.Buddy("amy")).view_of().any(|i| i.text == "Warn…" && i.on)
+    assert items(a, Subject.Person("amy")).view_of().any(|i| i.text == "Report…" && i.on)
+    assert items(a, Subject.Reason).len() == 5
+    tap(mut a, .Sounds("soft"))
+    assert a.kept.sounds == "soft" && !items(a, Subject.Sounds)[1].on && a.s.cues.len() == 1
+    a.s.can_warn = false
+    assert !items(a, Subject.Buddy("amy")).view_of().any(|i| i.text == "Warn…" && i.on)
+}

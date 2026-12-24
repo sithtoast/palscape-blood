@@ -10,6 +10,8 @@ pub struct Settings {
     encrypt: bool = true,
     dark: bool = false,
     @std.Json(rename: "idleMinutes") idle_after: u64 = IDLE_AFTER,
+    /// The window client's sounds: "chiptune", "soft" or "off".
+    sounds: str = "chiptune",
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.

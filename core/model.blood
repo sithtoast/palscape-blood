@@ -10,7 +10,7 @@ pub enum LineKind { Mine, Theirs, Auto, Buzz, Note }
 
 /// A group chat's lines keep the server's id and order. A note there takes the order of the line before it.
 /// `late` marks an IM that waited for us to sign on.
-pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0, late: bool = false }
+pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0, late: bool = false, style: Option<TextStyle> = .None, proof: Option<Proof> = .None }
 
 /// Said under a late one.
 pub const LATE: str = "Sent while you were offline"
@@ -48,6 +48,8 @@ pub struct Chat {
     past: Past = Past {},
     /// When they last buzzed us, or 0.
     buzzed_at: u64 = 0,
+    /// An IM conversation has been read up to then, here or on another device.
+    read: u64 = 0,
 }
 
 /// Someone typing, and when they last said so.
@@ -153,6 +155,13 @@ pub enum Pending {
     Forget,
     /// Taking another device off it, by name.
     Oust(str),
+    /// Signing another device off, by name.
+    Eject(str),
+    Warn { name: str },
+    /// `tell` answers in notes, for a typed command.
+    Report { name: str, tell: bool },
+    /// Nobody needs to know if it didn't work.
+    Hushed,
     Quiet,
 }
 
@@ -235,6 +244,27 @@ pub struct State {
     /// How many times anyone buzzed us, ever.
     buzzes: u64 = 0,
     sealing: Sealing = Sealing {},
+    /// The account wants a sign-in code too.
+    code_wanted: bool = false,
+    /// What the server gave this computer so it needs none, and whether that's still to be saved.
+    token: str = "",
+    token_due: bool = false,
+    /// Whether the server says where else we're signed on, and has warnings and reports.
+    can_seats: bool = false,
+    can_warn: bool = false,
+    can_report: bool = false,
+    seats: Vec<Seat> = [],
+    /// Devices that went away, and until when they may come back without a word.
+    gone: Vec<(str, u64)> = [],
+    /// One that just signed on, until someone has looked.
+    newcomer: Option<Seat> = .None,
+    /// The away message from before the connection dropped.
+    was_away: Option<str> = .None,
+    /// Our own warning level, in percent.
+    warning: u64 = 0,
+    filing: Filing = Filing {},
+    /// What happened that has a sound, oldest first. Each is there once.
+    cues: Vec<Cue> = [],
 }
 
 pub fn State.new() -> State {
@@ -257,10 +287,12 @@ priv fn send(mut s: State, message: str, body: str, move why: Pending) {
 }
 
 /// Queues the sign-on. It's the first request on a connection.
-pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str> = .None) {
+/// `code` is a sign-in code, and `token` what's kept instead of one.
+pub fn State.sign_on(mut s: State, name: str, password: str, avatar: Option<str> = .None, code: str = "", token: str = "") {
     let id: u64 = take_id(mut s)
     s.pending.insert(id, .Quiet)
-    s.outbox.push(sign_on_line(id, name, password, avatar, s.device, s.sealing.able))
+    s.token = token.clone()
+    s.outbox.push(sign_on_line(id, name, password, avatar, s.device, s.sealing.able, code, token))
 }
 
 /// Adds a note to conversation `i`.
@@ -275,6 +307,8 @@ pub fn State.note(mut s: State, move text: str) { let i: u64 = s.active; note_in
 
 priv fn add_line(mut s: State, i: u64, move line: ChatLine) {
     let counts: bool = line.kind is .Theirs | .Auto | .Buzz
+    // Whoever answers has read what's there.
+    if line.kind is .Mine { s.chats[i].unread = 0; s.chats[i].read = std.num.max(s.chats[i].read, line.at) }
     if s.chats[i].lines.len() >= MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
     s.chats[i].lines.push(move line)
     if counts { is_news(mut s, i) }
@@ -344,18 +378,23 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_buzz = w.capabilities.contains("buzz")
             s.can_custom = w.capabilities.contains("customStatus")
             s.can_hide = w.capabilities.contains("invisible")
+            s.can_seats = w.capabilities.contains("devices")
+            s.can_warn = w.capabilities.contains("warnings")
+            s.can_report = w.capabilities.contains("safety")
+            s.warning = 0
             // The server says so next if we still have or do these.
             s.custom = .None
             s.invisible = false
             s.visible_to = []
             sealed_welcome(mut s, w)
             if s.cut() { returned(mut s); return }
+            cue(mut s, .SignOn)
             s.im_at = s.now
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
             if w.motd.len() > 0 { note_in(mut s, 0, w.motd.clone()) }
             note_in(mut s, 0, "Type /help for commands.")
         },
-        .SignOnFailed(r) => { s.online = false; s.problem = r.reason.clone() },
+        .SignOnFailed(r) => { s.online = false; s.problem = r.reason.clone(); s.code_wanted = r.code == "codeNeeded" || r.code == "badCode" },
         .Fault(e) => on_fault(mut s, e, why),
         .Buddies(list) => { s.buddies = list; sort_buddies(mut s) },
         .Presence(p) => on_presence(mut s, move p),
@@ -403,7 +442,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
                     s.chats[i].people[p].said_at = s.now
                 }
             }
-            add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text, at: m.at })
+            let style: Option<TextStyle> = cut_style(tidy(m.text, m.style), m.text, m.text.len() - text.len())
+            add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text, at: m.at, style })
         },
         .Moved(m) => if s.find_chat(.Room, m.room) is .Some(i) {
             for p in 0..s.chats[i].people.len() {
@@ -425,6 +465,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.im_at = std.num.max(s.im_at, r.at)
             if r.id.len() > 0 { let _ = s.seen.insert(r.id.clone()) }
             add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+            cue(mut s, .Sent)
             if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
         },
         .Profile(p) => match why {
@@ -447,6 +488,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Requests(list) => {
             for r in list {
                 if s.requests.view_of().any(|q| q.number == r.number) { continue }
+                cue(mut s, .Message)
                 note_in(mut s, 0, "${r.name} (#${r.number}) would like to add you to their buddy list. /allow ${r.name} or /deny ${r.name}")
             }
             s.requests = list
@@ -490,7 +532,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.chats[i].group.last_at = l.at
             if news && l.kind == "message" && l.from_number != .Some(s.number) {
                 heard_typing(mut s, i, l.from, false)
-                if !s.chats[i].group.muted { s.chats[i].heard += 1 }
+                if !s.chats[i].group.muted { s.chats[i].heard += 1; cue(mut s, .Group) }
                 if i != s.active { s.chats[i].unread += 1 }
             }
             if i == s.active { s.look_at(i) }
@@ -533,6 +575,11 @@ pub fn State.apply(mut s: State, move f: Frame) {
         } else if why is .Forget {
             s.sealing.erase = true
             s.sealing.work = true
+        } else if why is .Eject(name) {
+            s.note("$name is signed off.")
+        } else if why is .Report { name, tell } {
+            s.filing = Filing { filed: s.filing.filed + 1 }
+            if tell { s.note("Thanks. The Palscape operators will take a look at $name.") }
         } else if why is .Leave { room } {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         } else if why is .Buzz { chat } {
@@ -547,6 +594,14 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .DevicesChanged(d) => on_devices_changed(mut s, d),
         .Sealed(list, live) => on_sealed(mut s, list, live),
         .Host(h) => s.sealing.host = h.name.clone(),
+        .Remembered(token) => { s.token = token; s.token_due = true },
+        .Seats(list) => on_seats(mut s, list),
+        .SentElsewhere(m) => on_sent_elsewhere(mut s, m),
+        .Read(r) => on_read(mut s, r.with, r.through),
+        .Mine(p) => on_mine(mut s, p),
+        .WarnSent(w) => about(mut s, w.name, "You warned ${w.name}. Their warning level is now ${w.level}%."),
+        .Warned(w) => on_warned(mut s, w),
+        .Level(n) => s.warning = n,
         .Unknown(_) => (),
     }
 }
@@ -598,6 +653,10 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Keys { who } => on_keys_fault(mut s, who, e),
         .Sealed { to, text, .. } => on_letter_fault(mut s, to, text, e),
         .Missed => own_up(mut s, "the connection dropped, so it may not have arrived."),
+        .Warn { name } => about(mut s, name, e.message.clone()),
+        .Report { tell, .. } => if tell { s.note(e.message.clone()) } else { s.filing.busy = false; s.filing.trouble = e.message.clone() },
+        .Eject(name) => { s.alert = "$name is still signed on: ${e.message}"; s.note(s.alert.clone()) },
+        .Hushed => (),
         // Not in it any more, so there's nothing to wait for.
         .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
         _ => {
@@ -614,7 +673,8 @@ priv fn on_im(mut s: State, m: Im, late: bool) {
     let i: u64 = open_chat(mut s, .Im, m.from)
     heard_typing(mut s, i, m.from, false)
     let kind: LineKind = if m.auto_response == .Some(true) { .Auto } else { .Theirs }
-    add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at, late })
+    cue_im(mut s, i)
+    add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text: m.text.clone(), at: m.at, late, style: tidy(m.text, m.style) })
 }
 
 priv fn on_presence(mut s: State, move p: Presence) {
@@ -622,6 +682,8 @@ priv fn on_presence(mut s: State, move p: Presence) {
         if same_name(s.buddies[i].name, p.name) { break .Some(i) }
     } else { .None }
     let was: str = match at { .Some(i) => s.buddies[i].status.clone(), .None => "" }
+    if was == "offline" && p.status != "offline" { cue(mut s, .DoorOpen) }
+    if was.len() > 0 && was != "offline" && p.status == "offline" { cue(mut s, .DoorClose) }
     if s.find_chat(.Im, p.name) is .Some(c) {
         if was == "offline" && p.status != "offline" { note_in(mut s, c, "${p.name} signed on.") }
         if was.len() > 0 && was != "offline" && p.status == "offline" { note_in(mut s, c, "${p.name} signed off.") }
@@ -802,7 +864,7 @@ priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
     }
     let at: u64 = s.chats[i].lines.len()
     while at > 0 && s.chats[i].lines[at - 1].seq > l.seq { at -= 1 }
-    let line = ChatLine { kind, from: if message { l.from.clone() } else { "" }, text, at: l.at, mid: l.id.clone(), seq: l.seq }
+    let line = ChatLine { kind, from: if message { l.from.clone() } else { "" }, text, at: l.at, mid: l.id.clone(), seq: l.seq, style: if message { tidy(l.text, l.style) } else { .None } }
     // `at` is never past the end.
     try { s.chats[i].lines.insert(at, line)? } catch { std.NotFound => return false }
     if s.chats[i].lines.len() > MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
@@ -1032,7 +1094,7 @@ priv fn on_renamed(mut s: State, r: Renamed, why: Pending) {
         s.infos[i].name = r.to.clone()
         if s.infos[i].profile is .Some(p) { s.infos[i].profile = .Some(Profile { name: r.to.clone(), ..p.clone() }) }
     }
-    if mine { s.me = r.to.clone() }
+    if mine { s.me = r.to.clone(); if s.token.len() > 0 { s.token_due = true } }
     let taken: bool = news && s.find_chat(.Im, r.to) is .Some(_)
     for c in 1..s.chats.len() {
         if s.chats[c].kind is .Im && same_name(s.chats[c].title, r.from) && !taken {
@@ -1190,7 +1252,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) { return }
+    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1221,7 +1283,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 21] = [
+priv const HELP: [str; 23] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room  /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1232,6 +1294,8 @@ priv const HELP: [str; 21] = [
     "/move NAME to GROUP   put a buddy in another group",
     "/safety NAME  whether your IMs are encrypted, and the number to compare",
     "/forget       take this computer off your account",
+    "/devices      where you're signed on    /devices off 2   sign one off",
+    "/warn NAME    raise their warning level    /report NAME  tell the operators",
     "/info NAME    read a profile       /block NAME   /unblock NAME",
     "/profile      your own             /profile help   how to change it",
     "/rename NAME  your screen name     /avatar EMOJI   your emoji",

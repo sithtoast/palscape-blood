@@ -148,7 +148,7 @@ fn Device.seal_im(mut d: Device, me: Identity, payload: str, to: str, devices: V
 }
 
 /// Opens an IM sent to this device. Nothing changes when it can't be. A device we don't know is `NoSession`.
-fn Device.open_im(mut d: Device, me: Identity, m: SealedIm) -> Payload needs { pq.Native } fails { Snag } {
+fn Device.read_im(mut d: Device, me: Identity, m: SealedIm) -> Read needs { pq.Native } fails { Snag } {
     let e: Envelope = read_envelope(unb64(m.envelope)?)?
     let .Some(i) = d.peer_at(m.from_number, m.from_device) else { fail .NoSession }
     let them: Vec<u8> = unb64(d.peers[i].identity)?
@@ -186,11 +186,14 @@ fn Device.open_im(mut d: Device, me: Identity, m: SealedIm) -> Payload needs { p
     p
 }
 
-priv fn read_with(s: Session, me: Identity, them: Vec<u8>, e: Envelope, body: Vec<u8>, commitment: Vec<u8>) -> (Session, Payload) needs { pq.Native } fails { Snag } {
+/// An opened IM: what it says, and that as it came with the key to its commitment, in base64.
+struct Read { said: Payload, payload: str, key: str }
+
+priv fn read_with(s: Session, me: Identity, them: Vec<u8>, e: Envelope, body: Vec<u8>, commitment: Vec<u8>) -> (Session, Read) needs { pq.Native } fails { Snag } {
     let (after, key) = s.decrypt(me.public[..], them[..], e)?
-    let plain: Vec<u8> = open_body(key[..], body[..], commitment[..])?
+    let (plain, franking): (Vec<u8>, Vec<u8>) = open_franked(key[..], body[..], commitment[..])?
     let p: Payload = try { std.json.Cursor.new(plain[..]).decode<Payload>()? } catch { std.json.Bad { .. } => fail Snag.CannotDecrypt }
-    (after, p)
+    (after, Read { said: p, payload: b64(plain[..]), key: b64(franking[..]) })
 }
 
 priv fn seed_of(keys: Vec<Prekey>, id: u32) -> str fails { Snag } {

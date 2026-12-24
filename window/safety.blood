@@ -1,0 +1,149 @@
+/// Where you're signed on, warning and reporting people, and the question before a link opens
+/// (DevicesView.swift, SafetyViews.swift and LinkWarning.swift).
+namespace palscape.window
+
+/// "Report" as it stands. What's typed is in `App.answer`.
+pub struct Report {
+    /// Which of `pal.REASONS`.
+    reason: u64 = 0,
+    /// The conversation it's about, by its `pal.Chat.id`, or 0. Its last messages go along if `with` says so.
+    chat: u64 = 0,
+    with: bool = true,
+    block: bool = false,
+    /// `Filing.filed` when it opened: more than that means it has arrived.
+    filed: u64 = 0,
+}
+
+/// What would go with the report.
+pub fn App.proofs(a: App) -> Vec<pal.Evidence> { if a.chat_ix(a.report.chat) is .Some(c) { a.s.evidence(c) } else { [] } }
+
+pub fn App.reported(a: App) -> bool { a.s.filing.filed > a.report.filed }
+
+/// Whether a link's page belongs to the server we're on, so it opens without a question.
+pub fn App.ours(a: App, link: str) -> bool {
+    let (host, _) = split_server(a.server.value)
+    std.text.lower(link).starts_with("https://") && a.encrypt && pal.host_of(link) == std.text.lower(host)
+}
+
+/// The sheets for all of these.
+pub fn safety_sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
+    let wide: f32 = if what is .Devices { 252.0 } else if what is .Report { std.num.min(v.width() - 16.0, 330.0) } else { std.num.min(v.width() - 16.0, 290.0) }
+    let inside: f32 = wide - 28.0
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let tall: f32 = v.height()
+    v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        // Enter doesn't open links, warn or report: those take a click.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("card", ui.Box { w: .Fixed(wide), gap: 9.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            match what {
+                .Devices => {
+                    v.text_box("title", "Where You're Signed On", .Fill, .Hug, bold)
+                    note_of(a, p, mut v, "means", "Your buddies see you once, wherever you are. IMs and your away message reach every one of these. If you don't recognize one, sign it off and change your password.", caption, inside)
+                    devices(a, p, mut v, inside, std.num.max(tall - 200.0, 60.0))
+                    v.row("do", ui.Box { justify: .End }) { mut v => push_button(p, mut v, "yes", "Done", true, true, .Menu(false)) }
+                },
+                .Warn => {
+                    v.text_box("title", "Warn ${a.whom}?", .Fill, .Hug, bold)
+                    note_of(a, p, mut v, "means", pal.WARNING, caption, inside)
+                    v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        push_button(p, mut v, "hidden", "Warn Anonymously", true, false, .Warn(true))
+                        push_button(p, mut v, "yes", "Warn", true, false, .Warn(false))
+                    }
+                    v.row("no", ui.Box { justify: .End }) { mut v => push_button(p, mut v, "no", "Cancel", true, false, .Menu(false)) }
+                },
+                .Link => {
+                    let (title, words) = pal.link_words(a.link)
+                    v.text_box("title", cut(title, 13.0, BOLD, inside * 1.8), .Fill, .Hug, bold)
+                    note_of(a, p, mut v, "means", words, caption, inside)
+                    v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        push_button(p, mut v, "no", "Cancel", true, false, .Menu(false))
+                        push_button(p, mut v, "copy", "Copy Link", true, false, .CopyLink)
+                        push_button(p, mut v, "yes", "Open", true, false, .OpenLink)
+                    }
+                },
+                _ => if a.reported() {
+                    v.text_box("title", "Thanks. The Palscape operators will take a look.", .Fill, .Hug, bold)
+                    v.row("do", ui.Box { justify: .End }) { mut v => push_button(p, mut v, "yes", "Done", true, true, .Menu(false)) }
+                } else { report_form(a, p, mut v, inside, tall) },
+            }
+        }
+    }
+}
+
+priv fn devices(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32, most: f32) {
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let name = v.style(type_style(12.0, SEMIBOLD, hue(p.look.ink)))
+    let small = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let n: u64 = a.s.seats.len()
+    v.scroll("seats", ui.Box { h: .Fixed(std.num.min(n.to_f32() * 54.0 + 8.0, most)), pad: ui.Insets.all(4.0), style: page }) { mut v =>
+        for i in 0..n {
+            let d = a.s.seats[i]
+            let here: bool = d.here()
+            let runs: str = d.client ?? "Another device"
+            let where: Vec<str> = []
+            if d.platform is .Some(o) { where.push(o.clone()) }
+            if d.country is .Some(c) { where.push(pal.country_name(c)) }
+            let was: str = "Since ${since(d.since, a.s.now, a.zone)}${if d.background == .Some(true) { " · in the background" } else if d.idle == .Some(true) { " · idle" } else { "" }}"
+            let room: f32 = wide - 20.0 - if here { 0.0 } else { 74.0 }
+            v.row_ix(i, ui.Box { h: .Fixed(54.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                v.col("is", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("name", cut(if here { "This computer" } else { runs }, 12.0, SEMIBOLD, room), name)
+                    if where.len() > 0 { v.text("where", cut(std.text.join(where, " · "), 10.0, REGULAR, room), small) }
+                    v.text("since", cut(was, 10.0, REGULAR, room), small)
+                }
+                if !here { push_button(p, mut v, "off", "Sign Off", true, false, .Eject(d.id.clone())) }
+            }
+        }
+    }
+}
+
+/// "5:36 PM", or how long ago when that was another day.
+priv fn since(at: u64, now: u64, zone: i64) -> str { if now > at + 64800000 { pal.ago(at, now) } else { clock(at, zone) } }
+
+priv fn report_form(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32, tall: f32) {
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let label = v.style(type_style(11.0, SEMIBOLD, hue(p.look.ink)))
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let trouble = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let all: Vec<pal.Evidence> = a.proofs()
+    v.text_box("title", "Report ${a.whom}", .Fill, .Hug, bold)
+    v.text("what", "What's wrong?", label)
+    let (_, reason) = pal.REASONS[a.report.reason]
+    country_button(p, mut v, reason, wide, .Reason)
+    v.text_field("answer", "Anything else they should know? (optional)", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    if all.len() > 0 {
+        checkbox(p, mut v, "Include the last ${if all.len() == 1 { "message" } else { "${all.len()} messages" }} from here", a.report.with, .Along(!a.report.with))
+        if a.report.with {
+            v.scroll("along", ui.Box { h: .Fixed(std.num.min(std.num.max(tall - 280.0, 32.0), 84.0)), pad: ui.Insets.all(5.0), style: page }) { mut v =>
+                for i in 0..all.len() { v.col_ix(i, ui.Box {}) { mut v => note_of(a, p, mut v, "t", "${all[i].from}: ${all[i].text}", caption, wide - 14.0) } }
+            }
+            note_of(a, p, mut v, "only", "Only these messages are sent, and only to the server's operators.", caption, wide)
+        }
+    }
+    if !a.s.is_blocked(a.whom) { v.row("blocking", ui.Box {}) { mut v => checkbox(p, mut v, "Also block ${cut(a.whom, 13.0, REGULAR, wide - 100.0)}", a.report.block, .AlsoBlock(!a.report.block)) } }
+    if a.s.filing.trouble.len() > 0 { v.text_box("trouble", a.s.filing.trouble, .Fill, .Hug, trouble) }
+    v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+        push_button(p, mut v, "no", "Cancel", true, false, .Menu(false))
+        push_button(p, mut v, "yes", if a.s.filing.busy { "Sending…" } else { "Send Report" }, !a.s.filing.busy, true, .FileIt)
+    }
+}
+
+/// Up when another device signs on: which, and a way to look.
+pub fn newcomer(a: App, p: Pen, mut v: ui.View<Msg>, who: pal.Seat) {
+    let back = v.style(ui.Style { bg: .Some(sheer(ORANGE, 0.14)) })
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.ink)))
+    v.col("newcomer", ui.Box { gap: 5.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
+        let wide: f32 = v.width() - 16.0
+        note_of(a, p, mut v, "text", "Also signed on from ${who.shown()} just now. If that wasn't you, sign it off and change your password.", ink, wide)
+        v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            push_button(p, mut v, "ok", "OK", true, false, .Known)
+            push_button(p, mut v, "look", "Review…", true, true, .Ask(.Devices))
+        }
+    }
+}

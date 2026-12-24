@@ -28,7 +28,7 @@ test "Palscape's own messages open, whatever order they come in" {
         assert b64(kem_public(unb64(v.bob.signed.seed)?[..])?[..]) == v.bob.signed_public
         bob.peers.push(Peer { account: 10001, device: "alice-mac", name: "Alice's Mac", identity: v.alice })
         for i in 0..v.messages.len() {
-            let p = bob.open_im(me, v.messages[i])?
+            let p = bob.read_im(me, v.messages[i])?.said
             assert p.text == v.texts[i]
         }
         assert bob.once.len() == 0
@@ -45,7 +45,7 @@ test "the safety number is Palscape's, from either side" {
     }
 }
 
-priv fn snag(mut d: Device, me: Identity, m: SealedIm) -> Option<Snag> needs { pq.Native } { try { let _ = d.open_im(me, m)?; .None } catch { e => .Some(e) } }
+priv fn snag(mut d: Device, me: Identity, m: SealedIm) -> Option<Snag> needs { pq.Native } { try { let _ = d.read_im(me, m)?; .None } catch { e => .Some(e) } }
 
 /// A device with its keys on "the server".
 priv struct Side { d: Device, me: Identity, number: u64, once: u64 = 0 }
@@ -67,7 +67,7 @@ priv fn says(mut a: Side, b: Side, keys: DeviceKeys, text: str) -> SealedIm need
     SealedIm { id: text.clone(), at: 0, from: "", from_number: a.number, from_device: a.d.id.clone(), to: "", to_number: b.number, body: s.body.clone(), commitment: s.commitment.clone(), envelope: s.envelopes[0].data.clone() }
 }
 
-priv fn heard(mut b: Side, m: SealedIm) -> str needs { pq.Native } fails { Snag } { let p = b.d.open_im(b.me, m)?; p.text.clone() }
+priv fn heard(mut b: Side, m: SealedIm) -> str needs { pq.Native } fails { Snag } { let p = b.d.read_im(b.me, m)?.said; p.text.clone() }
 
 priv fn pair() -> (Side, Side, DeviceKeys, DeviceKeys) needs { pq.Native, std.sys.Random } fails { Snag } {
     let a = side(1)?

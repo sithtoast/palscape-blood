@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.7.0"
+pub const VERSION: str = "0.8.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -22,6 +22,10 @@ pub struct SignOn {
     @std.Json(omit_empty: true) avatar: Option<str> = .None,
     /// This run of the program. Signing on again with the same one replaces the connection that dropped.
     @std.Json(omit_empty: true) device: Option<str> = .None,
+    /// For an account with sign-in codes: one from the authenticator, or what the server gave this computer
+    /// for having sent one before.
+    @std.Json(omit_empty: true) code: Option<str> = .None,
+    @std.Json(rename: "deviceToken", omit_empty: true) token: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -70,6 +74,23 @@ pub struct MuteChat { chat: str, muted: bool }
 pub struct SendGroupChat { chat: str, text: str }
 @derive(std.Json)
 pub struct MarkRead { chat: str, through: u64 }
+/// We've read an IM conversation up to then. Our other devices hear.
+@derive(std.Json)
+pub struct MarkIm { with: str, through: u64 }
+@derive(std.Json)
+pub struct WarnWho { name: str, @std.Json(omit_empty: true) anonymous: Option<bool> = .None }
+/// What proves an encrypted IM was sent: what it said and the key to its commitment, and the server's stamp.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Proof { id: str, at: u64, payload: str, key: str, commitment: str, stamp: str }
+@derive(std.Json, std.Eq, std.Show)
+pub struct Evidence { from: str, text: str, at: u64, @std.Json(omit_empty: true) proof: Option<Proof> = .None }
+@derive(std.Json)
+pub struct SendReport {
+    name: str,
+    reason: str,
+    @std.Json(omit_empty: true) note: Option<str> = .None,
+    @std.Json(omit_empty: true) evidence: Option<Vec<Evidence>> = .None,
+}
 @derive(std.Json)
 pub struct SearchMembers {
     text: str,
@@ -147,8 +168,8 @@ pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$messag
 
 /// The sign-on request. Capabilities the client doesn't implement are left out, so the server
 /// never sends it their events.
-pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "", sealing: bool = false) -> str {
-    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible"]
+pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, device: str = "", sealing: bool = false, code: str = "", token: str = "") -> str {
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings"]
     if sealing { capabilities.push("e2e") }
     request(id, "signOn", std.json.encode(SignOn {
         name: name.clone(),
@@ -158,10 +179,65 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, devi
         capabilities,
         avatar: avatar.clone(),
         device: if device.len() > 0 { .Some(device.clone()) } else { .None },
+        code: if code.len() > 0 { .Some(code.clone()) } else { .None },
+        // The server takes either one.
+        token: if code.len() == 0 && token.len() > 0 { .Some(token.clone()) } else { .None },
     }))
 }
 
 // ── what we receive ─────────────────────────────────────────────────────────────────────────
+
+/// How a message looks: the sender's font, size and color, and parts of it in others.
+@derive(std.Json, std.Eq, std.Show)
+pub struct TextStyle {
+    @std.Json(omit_empty: true) font: Option<str> = .None,
+    /// "small", "normal", "large", "larger" or "huge".
+    @std.Json(omit_empty: true) size: Option<str> = .None,
+    /// "#rrggbb" or "rainbow".
+    @std.Json(omit_empty: true) color: Option<str> = .None,
+    @std.Json(omit_empty: true) spans: Option<Vec<Span>> = .None,
+}
+/// A stretch of it, in UTF-16 units of the text as sent. `back` is a highlight.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Span {
+    from: i64,
+    to: i64,
+    @std.Json(omit_empty: true) color: Option<str> = .None,
+    @std.Json(omit_empty: true) size: Option<str> = .None,
+    @std.Json(omit_empty: true) back: Option<str> = .None,
+}
+
+/// Somewhere our account is signed on. `current` is here.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Seat {
+    id: str,
+    client: Option<str> = .None,
+    platform: Option<str> = .None,
+    since: u64 = 0,
+    country: Option<str> = .None,
+    background: Option<bool> = .None,
+    idle: Option<bool> = .None,
+    current: Option<bool> = .None,
+}
+@derive(std.Json)
+pub struct SeatList { list: Vec<Seat> }
+/// An IM we sent from another device.
+@derive(std.Json)
+pub struct SentElsewhere { to: str, text: str, id: str, at: u64, style: Option<TextStyle> = .None, stored: Option<bool> = .None }
+/// How far an IM conversation has been read, on any device.
+@derive(std.Json)
+pub struct ReadMark { with: str, @std.Json(rename: "withNumber") number: u64 = 0, through: u64 }
+@derive(std.Json)
+pub struct MineBox { presence: Presence }
+@derive(std.Json)
+pub struct Token { token: str }
+@derive(std.Json)
+pub struct WarnSent { name: str, level: u64 }
+/// Nobody is named in `by` when they didn't want to be.
+@derive(std.Json)
+pub struct Warned { by: Option<str> = .None, level: u64 }
+@derive(std.Json)
+pub struct Level { level: u64 }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Welcome {
@@ -205,6 +281,8 @@ pub struct Presence {
     number: Option<u64> = .None,
     @std.Json(rename: "idleSince") idle_since: Option<u64> = .None,
     custom: Option<CustomStatus> = .None,
+    /// How often they've been warned, in percent.
+    warning: Option<u64> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -214,10 +292,11 @@ pub struct Im {
     id: str,
     at: u64,
     @std.Json(rename: "autoResponse") auto_response: Option<bool> = .None,
+    style: Option<TextStyle> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct Said { room: str, from: str, text: str, id: str, at: u64 }
+pub struct Said { room: str, from: str, text: str, id: str, at: u64, style: Option<TextStyle> = .None }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct RoomInfo { name: str, category: str = "", topic: str = "", scene: str = "", count: u64 = 0 }
@@ -326,6 +405,7 @@ pub struct GroupLine {
     at: u64 = 0,
     /// Who was invited.
     target: Option<str> = .None,
+    style: Option<TextStyle> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -353,9 +433,10 @@ pub struct HistoryIm {
     @std.Json(rename: "fromNumber") from_number: u64,
     to: str,
     text: str,
+    style: Option<TextStyle> = .None,
 }
 @derive(std.Json)
-pub struct History { messages: Vec<HistoryIm>, more: bool = false }
+pub struct History { messages: Vec<HistoryIm>, more: bool = false, reads: Vec<ReadMark> = [] }
 
 /// One of someone's devices, with a one-time prekey if it had one left. Nobody else gets that one.
 @derive(std.Json)
@@ -389,6 +470,8 @@ pub struct SealedIm {
     body: str,
     commitment: str,
     envelope: str,
+    /// The server's word on who sent it and when, for a report.
+    stamp: str = "",
 }
 @derive(std.Json)
 pub struct SealedBox { message: SealedIm }
@@ -396,7 +479,7 @@ pub struct SealedBox { message: SealedIm }
 pub struct SealedList { list: Vec<SealedIm> }
 /// What an encrypted IM says. We only need to know that a picture or a note between devices is there.
 @derive(std.Json)
-pub struct Payload { text: str = "", picture: Option<Marker> = .None, control: Option<Marker> = .None }
+pub struct Payload { text: str = "", style: Option<TextStyle> = .None, picture: Option<Marker> = .None, control: Option<Marker> = .None }
 @derive(std.Json)
 pub struct Marker {}
 
@@ -487,6 +570,16 @@ pub enum Event {
     Sealed(Vec<SealedIm>, bool),
     /// The server's own account.
     Host(HostRef),
+    /// This computer needs no sign-in code from now on, as long as it sends this.
+    Remembered(str),
+    /// Everywhere we're signed on, and what was done on the other ones.
+    Seats(Vec<Seat>),
+    SentElsewhere(SentElsewhere),
+    Read(ReadMark),
+    Mine(Presence),
+    WarnSent(WarnSent),
+    Warned(Warned),
+    Level(u64),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -551,6 +644,14 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "e2eDevicesChanged" { return .DevicesChanged(v.decode<DevicesChanged>()?) }
     if name == "encryptedIM" { let b = v.decode<SealedBox>()?; return .Sealed([b.message.clone()], true) }
     if name == "encryptedIMs" { let l = v.decode<SealedList>()?; return .Sealed(l.list, false) }
+    if name == "rememberedDevice" { let t = v.decode<Token>()?; return .Remembered(t.token) }
+    if name == "devices" { let l = v.decode<SeatList>()?; return .Seats(l.list) }
+    if name == "sentIM" { return .SentElsewhere(v.decode<SentElsewhere>()?) }
+    if name == "read" { return .Read(v.decode<ReadMark>()?) }
+    if name == "myPresence" { let b = v.decode<MineBox>()?; return .Mine(b.presence) }
+    if name == "warnSent" { return .WarnSent(v.decode<WarnSent>()?) }
+    if name == "warned" { return .Warned(v.decode<Warned>()?) }
+    if name == "warningLevel" { let l = v.decode<Level>()?; return .Level(l.level) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

@@ -120,7 +120,16 @@ priv fn set_aside(path: str) needs { std.sys.Fs } { try { std.sys.Fs.rename(path
 
 /// An encrypted IM this computer read or sent. The server can't give these back.
 @derive(std.Json)
-pub struct Kept { id: str, at: u64, with: str, number: u64, mine: bool, text: str }
+pub struct Kept {
+    id: str,
+    at: u64,
+    with: str,
+    number: u64,
+    mine: bool,
+    text: str,
+    @std.Json(omit_empty: true) style: Option<TextStyle> = .None,
+    @std.Json(omit_empty: true) proof: Option<Proof> = .None,
+}
 
 @derive(std.Json)
 struct Reading { list: Vec<Kept> = [] }
@@ -153,4 +162,42 @@ fn Vault.keep(v: Vault, more: Vec<Kept>, now: u64) needs { std.sys.Fs, std.sys.R
     for k in more { if !list.view_of().any(|x| x.id == k.id) { list.push(k.clone()) } }
     let text: str = std.json.encode(Reading { list })
     v.save("read", text, false)?
+}
+
+// ── sign-in codes ───────────────────────────────────────────────────────────────────────────
+
+/// What a server gave this computer so an account needs no code here. It's kept like a key.
+@derive(std.Json)
+struct Pass { name: str, number: u64, token: str }
+@derive(std.Json)
+struct Passes { list: Vec<Pass> = [] }
+
+/// Before signing on there's only the name that was typed, so a server's are together, in a place no account has.
+priv const NOBODY: u64 = 0
+
+priv fn passes(v: Vault) -> Vec<Pass> needs { std.sys.Fs } fails { VaultError } {
+    let .Some(text) = v.load("tokens")? else { return [] }
+    let all: Passes = try { std.json.Cursor.new(text[..]).decode<Passes>()? } catch { std.json.Bad { .. } => return [] }
+    all.list
+}
+
+/// The one for whoever signs on as `who`, a screen name or a number, or "".
+pub fn token_for(who: str, place: str) -> str needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let v: Vault = try { open_vault(NOBODY, place)? } catch { VaultError { .. } => return "" }
+    let all: Vec<Pass> = try { passes(v)? } catch { VaultError { .. } => [] }
+    v.close()
+    for p in all { if same_name(p.name, who) || "${p.number}" == who.trim() { return p.token.clone() } }
+    ""
+}
+
+/// Keeps one, or forgets it when it's "". Not being able to means a code next time, which is no disaster.
+fn keep_token(name: str, number: u64, place: str, token: str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let v: Vault = try { open_vault(NOBODY, place)? } catch { VaultError { .. } => return }
+    try {
+        let list: Vec<Pass> = [p.clone() for p in passes(v)? if p.number != number && !same_name(p.name, name)]
+        if token.len() > 0 { list.push(Pass { name: name.clone(), number, token: token.clone() }) }
+        let text: str = std.json.encode(Passes { list })
+        v.save("tokens", text, true)?
+    } catch { VaultError { .. } => () }
+    v.close()
 }

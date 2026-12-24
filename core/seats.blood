@@ -1,0 +1,237 @@
+/// The account on several devices at once, warnings, reports, and which sound goes with what
+/// (PROTOCOL.md, sections 6ag, 6w and 6m). Pure, like the rest of `State`.
+namespace pal
+
+// ── sounds ──────────────────────────────────────────────────────────────────────────────────
+
+/// What happened, for whoever plays a sound for it. `First` is an IM that starts a conversation.
+@derive(Copy, std.Eq, std.Show)
+pub enum Cue { DoorOpen, DoorClose, First, Message, Sent, Buzz, SignOn, SignOff, Group, Alert }
+
+/// A conversation this quiet starts over.
+priv const NEW_AGAIN: u64 = 900000
+
+fn cue(mut s: State, c: Cue) { s.cues = [x for x in s.cues if x != c]; s.cues.push(c) }
+
+/// The one for an IM that's about to go into conversation `i`.
+fn cue_im(mut s: State, i: u64) {
+    let last: u64 = 0
+    for l in s.chats[i].lines { if !(l.kind is .Note) { last = std.num.max(last, l.at) } }
+    cue(mut s, if s.now > last + NEW_AGAIN { .First } else { .Message })
+}
+
+// ── where we're signed on ───────────────────────────────────────────────────────────────────
+
+/// How long a device can be gone before its coming back is news, in milliseconds. Phones come and go, and
+/// after a server restart everyone comes back.
+priv const BACK_SOON: u64 = 180000
+
+/// "Palscape 0.71.7 on macOS 26".
+pub fn Seat.shown(d: Seat) -> str {
+    match (d.client, d.platform) {
+        (.Some(c), .Some(p)) => "$c on $p", (.Some(c), .None) => c.clone(), (.None, .Some(p)) => p.clone(), _ => "another device",
+    }
+}
+
+pub fn Seat.here(d: Seat) -> bool { d.current == .Some(true) }
+
+/// "Since 5:36 PM · Canada · idle", with the time as `at` has it.
+pub fn Seat.about(d: Seat, at: str) -> str {
+    let parts: Vec<str> = ["Since $at"]
+    if d.country is .Some(c) { parts.push(country_name(c)) }
+    if d.background == .Some(true) { parts.push("in the background") }
+    if d.idle == .Some(true) { parts.push("idle") }
+    std.text.join(parts, " · ")
+}
+
+/// Forgets where else we are, since we're about to hear it anew.
+fn State.unseat(mut s: State) {
+    for d in s.seats { if !d.here() { s.gone.push((d.shown(), s.now + BACK_SOON)) } }
+    s.seats = []
+}
+
+fn on_seats(mut s: State, list: Vec<Seat>) {
+    s.gone = [(n.clone(), t) for (n, t) in s.gone if s.now < t]
+    let fresh: Option<Seat> = .None
+    // The first list isn't news.
+    if s.seats.len() > 0 {
+        for d in s.seats { if !d.here() && !list.view_of().any(|x| x.id == d.id) { s.gone.push((d.shown(), s.now + BACK_SOON)) } }
+        for d in list {
+            if d.here() || s.seats.view_of().any(|x| x.id == d.id) { continue }
+            let name: str = d.shown()
+            let at: Option<u64> = for i in 0..s.gone.len() { if s.gone[i].0 == name { break .Some(i) } } else { .None }
+            if at is .Some(i) { let _ = s.gone.try_remove(i) } else { fresh = .Some(d.clone()) }
+        }
+    }
+    s.seats = list.clone()
+    if s.newcomer is .Some(n) && !list.view_of().any(|x| x.id == n.id) { s.newcomer = .None }
+    if std.mem.take(mut s.was_away) is .Some(m) && s.away is .None && list.len() < 2 {
+        // Nobody else could have come back from it, so the server restarted.
+        s.away = .Some(m.clone())
+        send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(m.clone()) }), .Quiet)
+    }
+    if fresh is .Some(d) {
+        s.newcomer = .Some(d.clone())
+        cue(mut s, .Alert)
+        say(mut s, "Also signed on from ${d.shown()} just now. If that wasn't you, sign it off and change your password. /devices lists them.")
+    }
+}
+
+/// Signs another device off.
+pub fn State.eject(mut s: State, id: str) {
+    let who: str = for d in s.seats { if d.id == id { break d.shown() } } else { return }
+    if s.newcomer is .Some(n) && n.id == id { s.newcomer = .None }
+    send(mut s, "signOffDevice", std.json.encode(DeviceRef { device: id.clone() }), .Eject(who))
+}
+
+/// An IM we sent from another device. It shows here too, without opening a window.
+fn on_sent_elsewhere(mut s: State, m: SentElsewhere) {
+    if !s.seen.insert(m.id.clone()) { return }
+    s.im_at = std.num.max(s.im_at, m.at)
+    let i: u64 = open_chat(mut s, .Im, m.to)
+    let me: str = s.me.clone()
+    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: m.text.clone(), at: m.at, style: tidy(m.text, m.style) })
+    if m.stored == .Some(true) { note_in(mut s, i, "${s.chats[i].title} is offline and will get this later.") }
+}
+
+/// Our status changed on another device. Idle is each device's own.
+fn on_mine(mut s: State, p: Presence) {
+    s.avatar = p.avatar.clone()
+    if p.status == "away" { s.away = if p.away_message is .Some(m) { .Some(m.clone()) } else { .Some("") } } else { s.away = .None }
+}
+
+/// Another device has read the conversation with `who` up to then.
+fn on_read(mut s: State, who: str, through: u64) {
+    let .Some(i) = s.find_chat(.Im, who) else { return }
+    s.chats[i].read = std.num.max(s.chats[i].read, through)
+    let left: u64 = 0
+    for l in s.chats[i].lines { if (l.kind is .Theirs | .Auto | .Buzz) && l.at > s.chats[i].read { left += 1 } }
+    s.chats[i].unread = std.num.min(s.chats[i].unread, left)
+}
+
+/// Someone is looking at conversation `i` right now, so our other devices needn't keep it unread. An open
+/// window nobody looks at doesn't count.
+pub fn State.read_to_end(mut s: State, i: u64) {
+    if !s.can_seats || s.cut() || i >= s.chats.len() || !(s.chats[i].kind is .Im) { return }
+    let through: u64 = 0
+    for l in s.chats[i].lines { if l.kind is .Theirs | .Auto { through = std.num.max(through, l.at) } }
+    if through <= s.chats[i].read { return }
+    s.chats[i].read = through
+    let who: str = s.chats[i].title.clone()
+    send(mut s, "markRead", std.json.encode(MarkIm { with: who, through }), .Hushed)
+}
+
+// ── warnings ────────────────────────────────────────────────────────────────────────────────
+
+/// Something about `who`: in their conversation if there's one, or wherever we are.
+fn about(mut s: State, who: str, text: str) {
+    if s.find_chat(.Im, who) is .Some(i) { note_in(mut s, i, text.clone()); return }
+    s.alert = text.clone()
+    s.note(text.clone())
+}
+
+/// Raises someone's warning level. The server only takes it from people they've just messaged.
+pub fn State.warn(mut s: State, name: str, anonymous: bool) {
+    if !s.can_warn { s.note("This server doesn't have warnings."); return }
+    send(mut s, "warn", std.json.encode(WarnWho { name: name.clone(), anonymous: if anonymous { .Some(true) } else { .None } }), .Warn { name: name.clone() })
+}
+
+pub const WARNING: str = "Warning raises their warning level, which slows down how fast they can send messages. A named warning counts for more; an anonymous one doesn't tell them it was you."
+
+fn on_warned(mut s: State, w: Warned) {
+    s.warning = w.level
+    s.alert = "You have been warned ${match w.by { .Some(n) => "by $n", .None => "anonymously" }}. Your warning level is now ${w.level}%. A higher one slows how fast you can send messages. It comes down over time."
+    cue(mut s, .Alert)
+    let text: str = s.alert.clone()
+    say(mut s, text)
+}
+
+// ── reports ─────────────────────────────────────────────────────────────────────────────────
+
+/// How a report is going, for the sheet that makes them. `filed` is how many have arrived, ever.
+pub struct Filing { busy: bool = false, trouble: str = "", filed: u64 = 0 }
+
+/// What can be wrong, as the server and as people say it.
+pub const REASONS: [(str, str); 5] = [
+    ("spam", "Spam"), ("harassment", "Harassment or bullying"), ("impersonation", "Pretending to be someone else"),
+    ("inappropriate", "Offensive name, profile, or picture"), ("other", "Something else"),
+]
+
+/// Messages that go with a report, at most, and how much of each.
+priv const EVIDENCE: u64 = 20
+priv const MAX_EVIDENCE_TEXT: u64 = 1000
+priv const MAX_REPORT_NOTE: u64 = 1000
+
+/// The first `most` characters.
+priv fn first_of(t: str, most: u64) -> str {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < t.len() && n < most { i += std.text.decode_char(t, i).len; n += 1 }
+    t[0..i].clone()
+}
+
+/// The last messages of conversation `i`, ours too, as they'd go with a report.
+pub fn State.evidence(s: State, i: u64) -> Vec<Evidence> {
+    if i == 0 || i >= s.chats.len() { return [] }
+    let all: Vec<u64> = [n for n in 0..s.chats[i].lines.len() if s.chats[i].lines[n].kind is .Mine | .Theirs | .Auto]
+    let from: u64 = if all.len() > EVIDENCE { all.len() - EVIDENCE } else { 0 }
+    let out: Vec<Evidence> = []
+    for n in from..all.len() { let l = s.chats[i].lines[all[n]]; out.push(Evidence { from: l.from.clone(), text: first_of(l.text, MAX_EVIDENCE_TEXT), at: l.at, proof: l.proof.clone() }) }
+    out
+}
+
+/// Tells the server's operators about someone. `evidence` is what they get to read.
+pub fn State.report(mut s: State, name: str, reason: str, note: str, evidence: Vec<Evidence>, tell: bool = false) {
+    if !tell { s.filing.busy = true; s.filing.trouble = "" }
+    let why: str = first_of(note.trim(), MAX_REPORT_NOTE)
+    let what = SendReport { name: name.clone(), reason: reason.clone(), note: if why.len() > 0 { .Some(why) } else { .None }, evidence: if evidence.len() > 0 { .Some(evidence.clone()) } else { .None } }
+    send(mut s, "report", std.json.encode(what), .Report { name: name.clone(), tell })
+}
+
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+
+/// Commands about all of these. False when `word` isn't one.
+fn seat_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/devices" { seats_command(mut s, std.text.lower(rest)); return true }
+    if word == "/warn" {
+        let hidden: bool = std.text.lower(rest).ends_with(" anonymously")
+        let who: str = if hidden { rest[0..rest.len() - 12].trim().clone() } else { rest.clone() }
+        if who.len() == 0 { s.note("Whom? For example: /warn n00b, or /warn n00b anonymously"); s.note(WARNING.clone()) } else { s.warn(who, hidden) }
+        return true
+    }
+    if word != "/report" { return false }
+    if !s.can_report { s.note("This server doesn't take reports."); return true }
+    // Names may have spaces in them, so the reason is what tells where they end.
+    let words: Vec<str> = [w.clone() for w in rest.split(" ") if w.len() > 0]
+    let at: u64 = for n in 1..words.len() { if is_reason(std.text.lower(words[n])) { break n } } else { words.len() }
+    let who: str = std.text.join([words[n].clone() for n in 0..at], " ")
+    if who.len() == 0 { s.note("Whom? For example: /report n00b spam"); return true }
+    let i: u64 = s.find_chat(.Im, who) ?? s.active
+    let with: Vec<Evidence> = s.evidence(i)
+    if at == words.len() {
+        s.note("/report $who REASON tells the server's operators. The reason is spam, harassment, impersonation, inappropriate or other, and you can add a few words after it.")
+        s.note(if with.len() > 0 { "The last ${with.len()} messages of your conversation in ${s.chats[i].title} go with it, and only to them." } else { "No messages go with it." })
+        return true
+    }
+    let note: str = std.text.join([words[n].clone() for n in at + 1..words.len()], " ")
+    s.report(who, std.text.lower(words[at]), note, with, true)
+    true
+}
+
+priv fn is_reason(w: str) -> bool { for (r, _) in REASONS { if r == w { return true } }; false }
+
+priv fn seats_command(mut s: State, rest: str) {
+    if !s.can_seats || s.seats.len() == 0 { s.note("This server doesn't say where you're signed on."); return }
+    if rest.starts_with("off") {
+        let n: u64 = try { std.num.parse_u64(rest[3..].trim())? } catch { _ => 0 }
+        if n == 0 || n > s.seats.len() { s.note("Which one? /devices numbers them, and /devices off 2 signs off the second."); return }
+        if s.seats[n - 1].here() { s.note("That's this one. /quit signs it off."); return }
+        let id: str = s.seats[n - 1].id.clone()
+        s.eject(id)
+        return
+    }
+    s.newcomer = .None
+    s.note("Where you're signed on. Your buddies see you once, wherever you are.")
+    for n in 0..s.seats.len() { let d = s.seats[n]; let line: str = d.about(hhmm(d.since, s.zone)); s.note("${n + 1}. ${if d.here() { "This computer" } else { d.shown() }}   $line") }
+    s.note("If you don't recognize one, /devices off and its number signs it off. Then change your password.")
+}

@@ -1,0 +1,114 @@
+/// Palscape's own cases: Tests/Fixtures/markup.json and spans.json.
+namespace pal
+
+/// The bits with links and the letters of a rainbow joined up again, as the cases have them.
+priv fn joined_up(all: Vec<Bit>, rainbow: bool) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for b in all {
+        let n: u64 = out.len()
+        if n > 0 && out[n - 1].marks == b.marks && (rainbow || out[n - 1].color == b.color) && out[n - 1].scale == b.scale && out[n - 1].back == b.back { out[n - 1].text.push(b.text); continue }
+        out.push(Bit { link: "", ..b.clone() })
+    }
+    out
+}
+
+test "markers in the text" {
+    let cases: Vec<(str, Vec<(str, u8)>)> = [
+        ("plain text", [("plain text", 0)]),
+        ("*bold*", [("bold", 1)]),
+        ("a *b* c", [("a ", 0), ("b", 1), (" c", 0)]),
+        ("_it_ and ~gone~", [("it", 2), (" and ", 0), ("gone", 8)]),
+        ("__under__", [("under", 4)]),
+        ("*_both_*", [("both", 3)]),
+        ("*multi word bold*!", [("multi word bold", 1), ("!", 0)]),
+        ("(*paren*)", [("(", 0), ("paren", 1), (")", 0)]),
+        ("_a_ _b_", [("a", 2), (" ", 0), ("b", 2)]),
+        ("snake_case_name", [("snake_case_name", 0)]),
+        ("2*3*4", [("2*3*4", 0)]),
+        ("a * b * c", [("a * b * c", 0)]),
+        ("*unclosed", [("*unclosed", 0)]),
+        ("**", [("**", 0)]),
+        ("see https://x.com/a_b_c_ and *this*", [("see https://x.com/a_b_c_ and ", 0), ("this", 1)]),
+        ("~*_x_*~", [("x", 11)]),
+        ("hi :P *wave*", [("hi :P ", 0), ("wave", 1)]),
+    ]
+    for (typed, runs) in cases {
+        let got: Vec<Bit> = joined_up(bits(typed, .None, 0xFFFFFF, 0), false)
+        assert got == [Bit { text: t.clone(), marks: m } for (t, m) in runs]
+    }
+}
+
+test "a style is tidied" {
+    let cases: Vec<(str, str, Option<TextStyle>, Option<TextStyle>)> = [
+        ("later spans win where they overlap", "hello world", .Some(TextStyle { spans: .Some([Span { from: 0, to: 11, color: .Some("#FF0000") }, Span { from: 6, to: 11, back: .Some("#ffff00") }]) }), .Some(TextStyle { spans: .Some([Span { from: 0, to: 6, color: .Some("#ff0000") }, Span { from: 6, to: 11, color: .Some("#ff0000"), back: .Some("#ffff00") }]) })),
+        ("kept inside the text", "abc", .Some(TextStyle { spans: .Some([Span { from: -5, to: 2, color: .Some("red") }, Span { from: 1, to: 99, size: .Some("huge") }]) }), .Some(TextStyle { spans: .Some([Span { from: 1, to: 3, size: .Some("huge") }]) })),
+        ("nothing valid left", "abc", .Some(TextStyle { spans: .Some([Span { from: 0, to: 3, color: .Some("red") }, Span { from: 2, to: 2, size: .Some("huge") }, Span { from: 0, to: 3, back: .Some("rainbow") }]) }), .None),
+        ("what the message already says is left out", "abcdefg", .Some(TextStyle { size: .Some("large"), color: .Some("#ff0000"), spans: .Some([Span { from: 0, to: 3, color: .Some("#ff0000") }, Span { from: 3, to: 5, size: .Some("large") }, Span { from: 5, to: 7, size: .Some("normal") }]) }), .Some(TextStyle { size: .Some("large"), color: .Some("#ff0000"), spans: .Some([Span { from: 5, to: 7, size: .Some("normal") }]) })),
+        ("normal is left out of a normal message", "abc", .Some(TextStyle { spans: .Some([Span { from: 0, to: 3, size: .Some("normal") }]) }), .None),
+        ("neighbors that look the same are joined", "abcd", .Some(TextStyle { spans: .Some([Span { from: 2, to: 4, color: .Some("#00ff00") }, Span { from: 0, to: 2, color: .Some("#00FF00") }]) }), .Some(TextStyle { spans: .Some([Span { from: 0, to: 4, color: .Some("#00ff00") }]) })),
+        ("never in the middle of a character", "a😀b", .Some(TextStyle { spans: .Some([Span { from: 2, to: 4, color: .Some("#0000ff") }, Span { from: 0, to: 2, back: .Some("#ffff00") }]) }), .Some(TextStyle { spans: .Some([Span { from: 0, to: 1, back: .Some("#ffff00") }, Span { from: 1, to: 4, color: .Some("#0000ff") }]) })),
+        ("rainbow and sizes in spans", "go team", .Some(TextStyle { font: .Some("comic"), spans: .Some([Span { from: 0, to: 2, color: .Some("rainbow"), size: .Some("small") }]) }), .Some(TextStyle { font: .Some("comic"), spans: .Some([Span { from: 0, to: 2, color: .Some("rainbow"), size: .Some("small") }]) })),
+        ("unknown values are dropped", "abc", .Some(TextStyle { font: .Some("papyrus"), spans: .Some([Span { from: 0, to: 1, color: .Some("#00ff00"), size: .Some("gigantic") }, Span { from: 1, to: 3, back: .Some("#12345") }]) }), .Some(TextStyle { spans: .Some([Span { from: 0, to: 1, color: .Some("#00ff00") }]) })),
+    ]
+    for (name, text, style, clean) in cases { let got = tidy(text, style); assert name.len() > 0 && got == clean }
+}
+
+test "a message in its colors and sizes" {
+    let cases: Vec<(str, str, Option<TextStyle>, u32, u32, bool, Vec<Bit>)> = [
+        ("an orange word, made readable on white", "I'm *so* orange", .Some(TextStyle { spans: .Some([Span { from: 9, to: 15, color: .Some("#ff8800") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "I'm ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "so", marks: 1, color: .None, scale: 1.0, back: .None }, Bit { text: " ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "orange", marks: 0, color: .Some(0xCC6D00), scale: 1.0, back: .None }]),
+        ("a highlighted word keeps the default text color when it's readable", "a hi b", .Some(TextStyle { spans: .Some([Span { from: 2, to: 4, back: .Some("#ffff00") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "a ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "hi", marks: 0, color: .Some(0x1D1B22), scale: 1.0, back: .Some(0xFFFF00) }, Bit { text: " b", marks: 0, color: .None, scale: 1.0, back: .None }]),
+        ("on a dark log, text on a yellow highlight turns dark", "a hi b", .Some(TextStyle { spans: .Some([Span { from: 2, to: 4, back: .Some("#ffff00") }]) }), 0x221E29, 0xEEE9F5, false, [Bit { text: "a ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "hi", marks: 0, color: .Some(0x000000), scale: 1.0, back: .Some(0xFFFF00) }, Bit { text: " b", marks: 0, color: .None, scale: 1.0, back: .None }]),
+        ("a dark highlight on a light log gets white text", "a hi b", .Some(TextStyle { spans: .Some([Span { from: 2, to: 4, back: .Some("#000080") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "a ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "hi", marks: 0, color: .Some(0xFFFFFF), scale: 1.0, back: .Some(0x000080) }, Bit { text: " b", marks: 0, color: .None, scale: 1.0, back: .None }]),
+        ("the message color is made readable on the highlight", "a hi b", .Some(TextStyle { color: .Some("#ffffff"), spans: .Some([Span { from: 2, to: 4, back: .Some("#ffee00") }]) }), 0x221E29, 0xEEE9F5, false, [Bit { text: "a ", marks: 0, color: .Some(0xFFFFFF), scale: 1.0, back: .None }, Bit { text: "hi", marks: 0, color: .Some(0x737373), scale: 1.0, back: .Some(0xFFEE00) }, Bit { text: " b", marks: 0, color: .Some(0xFFFFFF), scale: 1.0, back: .None }]),
+        ("a big word in a large message", "so BIG ok", .Some(TextStyle { size: .Some("large"), spans: .Some([Span { from: 3, to: 6, size: .Some("huge") }, Span { from: 7, to: 9, size: .Some("normal") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "so ", marks: 0, color: .None, scale: 1.2, back: .None }, Bit { text: "BIG", marks: 0, color: .None, scale: 1.8, back: .None }, Bit { text: " ", marks: 0, color: .None, scale: 1.2, back: .None }, Bit { text: "ok", marks: 0, color: .None, scale: 1.0, back: .None }]),
+        ("spans count the markers", "*bold* x", .Some(TextStyle { spans: .Some([Span { from: 0, to: 8, color: .Some("#0000ff") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "bold", marks: 1, color: .Some(0x0000FF), scale: 1.0, back: .None }, Bit { text: " x", marks: 0, color: .Some(0x0000FF), scale: 1.0, back: .None }]),
+        ("a span can start inside emphasis", "*bold*", .Some(TextStyle { spans: .Some([Span { from: 3, to: 5, color: .Some("#0000ff") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "bo", marks: 1, color: .None, scale: 1.0, back: .None }, Bit { text: "ld", marks: 1, color: .Some(0x0000FF), scale: 1.0, back: .None }]),
+        ("rainbow on a highlight", "yay", .Some(TextStyle { spans: .Some([Span { from: 0, to: 3, color: .Some("rainbow"), back: .Some("#000000") }]) }), 0xFFFFFF, 0x1D1B22, true, [Bit { text: "yay", marks: 0, color: .None, scale: 1.0, back: .Some(0x000000) }]),
+        ("an orange word, a highlighted word and a big word", "an orange, a marker and a big word", .Some(TextStyle { spans: .Some([Span { from: 3, to: 9, color: .Some("#ff8000") }, Span { from: 13, to: 19, back: .Some("#ffff00") }, Span { from: 26, to: 29, size: .Some("huge") }]) }), 0xFFFFFF, 0x1D1B22, false, [Bit { text: "an ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "orange", marks: 0, color: .Some(0xCC6600), scale: 1.0, back: .None }, Bit { text: ", a ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "marker", marks: 0, color: .Some(0x1D1B22), scale: 1.0, back: .Some(0xFFFF00) }, Bit { text: " and a ", marks: 0, color: .None, scale: 1.0, back: .None }, Bit { text: "big", marks: 0, color: .None, scale: 1.8, back: .None }, Bit { text: " word", marks: 0, color: .None, scale: 1.0, back: .None }]),
+        ("no style", "*hi* there", .None, 0xFFFFFF, 0x1D1B22, false, [Bit { text: "hi", marks: 1, color: .None, scale: 1.0, back: .None }, Bit { text: " there", marks: 0, color: .None, scale: 1.0, back: .None }]),
+    ]
+    for (name, text, style, page, ink, rainbow, want) in cases {
+        let got: Vec<Bit> = joined_up(bits(text, tidy(text, style), page, ink), rainbow)
+        if rainbow { assert got[0].color is .Some(_); got[0].color = .None }
+        assert name.len() > 0 && got == want
+    }
+}
+
+test "a rainbow's letters each have a color, and all of them can be read" {
+    let got = bits("go team", .Some(TextStyle { color: .Some("rainbow") }), 0xFFFFFF, 0)
+    assert got.len() == 6 && got[1].text == "o " && got[0].color != got[1].color
+    for page in [0xFFFFFFu32, 0u32, 0x221E29u32] { for b in bits("abcdefghijkl", .Some(TextStyle { color: .Some("rainbow") }), page, 0) { assert contrast(rgb(b.color ?? 0), rgb(page)) >= 3.4 } }
+    // A long one doesn't come to thousands of pieces.
+    assert bits("word ".repeat(800), .Some(TextStyle { color: .Some("rainbow") }), 0, 0).len() < 1100
+}
+
+priv fn to(t: str) -> Vec<str> { [b.link.clone() for b in bits(t, .None, 0, 0) if b.link.len() > 0] }
+
+test "links end where they should" {
+    assert to("see https://x.com/a_b_c_, or www.pal.example.") == ["https://x.com/a_b_c_", "https://www.pal.example"]
+    assert to("(https://x.com/a) https://en.example/wiki/A_(b)") == ["https://x.com/a", "https://en.example/wiki/A_(b)"]
+    assert to("HTTPS://X.com xhttp://no.example http:// www. javascript:alert(1) file:///etc") == ["HTTPS://X.com"]
+    // Nothing that quotes it, or turns the rest around.
+    assert to("https://x.com/\"&calc") == ["https://x.com/"]
+    assert to("https://x.com/\u{202E}gpj.exe") == ["https://x.com/"]
+    let b = bits("*https://x.com/*b* done", .None, 0, 0)
+    assert std.text.join([x.text.clone() for x in b], "") == "*https://x.com/*b* done"
+}
+
+test "who a link goes to" {
+    assert host_of("https://palscape.chat/x") == "palscape.chat"
+    assert host_of("https://palscape.chat@evil.example:81/x") == "evil.example"
+    assert host_of("http://Evil.example\\@palscape.chat/") == "evil.example"
+    assert host_of("https://[::1]:5190/") == "[::1]" && host_of("ftp://x.com") == ""
+    let (title, words) = link_words("http://x.com/a")
+    assert title == "Open x.com?" && words.contains("It isn't a secure (https) page.")
+}
+
+test "a style moves with the text" {
+    let s: Option<TextStyle> = .Some(TextStyle { spans: .Some([Span { from: 0, to: 3, color: .Some("#ff0000") }, Span { from: 4, to: 6, color: .Some("#0000ff") }]) })
+    assert cut_style(s, "/me 😀 waves", 4) == .Some(TextStyle { spans: .Some([Span { from: 0, to: 2, color: .Some("#0000ff") }]) })
+}
+
+test "a message full of markers doesn't take forever" {
+    for t in ["*a ".repeat(1333), "*".repeat(4000), "_*~".repeat(1333), "*a* ".repeat(1000)] { let _ = bits(t, .None, 0, 0) }
+}
