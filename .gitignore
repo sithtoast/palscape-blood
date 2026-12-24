@@ -7,7 +7,7 @@
 *.o
 *.obj
 /palscape
-/palscape-window
+/palscape-blood
 /pkg/
 /lib/
 /dist/

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds palscape-window.exe from WSL with Blood's Windows compiler, into DIR/app.
+# Builds palscape-blood.exe from WSL with Blood's Windows compiler, into DIR/app.
 # Everything it downloads (about 370 MB, once) stays in DIR/tools; delete DIR to undo it all.
 # It needs Python 3.14 here, and Visual Studio's C++ Build Tools with a Windows SDK on Windows.
 # Usage: tools/build-windows.sh [DIR, on a Windows drive]
@@ -42,21 +42,21 @@ cp -r core terminal window workspace.blood vendor.sh "$tmp/src/"
 mkdir "$tmp/src/tools"; cp tools/ui-icon.patch tools/ui-display-gpu.patch tools/ui-right-click.patch tools/add-icon.ps1 icon/palscape-blood.ico "$tmp/src/tools/"
 BLOOD_VERSION=$BLOOD "$tmp/src/vendor.sh"
 # 0.0.21 refuses this flag even in a build that isn't for Linux.
-sed -i '/ffi: Ffi { linux: Link { ld_flags/d' "$tmp/src/window/package.blood"
+sed -i '/linux: Link { ld_flags/d' "$tmp/src/window/package.blood"
 # The sign-on window names the compiler, which a program can't ask for.
 sed -i "s/^pub const BLOOD: str = .*/pub const BLOOD: str = \"$BLOOD\"/" "$tmp/src/window/app.blood"
 grep -q "BLOOD: str = \"$BLOOD\"" "$tmp/src/window/app.blood"
 rm -rf "$dir/src"; cp -r "$tmp/src" "$dir/src"
 
 export BLOOD_CC="$dir/tools/llvm/bin/clang.exe" WSLENV="${WSLENV:-}:BLOOD_CC/p"
-(cd "$dir/src" && ../tools/blood/bin/blood.exe test core terminal window && ../tools/blood/bin/blood.exe build palscape.window.main -o palscape-window.exe)
+(cd "$dir/src" && ../tools/blood/bin/blood.exe test core terminal window && ../tools/blood/bin/blood.exe build palscape.window.main -o palscape-blood.exe)
 
 (cd "$dir/src" && powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/add-icon.ps1 \
-    "$(wslpath -w palscape-window.exe)" "$(wslpath -w tools/palscape-blood.ico)")
+    "$(wslpath -w palscape-blood.exe)" "$(wslpath -w tools/palscape-blood.ico)")
 
 # Blood can only make console programs, and Windows opens a console beside those. The header's
 # subsystem field says which kind a program is: 3 is console, 2 is windowed.
-python3 -I - "$dir/src/palscape-window.exe" <<'PY'
+python3 -I - "$dir/src/palscape-blood.exe" <<'PY'
 import struct, sys
 with open(sys.argv[1], "r+b") as f:
     f.seek(60); at = struct.unpack("<I", f.read(4))[0] + 24 + 68
@@ -65,5 +65,5 @@ with open(sys.argv[1], "r+b") as f:
 PY
 mkdir -p "$dir/app/lib"
 cp -r lib/fonts lib/emoji.bin "$dir/app/lib/"
-mv "$dir/src/palscape-window.exe" "$dir/app/"
-echo "Built $dir/app/palscape-window.exe"
+mv "$dir/src/palscape-blood.exe" "$dir/app/"
+echo "Built $dir/app/palscape-blood.exe"

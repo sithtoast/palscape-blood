@@ -4,7 +4,7 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
@@ -13,7 +13,8 @@ pub struct Popup { win: Win, of: Subject, x: f32, y: f32 }
 /// One choice. One with no text is a line between the others.
 pub struct Item { text: str, on: bool = true, msg: Msg }
 
-priv const MENU_W: f32 = 196.0
+/// How wide menus are.
+const MENU_W: f32 = 196.0
 
 pub fn items(a: App, of: Subject) -> Vec<Item> {
     let line = Item { text: "", msg: Msg.Never }
@@ -57,6 +58,8 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             for (code, name) in pal.COUNTRIES { out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: a.country != code, msg: Msg.Country(code.clone()) }) }
             out
         },
+        .Idle => [Item { text: if m == 0 { "Never" } else { "After $m minutes" }, on: a.s.idle_after != m, msg: Msg.Idle(m) } for m in IDLES],
+        .Clear => [Item { text: c.name(a.zone), on: a.draft.clear != c, msg: Msg.Clear(c) } for c in CLEARS],
         .MyCountry => {
             let now: str = if a.edit is .Some(e) { e.country.clone() } else { "" }
             let out: Vec<Item> = [Item { text: "Not shown", on: now.len() > 0, msg: Msg.MyCountry("") }, line.clone()]

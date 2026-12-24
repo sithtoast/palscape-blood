@@ -3,8 +3,8 @@ Palscape for Linux, written in Blood: @VERSION@
 A proof of concept. Blood is an early pre-alpha, and its authors say its encryption is unaudited.
 Don't use this for anything that matters yet.
 
-1. Unpack the whole folder. Keep "lib" beside palscape-window.
-2. Run ./palscape-window for windows, or ./palscape in a terminal.
+1. Unpack the whole folder. Keep "lib" beside palscape-blood.
+2. Run ./palscape-blood for windows, or ./palscape in a terminal.
 3. Sign on. They connect to palscape.chat. These clients can't make an account: sign up at
    https://palscape.chat/signup, which takes an invite.
 
@@ -14,7 +14,7 @@ rest, and /help lists the commands once you're on.
 They need a 64-bit Intel or AMD processor with AVX2 (most have it since about 2013), and glibc 2.34:
 Ubuntu 22.04, Debian 12, Fedora 35, or anything newer.
 
-palscape-window also needs a Vulkan driver, a sans-serif font and a few libraries, which desktops
+palscape-blood also needs a Vulkan driver, a sans-serif font and a few libraries, which desktops
 usually have already:
    Debian, Ubuntu:  sudo apt install libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 \
                       libharfbuzz0b libfontconfig1 libfreetype6 mesa-vulkan-drivers
@@ -24,7 +24,7 @@ usually have already:
                       ttf-dejavu vulkan-swrast    (or your card's own Vulkan driver)
 
 It has been tried on Ubuntu 22.04, Debian 12, Fedora 43 and 45, and Arch, on X11 without a graphics
-card. Wayland desktops and real cards on Linux are untested.
+card. Someone also uses it on Arch with KDE. Other desktops and most cards are untested.
 
 Source and changes: https://github.com/sithtoast/palscape-blood
 Licenses: LICENSE.txt, "licenses", and the OFL and Unicode files in lib/fonts.

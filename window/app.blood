@@ -20,6 +20,9 @@ pub enum Msg {
     EditMe, ShutEdit, NewNameEdit(ui.FieldChange), RenameMe, Emoji(str), LocationEdit(ui.FieldChange), InterestsEdit(ui.FieldChange),
     MyCountry(str), Set(Setting, bool), SaveMe, Write(Writing),
     OpenChat(u64), Mute(u64, bool), Join(str, bool), Tick(str), OthersEdit(ui.FieldChange),
+    /// A status from the menu, by its place in `pal.PRESETS`, and what "Set a Status" and "Visible To" change.
+    Preset(u64), Draft(u64), NoEmoji, DraftBusy(bool), Clear(Clear), ShowTo(str, bool),
+    Idle(u64), Buzz(u64),
     Focus(Win), Quit,
 }
 
@@ -58,7 +61,7 @@ pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
 /// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
+pub enum Ask { Away, Status, VisibleTo, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64) }
 
 /// One conversation's window.
 pub struct Talk {
@@ -72,6 +75,14 @@ pub struct Talk {
     scroll: f32 = 0.0,
     lines_h: f32 = 0.0,
     log_h: f32 = 0.0,
+    /// How many lines it draws. Scrolling to the top draws more.
+    shown: u64 = SHOWN,
+    /// The buzz it last shook for (`Chat.buzzed_at`), when that began, how far it's from its place now,
+    /// and how far its contents are.
+    buzzed: u64 = 0,
+    shake_from: u64 = 0,
+    offset: i32 = 0,
+    slide: f32 = 0.0,
 }
 
 /// How far up it can scroll.
@@ -107,6 +118,7 @@ pub struct App {
     /// The window `ask` is over.
     ask_win: Win = .Main,
     answer: ui.TextField,
+    draft: Draft = Draft {},
     /// Who's ticked for a group chat, and who else is typed in.
     ticked: Vec<str> = [],
     others: ui.TextField,
@@ -118,6 +130,10 @@ pub struct App {
     /// Sections of the buddy list folded shut.
     folded: Vec<str> = [],
     dark: bool = false,
+    /// What's remembered for next time.
+    kept: pal.Settings = pal.Settings {},
+    /// When something was last clicked or typed here.
+    touched_at: u64 = 0,
     /// Seconds east of UTC, for message times.
     zone: i64 = 0,
     /// Bytes from the server that aren't a whole line yet.
@@ -204,7 +220,7 @@ pub fn App.settle(mut a: App) {
             a.talks.push(Talk { id, input: ui.TextField {}, open: room || heard > 0 || c == a.s.active, heard })
         }
         // What's in an open window is read.
-        if a.s.chats[c].kind is .Group && a.talk_ix(id) is .Some(t) && a.talks[t].open { a.s.look_at(c) }
+        if !(a.s.chats[c].kind is .Room) && a.talk_ix(id) is .Some(t) && a.talks[t].open { a.s.look_at(c) }
     }
 }
 
@@ -315,11 +331,13 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
             for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
+            for (e, _, _) in pal.PRESETS { out.push(e.clone()) }
+            for t in a.s.visible_to { out.push(t.avatar.clone()) }
             for r in a.s.requests { out.push(r.avatar.clone()) }
             for e in [CREW, LETTER, HUSHED] { out.push(e.clone()) }
             for c in group_chats(a.s) { collect(a.book, a.s.chats[c].title, mut out) }
             for q in a.s.invites { collect(a.book, q.title, mut out) }
-            if a.s.away is .Some(m) { collect(a.book, m, mut out) }
+            collect(a.book, a.s.my_standing(), mut out)
             for b in a.s.buddies {
                 out.push(b.avatar.clone())
                 collect(a.book, b.doing(a.s.now), mut out)

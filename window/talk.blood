@@ -12,8 +12,9 @@ priv const PEOPLE_W: f32 = 240.0
 /// And in a group chat.
 priv const MEMBERS_W: f32 = 170.0
 
-/// Lines a window draws. The conversation keeps more; the terminal client shows them all.
+/// Lines a window draws, and how many more each time you scroll to the top. The terminal client shows them all.
 pub const SHOWN: u64 = 200
+pub const SHOWN_MORE: u64 = 100
 
 pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     let chat = a.s.chats[c]
@@ -26,7 +27,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     let white = v.style(ui.Style { bg: .Some(hue(p.look.page)), clip_children: true })
     let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
     let edge = v.style(ui.Style { bg: .Some(hue(p.look.line)) })
-    v.row("page", ui.Box { h: .Fill, pad: ui.Insets { top: if group { 42.0 } else { 0.0 } } }) { mut v =>
+    v.row("page", ui.Box { w: .Fixed(v.width()), h: .Fill, pad: ui.Insets { top: if group { 42.0 } else { 0.0 } } }) { mut v =>
         v.col("main", ui.Box { h: .Fill }) { mut v =>
             if room {
                 // A short window keeps room for the words.
@@ -38,11 +39,11 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             }
             v.col("log", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 6.0), style: white }) { mut v =>
                 let n: u64 = chat.lines.len()
-                let from: u64 = if n > SHOWN { n - SHOWN } else { 0 }
+                let from: u64 = if n > talk.shown { n - talk.shown } else { 0 }
                 let over: f32 = talk.most()
                 let at = ui.ListAt { first: 0, end: n - from, anchor: 0, top: if talk.scroll < over { talk.scroll - over } else { 0.0 }, sticky: .None, count: n - from }
                 v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
-                    for i in from..n { said(a, p, chat.lines[i], i - from, wide, mut v) }
+                    for i in from..n { said(a, p, chat.lines[i], i - from, wide, mut v, pal.new_day(chat.lines, i, a.s.now, a.zone)) }
                 }
             }
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(talk.id, -dy)), _ => .Pass } }
@@ -52,6 +53,14 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             rule(p, mut v, "rule")
             v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
                 v.text_field("input", if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, talk.input, field_spec(p, mut v, talk.input, false), |move c| Msg.Edit(talk.id, move c))
+                if chat.kind is .Im && a.s.can_buzz {
+                    let there: bool = !(a.buddy(chat.title) is .Some(b) && a.s.buddies[b].status == "offline")
+                    let round = v.style(ui.Style { radius: 5.0, hover_bg: if there { .Some(hue(p.look.hover)) } else { .None } })
+                    v.row("buzz", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                        if there { v.on_click(.Buzz(talk.id)) }
+                        icon(p, mut v, "i", .Bell, hue(if there { p.look.muted } else { p.look.off }))
+                    }
+                }
                 push_button(p, mut v, "send", "Send", talk.input.value.trim().len() > 0, false, .Submit(talk.id))
             }
         }
@@ -111,14 +120,24 @@ priv fn group_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
 }
 
 /// "5:36 PM n00b: a/s/l?", the time in a column of its own and the rest wrapped beside it.
-priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<Msg>) {
+/// Over it, the day, when that isn't the day of the line before.
+priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<Msg>, day: Option<str>) {
+    if day is .Some(d) {
+        let caption = v.style(type_style(10.0, SEMIBOLD, hue(p.look.faint)))
+        v.col_ix(i, ui.Box {}) { mut v =>
+            v.row("day", ui.Box { h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => v.text("t", d, caption) }
+            said(a, p, l, 0, wide, mut v, .None)
+        }
+        return
+    }
     let time: str = if l.at > 0 { clock(l.at, a.zone) } else { "" }
     let time_w: f32 = 50.0
     let note: bool = l.kind is .Note
-    let does: Option<str> = if note { .None } else { pal.action_in(l.text) }
-    let (size, face, color): (f32, u8, u32) = if note { (11.0, ITALIC, p.look.muted) } else if does is .Some(_) { (13.0, ITALIC, EMOTE) } else { (13.0, REGULAR, p.look.ink) }
-    let name: str = if note || does is .Some(_) { "" } else if l.kind is .Auto { l.from.clone() } else { "${l.from}:" }
-    let text: str = if note { l.text.clone() } else if does is .Some(d) { "* ${l.from} ${smile(d)}" } else { smile(l.text) }
+    let buzz: bool = l.kind is .Buzz
+    let does: Option<str> = if note || buzz { .None } else { pal.action_in(l.text) }
+    let (size, face, color): (f32, u8, u32) = if note { (11.0, ITALIC, p.look.muted) } else if buzz { (14.0, BOLD, RED) } else if does is .Some(_) { (13.0, ITALIC, EMOTE) } else { (13.0, REGULAR, p.look.ink) }
+    let name: str = if note || buzz || does is .Some(_) { "" } else if l.kind is .Auto { l.from.clone() } else { "${l.from}:" }
+    let text: str = if note { l.text.clone() } else if buzz { "${l.from}: ${l.text}" } else if does is .Some(d) { "* ${l.from} ${smile(d)}" } else { smile(l.text) }
     let auto: str = if l.kind is .Auto { "<AUTO-RESPONSE>:" } else { "" }
     let lead: f32 = width_of(name, 13.0, BOLD) + if name.len() > 0 { 4.0 } else { 0.0 } + if auto.len() > 0 { width_of(auto, 10.0, BOLD) + 4.0 } else { 0.0 }
     let rows: Vec<Row> = wrap(a.book, text, size, face, std.num.max(wide - time_w - 22.0, 80.0), lead)

@@ -1,4 +1,4 @@
-/// `palscape-window`: Palscape in native windows, one for the buddy list and one per conversation,
+/// `palscape-blood`: Palscape in native windows, one for the buddy list and one per conversation,
 /// like the Mac app.
 namespace palscape.window
 
@@ -24,6 +24,7 @@ priv const STATS_MS: u64 = 60000
 /// What a click, a key or a typed character does. Pure: the main loop does the talking.
 pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     a.touched = true
+    if !(m is .Focus(_)) { a.touched_at = a.s.now }
     let from: Win = if a.popup is .Some(up) { up.win } else { .Main }
     // Any choice closes an open menu, and typing goes on in the conversation it was over.
     if a.popup is .Some(up) && !(m is .Pop(_) | .MoveTo(_) | .Never | .Focus(_) | .Scroll(_, _)) {
@@ -53,6 +54,11 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Submit(id) => submit(mut a, id),
         .Scroll(id, dy) => if a.talk_ix(id) is .Some(t) {
             a.talks[t].scroll = std.num.min(std.num.max(a.talks[t].scroll + dy, 0.0), a.talks[t].most())
+            if dy < 0.0 && a.talks[t].scroll <= 0.0 { a.talks[t].shown = SHOWN }
+            if dy > 0.0 && a.talks[t].scroll >= a.talks[t].most() - 1.0 && a.chat_ix(id) is .Some(c) {
+                if a.s.chats[c].lines.len() > a.talks[t].shown { a.talks[t].shown += SHOWN_MORE }
+                else if a.s.ask_older(c) { a.talks[t].shown += SHOWN_MORE }
+            }
         },
         .Walk(id, x, y) => {
             if a.chat_ix(id) is .Some(c) { a.s.walk(c, std.num.min(std.num.max(x, 0.0), 1.0), std.num.min(std.num.max(y, 0.0), 1.0)) }
@@ -76,8 +82,16 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.folded.contains(name) { a.folded = [f.clone() for f in a.folded if f != name] } else { a.folded.push(name) }
         },
         .Menu(up) => { a.menu = up; close_sheet(mut a, mut cmds) },
-        .Command(c) => { a.menu = false; a.s.show(0); a.s.submit(c) },
-        .Dark(want) => { a.dark = want; a.menu = false },
+        .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c) },
+        .Dark(want) => { a.dark = want; a.kept.dark = want; a.menu = false },
+        .Idle(minutes) => a.s.idle_after = minutes,
+        .Preset(i) => { a.menu = false; a.s.show(0); let (e, t, busy) = pal.PRESETS[i]; a.s.set_custom(.Some(pal.CustomStatus { text: t.clone(), emoji: .Some(e.clone()), busy: if busy { .Some(true) } else { .None } })) },
+        .Draft(i) => { let (e, t, busy) = pal.PRESETS[i]; a.draft.emoji = e.clone(); a.draft.busy = busy; a.answer.set(t); cmds.focus(status_id()) },
+        .NoEmoji => { a.draft.emoji = ""; cmds.focus(status_id()) },
+        .DraftBusy(want) => { a.draft.busy = want; cmds.focus(status_id()) },
+        .Clear(when) => { a.draft.clear = when; cmds.focus(status_id()) },
+        .ShowTo(name, want) => { a.s.alert = ""; a.s.show(0); a.s.show_to(name, want); cmds.focus(status_id()) },
+        .Buzz(id) => { if a.chat_ix(id) is .Some(c) { a.s.buzz(c) }; cmds.focus(input_id()) },
         .Hush => a.s.alert = "",
         .Ask(what) => {
             a.menu = false
@@ -91,7 +105,13 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 .RenameChat(id) => if a.chat_ix(id) is .Some(c) { a.s.chats[c].group.name.clone() } else { "" },
                 _ => "",
             })
-            cmds.focus(if what is .Invite(_) { others_id() } else { answer_id() })
+            if what is .Status {
+                let now: Option<pal.CustomStatus> = a.s.custom_now()
+                a.draft = Draft {}
+                if now is .Some(c) { a.answer.set(c.text); a.draft.emoji = c.emoji ?? ""; a.draft.busy = c.busy == .Some(true); if c.until is .Some(t) { a.draft.clear = .At(t) } }
+            }
+            if what is .VisibleTo { a.s.alert = "" }
+            cmds.focus(if what is .Invite(_) { others_id() } else if what is .Status | .VisibleTo { status_id() } else { answer_id() })
         },
         .Tick(name) => {
             if a.ticked.contains(name) { a.ticked = [t.clone() for t in a.ticked if t != name] } else { a.ticked.push(name) }
@@ -103,10 +123,14 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(what) = a.ask else { return }
             let asked: Vec<str> = a.asked()
             if !a.ready(what) { return }
+            if what is .VisibleTo { a.answer.set(""); a.s.alert = ""; a.s.show(0); a.s.show_to(said, true); return }
+            let status: pal.CustomStatus = a.drafted()
             close_sheet(mut a, mut cmds)
             a.s.show(0)
             match what {
                 .Away => a.s.submit("/away $said"),
+                .Status => a.s.set_custom(.Some(status)),
+                .VisibleTo => (),
                 .AddBuddy => a.s.submit("/add $said"),
                 .NewGroup => a.s.add_group(said),
                 .Rename => { let was: str = a.renaming.clone(); if said != was { a.s.rename_group(was, said) } },
@@ -115,7 +139,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 .RenameChat(id) => if a.chat_ix(id) is .Some(c) { a.s.name_group(c, said) },
             }
         },
-        .Pop(up) => { a.popup = .Some(up); a.popups += 1 },
+        .Pop(up) => { a.menu = false; a.popup = .Some(up); a.popups += 1 },
         .Unpop => (),
         // The same menu, now listing the groups.
         .MoveTo(name) => if a.popup is .Some(up) { a.popup = .Some(Popup { win: up.win, of: Subject.MoveTo(name), x: up.x, y: up.y }) },
@@ -193,6 +217,8 @@ priv fn search(mut a: App) { a.s.search(a.query.value, a.online_only, a.country)
 /// Puts the sheet away. Typing goes on in the conversation it was over.
 priv fn close_sheet(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if a.ask is .Some(_) && a.ask_win is .Chat(_) { cmds.focus(input_id()) }
+    // It said so itself.
+    if a.ask is .Some(.VisibleTo) { a.s.alert = "" }
     a.ask = .None
 }
 
@@ -254,7 +280,7 @@ priv fn measure(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: u64) -> bool {
     let .Some(ix) = r.find_slot(.Chat(a.talks[t].id)) else { return false }
     let .Some(c) = a.chat_ix(a.talks[t].id) else { return false }
     let leased = r.take_slot(ix)
-    let n: u64 = std.num.min(a.s.chats[c].lines.len(), SHOWN)
+    let n: u64 = std.num.min(a.s.chats[c].lines.len(), a.talks[t].shown)
     let lines_h: f32 = 0.0
     let log_h: f32 = a.talks[t].log_h
     if move leased is .Some(slot) {
@@ -355,6 +381,7 @@ priv fn start_over(mut a: App) {
     // The next try starts clean but says why this one ended.
     let why: str = a.s.problem.clone()
     a.s = pal.State.new()
+    a.s.idle_after = a.kept.idle_after
     a.s.problem = why
     a.password = ui.TextField {}
     a.stage = .SignedOff
@@ -388,6 +415,7 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     let now: u64 = a.s.now
     a.s = pal.State.new()
     a.s.now = now
+    a.s.idle_after = a.kept.idle_after
     a.s.device = device.clone()
     a.s.sign_on(a.name.value.trim(), a.password.value, if a.picked is .Some(i) { .Some(AVATARS[i].clone()) } else { .None })
     a.stage = .Connected
@@ -418,17 +446,33 @@ priv fn lib_dir() -> str needs { std.sys.Process } {
     try { std.path.join(std.path.parent(at)?, "lib") } catch { _ => "lib" }
 }
 
+/// What to remember, now. How you signed on counts once that worked, and not when the command line said it.
+priv fn remember(mut a: App, told: bool) {
+    a.kept.idle_after = a.s.idle_after
+    if told || !a.s.online { return }
+    a.kept.name = a.name.value.trim().clone()
+    a.kept.server = a.server.value.trim().clone()
+    a.kept.encrypt = a.encrypt
+}
+
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, Native } {
         std.sys.Process.ignore_sigpipe()
-        let c: Cli = try { cli.parse_versioned<Cli>("palscape-window", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
+        let c: Cli = try { cli.parse_versioned<Cli>("palscape-blood", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
         let lib: str = lib_dir()
         // Without lib's files the text is the system's and emoji are gaps.
         let book: Book = Book.parse(try { std.sys.Fs.read("$lib/emoji.bin")? } catch { std.sys.IoError { .. } => [] })
-        let a = App.new(c.name, if c.port == 5190 { c.host.clone() } else { "${c.host}:${c.port}" }, !c.insecure, c.dark, zone, move book)
+        let saved: pal.Settings = pal.load_settings()
+        // What the command line says is for this time only.
+        let told: bool = c.name.len() > 0 || c.host != "palscape.chat" || c.port != 5190 || c.insecure || c.cert.len() > 0
+        let place: str = if c.port == 5190 { c.host.clone() } else { "${c.host}:${c.port}" }
+        let known: bool = !told && saved.server.len() > 0
+        let a = App.new(if known { saved.name.clone() } else { c.name.clone() }, if known { saved.server.clone() } else { place }, if known { saved.encrypt } else { !c.insecure }, c.dark || saved.dark, zone, move book)
+        a.kept = saved.clone()
+        a.s.idle_after = saved.idle_after
         let r = ui.app.Runner.open<Win, Msg>()
         defer r.close()
         let faces: [(u8, str); 7] = [
@@ -438,7 +482,7 @@ pub fn main() -> u8 {
         for (slot, file) in faces { r.font(slot, "$lib/fonts/$file.ttf") }
         a.s.now = now_ms()
         if !r.next(mut a, declare, draw, on) || !r.is_open(.Main) {
-            std.sys.Stdio.eprintln("palscape-window: couldn't open a window")
+            std.sys.Stdio.eprintln("palscape-blood: couldn't open a window")
             return 2
         }
         let met: Vec<Win> = []
@@ -447,6 +491,8 @@ pub fn main() -> u8 {
         let soon: bool = true
         let device: str = pal.run_id()
         let waiting: str = ""
+        // When we last asked how long nobody has touched the computer.
+        let checked: u64 = 0
         let asks: std.sync.Channel<pal.Target> = std.sync.Channel.new(1)
         defer { std.sync.Channel.release(move asks) }
         let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
@@ -497,6 +543,14 @@ pub fn main() -> u8 {
                 counted = 0
                 met = [w for w in met if !(w is .Main)]
             }
+            if shake(mut a, met) { redraw = true }
+            if a.s.now >= checked + 1000 || a.s.now < checked {
+                checked = a.s.now
+                let ms: i64 = Native.quiet_ms()
+                a.s.quiet(if ms >= 0 { ms.to_u64() } else if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 })
+            }
+            remember(mut a, told)
+            if a.kept != saved { saved = a.kept.clone(); pal.save_settings(saved) }
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }
             if upload(mut r, mut a) { redraw = true }
             if redraw { soon = true; r.invalidate_all(); r.wake_now() }
@@ -517,23 +571,32 @@ pub fn App.windows(a: App) -> Vec<Win> {
     out
 }
 
-/// Titles and sizes are the Mac app's.
+/// A window's title. A buzz finds the window by it.
+pub fn App.title(a: App, win: Win) -> str {
+    match win {
+        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile",
+        .Info(id) => if a.info_ix(id) is .Some(i) { "${a.s.infos[i].name}: Info" } else { "" },
+        .Chat(id) => {
+            let .Some(c) = a.chat_ix(id) else { return "" }
+            let chat = a.s.chats[c]
+            match chat.kind { .Im => "${chat.title} — Instant Message", .Group => "${chat.title} — Group Chat", .Room => "${chat.title} — ${chat.category}" }
+        },
+    }
+}
+
+/// Sizes are the Mac app's, and so are the titles.
 priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
     for win in a.windows() {
-        let (title, w, h): (str, f32, f32) = match win {
-            .Main => ("Palscape", 280.0, 560.0),
-            .Rooms => ("Chat Rooms", 420.0, 440.0),
-            .Find => ("Find People", 460.0, 560.0),
-            .Edit => ("Edit My Profile", 440.0, 640.0),
-            .Info(id) => {
-                let .Some(i) = a.info_ix(id) else { continue }
-                ("${a.s.infos[i].name}: Info", 380.0, 440.0)
-            },
+        let title: str = a.title(win)
+        let (w, h): (f32, f32) = match win {
+            .Main => (280.0, 560.0),
+            .Rooms => (420.0, 440.0),
+            .Find => (460.0, 560.0),
+            .Edit => (440.0, 640.0),
+            .Info(_) => (380.0, 440.0),
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
-                if a.s.chats[c].kind is .Im { ("${a.s.chats[c].title} — Instant Message", 420.0, 360.0) }
-                else if a.s.chats[c].kind is .Group { ("${a.s.chats[c].title} — Group Chat", 620.0, 420.0) }
-                else { ("${a.s.chats[c].title} — ${a.s.chats[c].category}", 860.0, 640.0) }
+                match a.s.chats[c].kind { .Im => (420.0, 360.0), .Group => (620.0, 420.0), .Room => (860.0, 640.0) }
             },
         }
         let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }

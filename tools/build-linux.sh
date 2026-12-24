@@ -37,13 +37,13 @@ docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:r
     export BLOOD_CC=/usr/bin/clang LD_LIBRARY_PATH=/usr/local/lib PATH="/blood:$PATH"
     blood test core terminal window
     blood build palscape.main -o /out/palscape
-    blood build palscape.window.main -o /out/palscape-window
+    blood build palscape.window.main -o /out/palscape-blood
     cp /usr/local/lib/libwgpu_native.so /out/
     cp /blood/UNICODE-LICENSE.txt /out/Unicode.txt
     chown -R "$OWNER" /out'
 
 rm -rf "$dir/$name"; mkdir -p "$dir/$name/licenses"
-cp "$tmp/out/palscape" "$tmp/out/palscape-window" "$dir/$name/"
+cp "$tmp/out/palscape" "$tmp/out/palscape-blood" "$dir/$name/"
 cp -r lib "$dir/$name/"; cp "$tmp/out/libwgpu_native.so" "$dir/$name/lib/"
 cp LICENSE "$dir/$name/LICENSE.txt"
 cp pkg/LICENSE "$dir/$name/licenses/Blood.txt"

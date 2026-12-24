@@ -1,0 +1,222 @@
+/// Being idle, statuses, hiding, buzzes and past IMs, against what the server really sends.
+namespace pal
+
+priv const HELLO: str = "\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"protocolVersion\":2,\"capabilities\":[\"im\",\"imHistory\",\"buzz\",\"customStatus\",\"invisible\"]}"
+
+priv fn fresh() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1766318400000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,$HELLO}")?
+    s.outbox.clear()
+    s
+}
+
+/// Everything sent since last time.
+priv fn sent(mut s: State) -> str { let t: str = std.text.join(s.outbox, ""); s.outbox.clear(); t }
+
+/// Answers the last request.
+priv fn reply(mut s: State, body: str) fails { std.json.Bad } { let id: u64 = s.next_id - 1; feed(mut s, "{\"re\":$id,$body}")? }
+
+priv fn last(s: State, i: u64) -> str { s.chats[i].lines[s.chats[i].lines.len() - 1].text.clone() }
+
+test "ten quiet minutes make you idle, and touching anything brings you back" {
+    let s = fresh()?
+    s.quiet(599999)
+    assert sent(mut s) == ""
+    s.quiet(600000)
+    assert sent(mut s).contains("\"setStatus\":{\"status\":\"idle\"}") && s.idle
+    s.quiet(700000)
+    s.quiet(30000)
+    assert sent(mut s) == ""
+    s.quiet(10)
+    assert sent(mut s).contains("\"status\":\"online\"") && !s.idle
+}
+
+test "an away message comes before being idle, and never means never" {
+    let s = fresh()?
+    s.quiet(600000)
+    s.submit("/away brb")
+    let _ = sent(mut s)
+    s.quiet(700000)
+    s.quiet(0)
+    assert sent(mut s) == "" && !s.idle
+    s.submit("/back")
+    s.submit("/idle 0")
+    let _ = sent(mut s)
+    s.quiet(99999999)
+    assert sent(mut s) == "" && last(s, 0) == "You're never shown as idle."
+    s.submit("/idle 1")
+    s.quiet(60000)
+    assert s.idle
+    // Choosing never while idle ends it.
+    s.submit("/idle 0")
+    s.quiet(60000)
+    assert !s.idle
+    s.submit("/idle soon")
+    s.submit("/idle 9999")
+    assert s.idle_after == 0
+}
+
+test "being idle outlasts a dropped connection" {
+    let s = fresh()?
+    s.quiet(600000)
+    assert s.dropped(500)
+    s.quiet(0)
+    assert s.idle
+    s.come_back("hunter22")
+    reply(mut s, HELLO)?
+    assert sent(mut s).contains("\"status\":\"idle\"")
+}
+
+test "a status is set, shown, and cleared" {
+    let s = fresh()?
+    s.submit("/busy 🎮 Gaming all night")
+    assert sent(mut s).contains("\"setCustomStatus\":{\"status\":{\"text\":\"Gaming all night\",\"emoji\":\"🎮\",\"busy\":true}}")
+    reply(mut s, "\"customStatus\":{\"status\":{\"text\":\"Gaming all night\",\"emoji\":\"🎮\",\"busy\":true}}")?
+    assert s.my_standing() == "🎮 Gaming all night" && last(s, 0) == "Your status is now: 🎮 Gaming all night (busy)"
+    s.submit("/away brb")
+    assert s.my_standing() == "Away: brb"
+    s.submit("/back")
+    let _ = sent(mut s)
+    s.submit("/status off")
+    assert sent(mut s).contains("\"setCustomStatus\":{\"status\":null}")
+    reply(mut s, "\"customStatus\":{}")?
+    assert s.my_standing() == "Available"
+    s.submit("/status ${"x".repeat(61)}")
+    assert sent(mut s) == ""
+}
+
+test "a status whose time is up isn't shown" {
+    let s = fresh()?
+    feed(mut s, "{\"customStatus\":{\"status\":{\"text\":\"Lunch\",\"until\":${s.now + 1000}}}}")?
+    assert s.my_standing() == "Lunch"
+    s.now += 1000
+    assert s.my_standing() == "Available" && s.custom_now() is .None
+}
+
+test "words are told from emoji in any language" {
+    assert split_emoji("🏝️ On vacation") == (.Some("🏝️"), "On vacation")
+    assert split_emoji("⏳ Be right back") == (.Some("⏳"), "Be right back")
+    assert split_emoji("Out to lunch") == (.None, "Out to lunch")
+    assert split_emoji("На работе") == (.None, "На работе")
+    assert split_emoji("仕事 中") == (.None, "仕事 中")
+    assert split_emoji("🎮") == (.None, "🎮")
+}
+
+test "appearing offline, with someone who still sees you" {
+    let s = fresh()?
+    s.submit("/visible amy")
+    assert sent(mut s).contains("\"setVisibleTo\":{\"name\":\"amy\",\"visible\":true}")
+    reply(mut s, "\"invisibility\":{\"invisible\":false,\"visibleTo\":[{\"number\":10001,\"name\":\"amy\",\"avatar\":\"😎\"}]}")?
+    assert last(s, 0).contains("these still see you: amy")
+    s.submit("/invisible")
+    assert sent(mut s).contains("\"setInvisible\":{\"invisible\":true}")
+    reply(mut s, "\"invisibility\":{\"invisible\":true,\"visibleTo\":[{\"number\":10001,\"name\":\"amy\",\"avatar\":\"😎\"}]}")?
+    assert s.invisible && s.my_standing() == "👻 Invisible" && last(s, 0) == "You look offline to everyone but amy. /visible shows you again."
+    feed(mut s, "{\"customStatus\":{\"status\":{\"text\":\"Lunch\"}}}")?
+    assert s.my_standing() == "👻 Invisible · Lunch"
+    s.submit("/available")
+    let all: str = sent(mut s)
+    assert all.contains("\"setInvisible\":{\"invisible\":false}") && all.contains("\"status\":null") && !all.contains("setStatus")
+    s.submit("/hide amy")
+    assert sent(mut s).contains("\"visible\":false")
+}
+
+test "buzzing, and being buzzed" {
+    let s = fresh()?
+    s.submit("/buzz")
+    assert sent(mut s) == ""
+    s.submit("/buzz amy")
+    assert sent(mut s).contains("\"buzz\":{\"to\":\"amy\"}")
+    reply(mut s, "\"ok\":{}")?
+    assert last(s, 1) == "You buzzed amy!"
+    s.submit("/buzz")
+    reply(mut s, "\"error\":{\"code\":\"slowDown\",\"message\":\"Give it a few seconds.\"}")?
+    assert last(s, 1) == "Give it a few seconds." && s.alert == ""
+    s.show(0)
+    feed(mut s, "{\"buzz\":{\"from\":\"amy\",\"fromNumber\":10001}}")?
+    let l = s.chats[1].lines[s.chats[1].lines.len() - 1]
+    assert l.kind is .Buzz && l.from == "amy" && l.text == "BUZZ!!!"
+    assert s.buzzes == 1 && s.chats[1].buzzed_at == s.now && s.chats[1].heard == 1 && s.chats[1].unread == 1
+}
+
+test "a server without these says so and gets nothing" {
+    let s = fresh()?
+    s.can_buzz = false; s.can_custom = false; s.can_hide = false; s.can_history = false
+    for t in ["/im amy", "/buzz", "/status Lunch", "/invisible", "/visible amy"] { s.submit(t) }
+    assert sent(mut s) == ""
+}
+
+priv fn old(id: str, at: u64, mine: bool, text: str) -> str {
+    let number: u64 = if mine { 10002 } else { 10001 }
+    "{\"id\":\"$id\",\"at\":$at,\"from\":\"${if mine { "n00b" } else { "amy" }}\",\"fromNumber\":$number,\"to\":\"${if mine { "amy" } else { "n00b" }}\",\"toNumber\":1,\"text\":\"$text\"}"
+}
+
+test "looking at an IM brings its past, once, and not as news" {
+    let s = fresh()?
+    feed(mut s, "{\"im\":{\"from\":\"amy\",\"text\":\"hi\",\"id\":\"m9\",\"at\":${s.now}}}")?
+    assert sent(mut s) == "" && s.chats[1].unread == 1
+    s.submit("/im amy")
+    assert sent(mut s).contains("\"getIMHistory\":{\"with\":\"amy\",\"limit\":50}")
+    s.look_at(1)
+    assert sent(mut s) == "" && !s.ask_older(1)
+    let heard: u64 = s.chats[1].heard
+    s.show(0)
+    reply(mut s, "\"imHistory\":{\"messages\":[${old("m1", s.now - 9000, false, "one")},${old("m2", s.now - 5000, true, "two")},${old("m9", s.now, false, "hi")}],\"more\":true,\"reads\":[]}")?
+    assert [l.text.clone() for l in s.chats[1].lines] == ["one", "two", "hi"]
+    assert s.chats[1].lines[1].kind is .Mine && s.chats[1].heard == heard && s.chats[1].unread == 0
+    // Then the ones before those, until there are no more.
+    assert s.ask_older(1) && !s.ask_older(1)
+    assert sent(mut s).contains("\"before\":${s.now - 9000},\"limit\":50")
+    reply(mut s, "\"imHistory\":{\"messages\":[${old("m0", s.now - 9900, true, "zero")}],\"more\":false}")?
+    assert s.chats[1].lines[0].text == "zero" && !s.ask_older(1)
+}
+
+test "someone new has no past, and one lost with the connection is asked for again" {
+    let s = fresh()?
+    s.submit("/im amy")
+    reply(mut s, "\"error\":{\"code\":\"noSuchUser\",\"message\":\"There's no one called amy on Palscape.\"}")?
+    assert s.chats[1].lines.len() == 0 && !s.ask_older(1)
+    s.submit("/im bob")
+    assert s.dropped(500)
+    s.come_back("hunter22")
+    reply(mut s, HELLO)?
+    assert sent(mut s).contains("\"with\":\"bob\"")
+}
+
+test "a full conversation keeps its newest lines" {
+    let s = fresh()?
+    s.submit("/im amy")
+    let was: u64 = s.next_id - 1
+    for i in 0..500 { feed(mut s, "{\"im\":{\"from\":\"amy\",\"text\":\"n$i\",\"id\":\"n$i\",\"at\":${s.now + i}}}")? }
+    feed(mut s, "{\"re\":$was,\"imHistory\":{\"messages\":[${old("m1", s.now - 9000, false, "one")}],\"more\":true}}")?
+    assert s.chats[1].lines.len() == 500 && s.chats[1].lines[0].text == "n0" && !s.ask_older(1)
+}
+
+priv fn line_at(at: u64) -> ChatLine { ChatLine { kind: .Theirs, from: "amy", text: "", at } }
+
+test "days have names" {
+    // Sunday, December 21, 2025, at noon in London.
+    let now: u64 = 1766318400000
+    assert day_name(now, now, 0) == "Today" && day_name(now - 86400000, now, 0) == "Yesterday"
+    assert day_name(now - 2 * 86400000, now, 0) == "Friday, December 19"
+    // It's already tomorrow there.
+    assert day_name(now - 86400000, now, 13 * 3600) == "Yesterday" && day_name(now, now - 86400000, 13 * 3600) == "Monday, December 22"
+    assert month_year(now, 0) == "December 2025"
+    assert midnight(now, 0) == 1766361600000 && midnight(now, -5 * 3600) == 1766379600000
+    let lines: Vec<ChatLine> = [line_at(now - 2 * 86400000), line_at(now - 2 * 86400000 + 5), line_at(now), line_at(0)]
+    assert new_day(lines, 0, now, 0) == .Some("Friday, December 19") && new_day(lines, 1, now, 0) is .None
+    assert new_day(lines, 2, now, 0) == .Some("Today") && new_day(lines, 3, now, 0) is .None
+    assert new_day([line_at(now)], 0, now, 0) is .None
+}
+
+test "settings survive a round trip, and a damaged file is like none" {
+    let s = Settings { name: "n00b", server: "localhost:15190", encrypt: false, dark: true, idle_after: 0 }
+    assert settings_in(std.json.encode(s)) == s
+    assert settings_in([]) == Settings {} && settings_in("{\"name\":") == Settings {}
+    // A file from another version may say less, or more.
+    let some: Settings = settings_in("{\"name\":\"amy\",\"colors\":\"blue\"}")
+    assert some.name == "amy" && some.encrypt && some.idle_after == IDLE_AFTER
+    assert settings_in("{\"idleMinutes\":100000}").idle_after == IDLE_AFTER
+}

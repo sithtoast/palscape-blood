@@ -137,3 +137,46 @@ test "/me shows as an action, wrapped too" {
     let rows = wrap_chat(a.s.chats[1], 30, 0)
     assert rows.len() == 3 && rows[1].text.trim() == "looks for the old" && rows[2].does && rows[2].from == ""
 }
+
+test "statuses, a buzz and another day's messages show" {
+    let a = app()?
+    a.s.now = 1766318400000
+    a.s.apply(pal.decode("{\"buddies\":{\"list\":[{\"name\":\"amy\",\"status\":\"online\",\"avatar\":\"z\",\"custom\":{\"text\":\"Gaming\",\"emoji\":\"🎮\",\"busy\":true}},{\"name\":\"Bob\",\"status\":\"idle\",\"avatar\":\"y\",\"idleSince\":${a.s.now - 720000}}]}}")?)
+    a.s.apply(pal.decode("{\"customStatus\":{\"status\":{\"text\":\"Lunch\"}}}")?)
+    a.s.apply(pal.decode("{\"invisibility\":{\"invisible\":true,\"visibleTo\":[]}}")?)
+    a.s.apply(pal.decode("{\"im\":{\"from\":\"amy\",\"text\":\"hi\",\"id\":\"1\",\"at\":${a.s.now - 86400000}}}")?)
+    a.s.apply(pal.decode("{\"buzz\":{\"from\":\"amy\"}}")?)
+    a.s.show(1)
+    let t = tui.TestApp.new<Msg>(100, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("Gaming") && t.contains("Idle 12m") && t.contains("Lunch") && t.contains("invisible")
+    assert t.contains("— Yesterday —") && t.contains("— Today —") && t.contains("amy: BUZZ!!!")
+}
+
+test "Page Up at the top asks for older IMs" {
+    let a = app()?
+    a.s.can_history = true
+    a.s.submit("/im amy")
+    a.s.chats[1].past = pal.Past { asked: true, more: true, from: 77 }
+    a.s.outbox.clear()
+    let up = terminal.Event.Key { code: terminal.KEY_PAGE_UP, mods: 0, kind: terminal.KEY_PRESS }
+    let _ = a.on_event(up, "", 100, 24)
+    let _ = a.on_event(up, "", 100, 24)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"before\":77")
+}
+
+test "the name that got you on is remembered, but not one from the command line" {
+    let a = app()?
+    assert !a.remember() && a.kept.name == ""
+    a.keep_name = true
+    assert a.remember() && a.kept.name == "n00b" && !a.remember()
+    a.s.me = "n00b2"
+    a.s.idle_after = 5
+    assert a.remember() && a.kept.name == "n00b2" && a.kept.idle_after == 5
+    a.form.name = tui.TextInputState.single_line().with_text("10002")
+    assert a.remember() && a.kept.name == "10002"
+    // Not before we're on.
+    let b = App.new("typo", "", "", 0)
+    b.keep_name = true
+    assert !b.remember() && b.kept.name == ""
+}

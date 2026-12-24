@@ -1,0 +1,52 @@
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index f95ba4e..1a37788 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -36,6 +36,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include <webgpu/webgpu.h>
+ #include <webgpu/wgpu.h>
+ #include <dlfcn.h>
++#include <pthread.h>
+ #include <unistd.h>
+ 
+ // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
+@@ -519,6 +520,30 @@ static bool adapter_wanted(WGPUAdapter adapter, bool gl) {
+     return wanted;
+ }
+ 
++// Every window draws through this one Vulkan instance, which stays until the program ends. NVIDIA's
++// driver keeps what it knows about Wayland with one instance: when each window had its own, closing one
++// took that away and the next frame of another window crashed. Naming the backend also keeps
++// wgpu from starting an OpenGL it won't use.
++static pthread_mutex_t vulkan_mu = PTHREAD_MUTEX_INITIALIZER;
++
++static WGPUInstance vulkan_instance(void) {
++    static WGPUInstance shared;
++    pthread_mutex_lock(&vulkan_mu);
++    if (!shared) {
++        WGPUInstanceDescriptor desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
++        WGPUInstanceExtras extras = {0};
++        extras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
++        extras.backends = WGPUInstanceBackend_Vulkan;
++        extras.flags = WGPUInstanceFlag_Default;
++        desc.nextInChain = &extras.chain;
++        shared = wgpuCreateInstance(&desc);
++    }
++    // The window releases its own reference as it closes.
++    if (shared) wgpuInstanceAddRef(shared);
++    pthread_mutex_unlock(&vulkan_mu);
++    return shared;
++}
++
+ static UiGpu *gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale, bool gl) {
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+@@ -542,7 +567,7 @@ static UiGpu *gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t heig
+         extras.displayHandle.data.xlib.display = xlib;
+         idesc.nextInChain = &extras.chain;
+     }
+-    g->instance = wgpuCreateInstance(&idesc);
++    g->instance = gl ? wgpuCreateInstance(&idesc) : vulkan_instance();
+     if (!g->instance) { free(g); return NULL; }
+     if (!g->headless) {
+         WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;

@@ -137,7 +137,8 @@ test "IMs that went into the dead connection turn up, once" {
     assert s.dropped(500)
     let sent: str = back(mut s)?
     assert sent.contains("\"since\":1000100")
-    let id: u64 = s.next_id - 1
+    // After that it asks for the rest of the IM on screen.
+    let id: u64 = s.next_id - 2
     feed(mut s, "{\"offlineMessages\":{\"list\":[{\"from\":\"amy\",\"text\":\"hello?\",\"id\":\"c\",\"at\":1000300}]}}")?
     feed(mut s, "{\"re\":$id,\"imHistory\":{\"messages\":[{\"id\":\"b\",\"at\":1000200,\"from\":\"n00b\",\"fromNumber\":10002,\"to\":\"amy\",\"toNumber\":10003,\"text\":\"got it\"},{\"id\":\"c\",\"at\":1000300,\"from\":\"amy\",\"fromNumber\":10003,\"to\":\"n00b\",\"toNumber\":10002,\"text\":\"hello?\"},{\"id\":\"d\",\"at\":1000400,\"from\":\"amy\",\"fromNumber\":10003,\"to\":\"n00b\",\"toNumber\":10002,\"text\":\"brb\"}],\"more\":false,\"reads\":[]}}")?
     let said: Vec<str> = [l.text.clone() for l in s.chats[1].lines]

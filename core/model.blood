@@ -6,7 +6,7 @@ namespace pal
 pub enum ChatKind { Im, Room, Group }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum LineKind { Mine, Theirs, Auto, Note }
+pub enum LineKind { Mine, Theirs, Auto, Buzz, Note }
 
 /// A group chat's lines keep the server's id and order. A note there takes the order of the line before it.
 pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0 }
@@ -41,6 +41,9 @@ pub struct Chat {
     /// How many times something happened here that should bring up its window, ever.
     heard: u64 = 0,
     group: Party = Party {},
+    past: Past = Past {},
+    /// When they last buzzed us, or 0.
+    buzzed_at: u64 = 0,
 }
 
 /// Someone typing, and when they last said so.
@@ -131,6 +134,11 @@ pub enum Pending {
     Rejoin { room: str },
     /// The IMs we missed while it was down.
     Missed,
+    /// Older IMs, for the conversation with this `Chat.id`.
+    Past { id: u64 },
+    Buzz { chat: str },
+    /// A change to how others see us. The answer is said in a note.
+    Status,
     Quiet,
 }
 
@@ -200,6 +208,18 @@ pub struct State {
     can_history: bool = false,
     im_at: u64 = 0,
     unsure: Vec<Unsure> = [],
+    /// Whether the server has buzzes, custom statuses and appearing offline.
+    can_buzz: bool = false,
+    can_custom: bool = false,
+    can_hide: bool = false,
+    custom: Option<CustomStatus> = .None,
+    invisible: bool = false,
+    visible_to: Vec<Trusted> = [],
+    /// We've told the server we're idle, and after how many minutes we do that. 0 is never.
+    idle: bool = false,
+    idle_after: u64 = IDLE_AFTER,
+    /// How many times anyone buzzed us, ever.
+    buzzes: u64 = 0,
 }
 
 pub fn State.new() -> State {
@@ -239,11 +259,20 @@ priv fn note_in(mut s: State, i: u64, move text: str) {
 pub fn State.note(mut s: State, move text: str) { let i: u64 = s.active; note_in(mut s, i, move text) }
 
 priv fn add_line(mut s: State, i: u64, move line: ChatLine) {
-    let counts: bool = line.kind is .Theirs | .Auto
+    let counts: bool = line.kind is .Theirs | .Auto | .Buzz
     if s.chats[i].lines.len() >= MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
     s.chats[i].lines.push(move line)
-    if counts { s.chats[i].heard += 1 }
-    if counts && i != s.active { s.chats[i].unread += 1 }
+    if counts { is_news(mut s, i) }
+}
+
+priv fn is_news(mut s: State, i: u64) {
+    s.chats[i].heard += 1
+    if i != s.active { s.chats[i].unread += 1 }
+}
+
+/// The conversation with that `Chat.id`, as an index into `chats`.
+pub fn State.chat_at(s: State, id: u64) -> Option<u64> {
+    for i in 1..s.chats.len() { if s.chats[i].id == id { break .Some(i) } } else { .None }
 }
 
 pub fn State.find_chat(s: State, kind: ChatKind, title: str) -> Option<u64> {
@@ -297,6 +326,13 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_group = w.capabilities.contains("groupChats")
             s.can_find = w.capabilities.contains("directory")
             s.can_history = w.capabilities.contains("imHistory")
+            s.can_buzz = w.capabilities.contains("buzz")
+            s.can_custom = w.capabilities.contains("customStatus")
+            s.can_hide = w.capabilities.contains("invisible")
+            // The server says so next if we still have or do these.
+            s.custom = .None
+            s.invisible = false
+            s.visible_to = []
             if s.cut() { returned(mut s); return }
             s.im_at = s.now
             note_in(mut s, 0, "Signed on as ${w.name}, Pal #${w.number}.")
@@ -478,8 +514,13 @@ pub fn State.apply(mut s: State, move f: Frame) {
             for c in 1..s.chats.len() { for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, me) { s.chats[c].people[w].avatar = to.clone() } } }
         } else if why is .Leave { room } {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
+        } else if why is .Buzz { chat } {
+            if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, "You buzzed $chat!") }
         },
-        .History(h) => if why is .Missed { catch_up(mut s, h) },
+        .History(h) => match why { .Missed => catch_up(mut s, h), .Past { id } => on_past(mut s, id, h), _ => () },
+        .Buzz(b) => on_buzz(mut s, b),
+        .Custom(c) => on_custom(mut s, c, why is .Status),
+        .Hiding(h) => on_hiding(mut s, h, why is .Status),
         .Unknown(_) => (),
     }
 }
@@ -509,6 +550,9 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
             note_in(mut s, i, "Not sent (\"$text\"): ${e.message}")
         },
         .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
+        .Buzz { chat } => if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, e.message.clone()) },
+        // Someone new, or nothing kept. Either way there's nothing older to show.
+        .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past.busy = false; s.chats[i].past.more = false },
         .Search { tell } => if tell { s.note(e.message.clone()) } else { s.finding.busy = false; s.finding.trouble = e.message.clone() },
         .Mine { tell } => if tell { s.note(e.message.clone()) } else { s.editing.trouble = e.message.clone() },
         .Save { tell } => if tell { s.note(e.message.clone()) } else { s.editing.busy = false; s.editing.trouble = e.message.clone() },
@@ -734,7 +778,9 @@ priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
 /// the first time, and the server learns how far we've read.
 pub fn State.look_at(mut s: State, i: u64) {
     s.chats[i].unread = 0
-    if !(s.chats[i].kind is .Group) || s.cut() { return }
+    if s.cut() { return }
+    if s.chats[i].kind is .Im { ask_past(mut s, i) }
+    if !(s.chats[i].kind is .Group) { return }
     let chat: str = s.chats[i].group.id.clone()
     if !s.chats[i].group.loaded {
         s.chats[i].group.loaded = true
@@ -1079,12 +1125,14 @@ priv fn command(mut s: State, t: str) {
     if word == "/away" {
         let message: str = if rest.len() > 0 { rest } else { "I'm away from my computer right now." }
         s.away = .Some(message.clone())
+        s.idle = false
         s.note("You're away: $message")
         send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet)
         return
     }
     if word == "/back" {
         s.away = .None
+        s.idle = false
         s.note("You're back.")
         send(mut s, "setStatus", std.json.encode(SetStatus { status: "online" }), .Quiet)
         return
@@ -1101,7 +1149,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if group_command(mut s, word, rest) || own_command(mut s, word, rest) { return }
+    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1132,24 +1180,26 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 17] = [
-    "/im NAME       open an IM",
-    "/join ROOM     join a chat room, or make one",
-    "/rooms         list the rooms",
-    "/leave         leave this room or group chat, or close this IM",
+priv const HELP: [str; 19] = [
+    "/im NAME      open an IM           /buzz NAME    shake their window",
+    "/join ROOM    join or make a room  /rooms        list them",
+    "/leave        leave this room or group chat, or close this IM",
     "/group NAME, NAME   start a group chat",
-    "/accept        join the one you're invited to    /decline  say no thanks",
-    "/invite NAME   ask someone in   /name NAME   /mute   /who",
-    "/add NAME      add a buddy    /remove NAME  remove one",
-    "/info NAME     read a profile",
-    "/profile       your own, with its settings    /profile help  how to change them",
-    "/rename NAME   change your screen name        /avatar EMOJI  change your emoji",
-    "/find WORDS    search for people /random INTEREST  meet someone new",
-    "/block NAME    ignore someone /unblock NAME stop",
-    "/move NAME to GROUP  put a buddy in another group",
-    "/away MESSAGE  go away        /back         come back",
-    "/me waves      say what you're doing          /quit  sign off",
-    "Tab (Ctrl-Tab in the window) switches conversations. Page Up and Page Down scroll.",
+    "/accept       join the one asked   /decline      say no thanks",
+    "/invite NAME  ask someone in       /name NAME    /mute    /who",
+    "/add NAME     add a buddy          /remove NAME  remove one",
+    "/move NAME to GROUP   put a buddy in another group",
+    "/info NAME    read a profile       /block NAME   /unblock NAME",
+    "/profile      your own             /profile help   how to change it",
+    "/rename NAME  your screen name     /avatar EMOJI   your emoji",
+    "/find WORDS   search for people    /random INTEREST   meet someone",
+    "/away MESSAGE go away              /back         come back",
+    "/status 🎮 Gaming   what you're up to    /busy  the same, but busy",
+    "/status off   clear it             /idle MINUTES  when you look idle",
+    "/invisible    look offline         /visible      stop that",
+    "/visible NAME they still see you   /hide NAME    or they don't",
+    "/me waves     do something         /quit         sign off",
+    "Tab (Ctrl-Tab in the window) switches conversations. Page Up scrolls.",
 ]
 
 // ── shared by both apps ─────────────────────────────────────────────────────────────────────
@@ -1167,16 +1217,24 @@ priv const MONTHS: [str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
 ]
 
-/// "July 2026" in the zone `zone` seconds east of UTC.
-pub fn month_year(at_ms: u64, zone: i64) -> str {
-    // Days to a date, by Howard Hinnant's civil_from_days, for days since 1970.
-    let z: i64 = ((at_ms / 1000).to_i64() + zone) / 86400 + 719468
+/// The day a time is on in the zone `zone` seconds east of UTC, in days since 1970.
+priv fn day_of(at_ms: u64, zone: i64) -> i64 { ((at_ms / 1000).to_i64() + zone) / 86400 }
+
+/// The year, month and day `days` after 1970 began, by Howard Hinnant's civil_from_days.
+priv fn civil(days: i64) -> (i64, i64, i64) {
+    let z: i64 = days + 719468
     let era: i64 = z / 146097
     let doe: i64 = z % 146097
     let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let mp: i64 = (5 * (doe - (365 * yoe + yoe / 4 - yoe / 100)) + 2) / 153
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
     let m: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
-    let y: i64 = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// "July 2026" in the zone `zone` seconds east of UTC.
+pub fn month_year(at_ms: u64, zone: i64) -> str {
+    let (y, m, _) = civil(day_of(at_ms, zone))
     "${MONTHS[(m - 1).to_u64()]} $y"
 }
 
@@ -1253,7 +1311,7 @@ pub fn Presence.doing(p: Presence, now: u64) -> str {
     if p.pending == .Some(true) { return "Waiting for them to accept" }
     if p.status == "offline" { return "" }
     if p.status == "away" { return if p.away_message is .Some(m) { m.clone() } else { "" } }
-    if p.custom is .Some(c) { return if c.emoji is .Some(e) { "$e ${c.text}" } else { c.text.clone() } }
+    if p.custom is .Some(c) { return c.shown() }
     if p.status != "idle" { return "" }
     let since: u64 = p.idle_since ?? now
     let m: u64 = if now > since { (now - since) / 60000 } else { 0 }

@@ -99,7 +99,8 @@ fn give_up_waiting(mut s: State) {
             .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
             .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
-            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } => on_fault(mut s, late, why),
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status => on_fault(mut s, late, why),
+            .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
             .Quiet | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed => (),
         }
     }
@@ -126,6 +127,7 @@ fn returned(mut s: State) {
     s.lost = .None
     note_in(mut s, 0, "Back online.")
     if s.away is .Some(m) { let message: str = m.clone(); send(mut s, "setStatus", std.json.encode(SetStatus { status: "away", message: .Some(message) }), .Quiet) }
+    else if s.idle { send(mut s, "setStatus", std.json.encode(SetStatus { status: "idle" }), .Quiet) }
     for i in 1..s.chats.len() {
         s.chats[i].group.loaded = false
         if !(s.chats[i].kind is .Room) { continue }
@@ -133,6 +135,8 @@ fn returned(mut s: State) {
         send(mut s, "join", std.json.encode(RoomRef { room: room.clone() }), .Rejoin { room })
     }
     if s.can_history { ask_missed(mut s) } else { own_up(mut s, MAYBE_LOST) }
+    let i: u64 = s.active
+    if s.chats[i].kind is .Im { ask_past(mut s, i) }
 }
 
 /// IMs that went into the old connection after it died. The server doesn't know we never got those.
@@ -147,15 +151,8 @@ fn own_up(mut s: State, why: str) {
 /// Adds a line to the IM with `who` where its time belongs, among what came since.
 fn slot_in(mut s: State, who: str, move line: ChatLine) {
     let i: u64 = open_chat(mut s, .Im, who)
-    let n: u64 = s.chats[i].lines.len()
-    let at: u64 = n
-    while at > 0 && s.chats[i].lines[at - 1].at > line.at { at -= 1 }
-    add_line(mut s, i, move line)
-    let last: u64 = s.chats[i].lines.len() - 1
-    // A full conversation lost its oldest line, so everything moved up one.
-    let to: u64 = if last < n && at > 0 { at - 1 } else { at }
-    let k: u64 = last
-    while k > to { let up: ChatLine = s.chats[i].lines[k - 1].clone(); s.chats[i].lines[k - 1] = s.chats[i].lines[k].clone(); s.chats[i].lines[k] = up; k -= 1 }
+    let theirs: bool = line.kind is .Theirs
+    if file_line(mut s, i, move line) && theirs { is_news(mut s, i) }
 }
 
 /// Files the IMs we missed, ours included, and asks for the rest if there are more.

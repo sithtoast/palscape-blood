@@ -36,6 +36,7 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8], w: u16, h: u16) ->
         return .Stay
     }
     let terminal.Event.Key { code, mods, kind, .. } = ev else { return .Stay }
+    a.touched_at = a.s.now
     if kind == terminal.KEY_RELEASE { return .Stay }
     if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 3) { return .Quit }
     let key = tui.KeyEvent { code, mods, kind }
@@ -68,7 +69,24 @@ pub fn App.tell_typing(mut a: App) {
     a.drafted_to = to
 }
 
-priv fn scroll_by(mut a: App, rows: u64, w: u16, h: u16) { a.scroll = std.num.min(a.scroll + rows, a.max_scroll(w, h)) }
+/// Notes what to remember for next time, and answers whether that's news. The name counts once it got us
+/// on, unless the command line gave it. A new name does too.
+pub fn App.remember(mut a: App) -> bool {
+    let name: str = if a.keep_name && a.s.online { a.form.name.text().trim().clone() } else { a.kept.name.clone() }
+    // Signed on by number, that's what stays.
+    if a.keep_name && a.s.online && name != "${a.s.number}" { name = a.s.me.clone() }
+    let news: bool = name != a.kept.name || a.s.idle_after != a.kept.idle_after
+    a.kept.name = name
+    a.kept.idle_after = a.s.idle_after
+    news
+}
+
+priv fn scroll_by(mut a: App, rows: u64, w: u16, h: u16) {
+    let most: u64 = a.max_scroll(w, h)
+    a.scroll = std.num.min(a.scroll + rows, most)
+    // At the top, older IMs may still be to come.
+    if a.scroll == most && a.s.online { let i: u64 = a.s.active; let _ = a.s.ask_older(i) }
+}
 
 priv fn form_key(mut a: App, key: tui.KeyEvent) -> Act {
     if key.code == terminal.KEY_TAB || key.code == terminal.KEY_UP || key.code == terminal.KEY_DOWN {
@@ -139,7 +157,7 @@ priv fn luck() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 % 100
 /// One connection, until it ends. Answers true when the person quit. Otherwise `a.s` either waits to
 /// get it back or says what's wrong.
 priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock }
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs }
 {
     let rx = std.bytes.Bytes.new()
     let c: pal.Conn = conn
@@ -162,12 +180,15 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
         if c.wants_flush() { c = c.flush() }
         a.s.now = now_ms()
         a.tell_typing()
+        a.s.quiet(if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 })
+        if a.remember() { pal.save_settings(a.kept) }
         let _ = a.s.fade()
         if readable {
             let (next, got) = c.read(mut rx)
             c = next
             if got is .Data { a.s.heard() }
             if !pal.drain_lines(mut a.s, mut rx) { a.s.problem = "The server sent a line that's too long."; break }
+            if a.s.buzzes != a.rung { a.rung = a.s.buzzes; let _ = sc.host.write("\x07") }
             if a.s.problem.len() > 0 { break }
             if got is .Closed(why) { ended = why; break }
         }
@@ -223,7 +244,7 @@ priv fn regain(mut sc: Screen, mut a: App, target: pal.Target) -> Option<pal.Con
 }
 
 priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
-    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+    needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.TlsRoots, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks }
 {
     let device: str = pal.run_id()
     // A password from the environment signs on straight away.
@@ -239,6 +260,9 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target)
         a.form.busy = true
         a.s = pal.State.new()
         a.s.zone = a.zone
+        a.s.idle_after = a.kept.idle_after
+        a.touched_at = now_ms()
+        a.rung = 0
         a.s.device = device.clone()
         let first = dial(mut sc, mut a, target)
         if move first is .Some(conn) {
@@ -280,7 +304,12 @@ pub fn main() -> u8 {
         rt.note_host_size(ws)
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
         let place: str = "${c.host}:${c.port}${if c.insecure { " (not encrypted)" } else { "" }}"
-        let a = App.new(c.name, std.sys.Env.var("PALSCAPE_PASSWORD") ?? "", place, zone)
+        // A name from the command line, or for another server, is for this time only.
+        let told: bool = c.name.len() > 0 || c.host != "palscape.chat" || c.port != 5190 || c.insecure || c.cert.len() > 0
+        let kept: pal.Settings = pal.load_settings()
+        let a = App.new(if told { c.name.clone() } else { kept.name.clone() }, std.sys.Env.var("PALSCAPE_PASSWORD") ?? "", place, zone)
+        a.kept = kept
+        a.keep_name = !told
         let sc = Screen { host, wake: terminal.WakeChannel.open(), rt }
         run(mut sc, mut a, target)
         let Screen { host: h, wake, .. } = sc

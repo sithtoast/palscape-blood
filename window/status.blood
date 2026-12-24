@@ -1,0 +1,215 @@
+/// How you look to others: the menu under your name, "Set a Status" and "Visible To"
+/// (StatusViews.swift and BuddyViews.swift). And windows that shake when you're buzzed.
+namespace palscape.window
+
+/// What the system knows and `ui` doesn't pass on (native.c).
+pub extern service Native {
+    /// How long since anyone touched the keyboard or mouse, in milliseconds, or -1 when it won't say.
+    fn quiet_ms() -> i64 = "palscape_quiet_ms";
+    /// Moves our window with that title sideways, from `was` to `to` points off its place. 0 when it can't.
+    fn nudge(title: [u8], was: i32, to: i32) -> i32 = "palscape_nudge";
+}
+
+/// "Set a Status" as it stands. The words are in `App.answer`.
+pub struct Draft { emoji: str = "", busy: bool = false, clear: Clear = .Never }
+
+/// When a status goes away by itself.
+@derive(Copy, std.Eq, std.Show)
+pub enum Clear { Never, Minutes(u64), Today, At(u64) }
+
+pub const CLEARS: [Clear; 5] = [Clear.Never, Clear.Minutes(30), Clear.Minutes(60), Clear.Minutes(240), Clear.Today]
+
+pub fn Clear.name(c: Clear, zone: i64) -> str {
+    match c {
+        .Never => "Don't clear", .Today => "Today", .At(t) => clock(t, zone),
+        .Minutes(m) => if m < 60 { "$m minutes" } else if m == 60 { "1 hour" } else { "${m / 60} hours" },
+    }
+}
+
+/// Minutes to choose from before you're idle. 0 is never.
+pub const IDLES: [u64; 5] = [5, 10, 15, 30, 0]
+
+/// What the sheet comes to.
+pub fn App.drafted(a: App) -> pal.CustomStatus {
+    let (typed, text) = pal.split_emoji(a.answer.value.trim())
+    let emoji: Option<str> = if typed is .Some(_) { typed } else if a.draft.emoji.len() > 0 { .Some(a.draft.emoji.clone()) } else { .None }
+    let until: Option<u64> = match a.draft.clear {
+        .Never => .None, .Minutes(m) => .Some(a.s.now + m * 60000), .Today => .Some(pal.midnight(a.s.now, a.zone)), .At(t) => .Some(t),
+    }
+    pal.CustomStatus { text, emoji, busy: if a.draft.busy { .Some(true) } else { .None }, until }
+}
+
+// ── shaking ─────────────────────────────────────────────────────────────────────────────────
+
+/// How far a buzzed window goes sideways, and how long it stays there. The Mac app's.
+priv const SHAKES: [i32; 9] = [-12, 12, -10, 10, -7, 7, -4, 4, 0]
+priv const SHAKE_MS: u64 = 35
+
+/// Where a window belongs `ms` after its shake began.
+pub fn shaken(ms: u64) -> i32 { let i: u64 = ms / SHAKE_MS; if i < SHAKES.len() { SHAKES[i] } else { 0 } }
+
+/// The buzzed windows that aren't where they should be now: which of `talks`, how far off its place it
+/// was, and how far it should be.
+pub fn App.shakes(mut a: App, open: Vec<Win>) -> Vec<(u64, i32, i32)> {
+    let out: Vec<(u64, i32, i32)> = []
+    for t in 0..a.talks.len() {
+        let .Some(c) = a.chat_ix(a.talks[t].id) else { continue }
+        // The buzz may have only just opened it.
+        if a.s.chats[c].buzzed_at != a.talks[t].buzzed && open.contains(.Chat(a.talks[t].id)) { a.talks[t].buzzed = a.s.chats[c].buzzed_at; a.talks[t].shake_from = a.s.now }
+        let to: i32 = if a.s.now >= a.talks[t].shake_from { shaken(a.s.now - a.talks[t].shake_from) } else { 0 }
+        if to != a.talks[t].offset { out.push((t, a.talks[t].offset, to)); a.talks[t].offset = to }
+    }
+    out
+}
+
+/// Moves them. Where the system won't, their contents go instead. True when one has to be drawn again.
+pub fn shake(mut a: App, open: Vec<Win>) -> bool needs { Native } {
+    let redraw: bool = false
+    for (t, was, to) in a.shakes(open) {
+        let title: str = a.title(.Chat(a.talks[t].id))
+        if Native.nudge(title, was, to) == 0 { a.talks[t].slip(); redraw = true }
+    }
+    redraw
+}
+
+pub fn Talk.slip(mut t: Talk) { t.slide = std.num.max(t.offset, 0).to_f32() * 2.0 }
+
+// ── the menu under your name ────────────────────────────────────────────────────────────────
+
+/// A choice, or a line between them when it has no text.
+priv struct Line { emoji: str = "", text: str, on: bool = true, msg: Msg }
+
+priv fn lines(a: App) -> Vec<Line> {
+    let s = a.s
+    let rule = Line { text: "", msg: Msg.Never }
+    let out: Vec<Line> = []
+    if s.away is .Some(_) { out.push(Line { text: "I'm Back", msg: Msg.Command("/back") }) }
+    let plain: bool = s.away is .None && s.custom_now() is .None && !s.invisible
+    out.push(Line { text: "Available", on: !plain, msg: Msg.Command("/available") })
+    out.push(Line { text: "Away…", msg: Msg.Ask(.Away) })
+    if s.can_hide {
+        out.push(if s.invisible { Line { text: "Stop Appearing Offline", msg: Msg.Command("/visible") } } else { Line { text: "Appear Offline", msg: Msg.Command("/invisible") } })
+        out.push(Line { text: "Visible To…", msg: Msg.Ask(.VisibleTo) })
+    }
+    if s.can_custom {
+        out.push(rule.clone())
+        out.push(Line { text: "Set a Status…", msg: Msg.Ask(.Status) })
+        for i in 0..4 { let (e, t, _) = pal.PRESETS[i]; out.push(Line { emoji: e.clone(), text: t.clone(), msg: Msg.Preset(i) }) }
+        if s.custom_now() is .Some(_) { out.push(Line { text: "Clear Status", msg: Msg.Command("/status off") }) }
+    }
+    out.push(rule.clone())
+    out.push(Line { text: "My Profile", msg: Msg.Info(s.me.clone()) })
+    out.push(Line { text: "Show Me as Idle…", msg: Msg.Pop(Popup { win: .Main, of: .Idle, x: 44.0, y: 38.0 }) })
+    out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
+    out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
+    out
+}
+
+pub fn status_menu(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let over = v.style(ui.Style { overlay: true })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 6.0
+        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3
+    })
+    let all: Vec<Line> = lines(a)
+    let tall: f32 = 10.0
+    for l in all { tall += if l.text.len() > 0 { 22.0 } else { 11.0 } }
+    let h: f32 = std.num.min(tall, std.num.max(v.height() - 46.0, 32.0))
+    v.stack("menu", ui.Box { h: .Fill, style: over }) { mut v =>
+        // An overlay only hears keys bound inside it.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("away", ui.Box.fill()) { mut v => v.on_click(.Menu(false)); v.space() }
+        v.col("at", ui.Box { w: .Hug, pad: ui.Insets { left: 44.0, top: 38.0 } }) { mut v =>
+            v.scroll("card", ui.Box { w: .Fixed(MENU_W), h: .Fixed(h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
+                for i in 0..all.len() {
+                    let l = all[i]
+                    if l.text.len() == 0 { v.col_ix(i, ui.Box { h: .Fixed(11.0), pad: ui.Insets.xy(8.0, 5.0) }) { mut v => rule(p, mut v, "r") }; continue }
+                    v.stack_at("line", i, ui.Box { h: .Fixed(22.0) }) { mut v =>
+                        choice(p, mut v, "c", l.text, l.on, l.msg.clone(), if l.emoji.len() > 0 { 22.0 } else { 0.0 })
+                        if l.emoji.len() > 0 {
+                            v.row("e", ui.Box { w: .Fixed(26.0), h: .Fill, align: .Center, pad: ui.Insets { left: 7.0 } }) { mut v => v.on_click(l.msg.clone()); emoji(a, p, mut v, "i", l.emoji, 15.0) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── the sheets ──────────────────────────────────────────────────────────────────────────────
+
+/// Presets, an emoji and a few words, and when it goes away.
+pub fn status_form(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let plain = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)), clip_children: true })
+    let picked = v.style(ui.Style { radius: 5.0, bg: .Some(sheer(GOLD, 0.45)), clip_children: true })
+    let boxed = v.style(ui.Style { radius: 5.0, bg: .Some(hue(p.look.control)), hover_bg: .Some(hue(p.look.hover)), border: .Some(hue(p.look.control_line)), border_w: 1.0 })
+    let label = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    v.col("presets", ui.Box { gap: 2.0 }) { mut v =>
+        for r in 0..pal.PRESETS.len() / 2 {
+            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
+                for c in 0..2 {
+                    let i: u64 = r * 2 + c
+                    let (e, t, _) = pal.PRESETS[i]
+                    let on: bool = a.draft.emoji == e && a.answer.value == t
+                    v.row_ix(c, ui.Box { h: .Fixed(24.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: if on { picked } else { plain } }) { mut v =>
+                        v.on_click(.Draft(i))
+                        emoji(a, p, mut v, "e", e, 15.0)
+                        v.text("t", t, ink)
+                    }
+                }
+            }
+        }
+    }
+    v.row("words", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        // Clicking the emoji takes it away.
+        v.row("face", ui.Box { w: .Fixed(24.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: boxed }) { mut v =>
+            v.on_click(.NoEmoji)
+            if a.draft.emoji.len() > 0 { emoji(a, p, mut v, "e", a.draft.emoji, 15.0) }
+        }
+        v.text_field("answer", "What are you up to?", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    }
+    checkbox(p, mut v, "Show me as busy", a.draft.busy, .DraftBusy(!a.draft.busy))
+    v.row("clear", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("t", "Clear after", label)
+        country_button(p, mut v, a.draft.clear.name(a.zone), 124.0, .Clear)
+    }
+}
+
+/// Buddies to tick, whoever else is on the list, and a field for more. Each change happens at once.
+pub fn visible_form(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let row = v.style(ui.Style { radius: 4.0, hover_bg: .Some(hue(p.look.hover)) })
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let trouble = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let all: Vec<(str, str, bool)> = a.seers()
+    if all.len() > 0 {
+        let h: f32 = std.num.min(all.len().to_f32() * 24.0 + 8.0, 152.0)
+        v.scroll("seers", ui.Box { h: .Fixed(h), pad: ui.Insets.all(4.0), style: page }) { mut v =>
+            for i in 0..all.len() {
+                let (name, face, on) = all[i]
+                v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: row }) { mut v =>
+                    v.on_click(.ShowTo(name.clone(), !on))
+                    tick_box(p, mut v, on)
+                    emoji(a, p, mut v, "face", face, 16.0)
+                    v.text("name", name, ink)
+                }
+            }
+        }
+    }
+    v.row("words", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.text_field("answer", "Name or #", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+        push_button(p, mut v, "add", "Add", a.ready(.VisibleTo), false, .Answer)
+    }
+    if a.s.alert.len() > 0 { v.text_box("trouble", a.s.alert, .Fill, .Hug, trouble) }
+}
+
+/// Everyone who could still see you while you appear offline: a name, a picture, and whether they do.
+/// Whoever does comes first.
+pub fn App.seers(a: App) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = [(t.name.clone(), t.avatar.clone(), true) for t in a.s.visible_to]
+    for b in a.s.buddies {
+        if b.pending != .Some(true) && !a.s.visible_to.view_of().any(|t| pal.same_name(t.name, b.name)) { out.push((b.name.clone(), b.avatar.clone(), false)) }
+    }
+    out
+}

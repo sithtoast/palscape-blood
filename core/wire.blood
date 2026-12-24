@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -96,6 +96,18 @@ pub struct ProfileEdit {
 }
 @derive(std.Json)
 pub struct Since { since: u64 }
+/// The last `limit` IMs with someone, or the last ones before a time.
+@derive(std.Json)
+pub struct GetPast { with: str, @std.Json(omit_empty: true) before: Option<u64> = .None, limit: u64 }
+@derive(std.Json)
+pub struct BuzzTo { to: str }
+/// No status clears it.
+@derive(std.Json)
+pub struct SetCustom { status: Option<CustomStatus> }
+@derive(std.Json)
+pub struct SetInvisible { invisible: bool }
+@derive(std.Json)
+pub struct SetVisibleTo { name: str, visible: bool }
 @derive(std.Json)
 pub struct RandomPartner { @std.Json(omit_empty: true) interest: Option<str> = .None }
 
@@ -110,7 +122,7 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, devi
         password: password.clone(),
         version: PROTOCOL_VERSION,
         client: "Palscape Blood $VERSION",
-        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames"],
+        capabilities: ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible"],
         avatar: avatar.clone(),
         device: if device.len() > 0 { .Some(device.clone()) } else { .None },
     }))
@@ -132,7 +144,23 @@ pub struct Welcome {
 
 /// What someone's up to, Yahoo-style: "🎮 Gaming".
 @derive(std.Json, std.Eq, std.Show)
-pub struct CustomStatus { text: str, emoji: Option<str> = .None, busy: Option<bool> = .None }
+pub struct CustomStatus {
+    text: str,
+    @std.Json(omit_empty: true) emoji: Option<str> = .None,
+    @std.Json(omit_empty: true) busy: Option<bool> = .None,
+    /// When the server clears it, in milliseconds since 1970.
+    @std.Json(omit_empty: true) until: Option<u64> = .None,
+}
+
+/// Someone who still sees you while you appear offline.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Trusted { number: u64, name: str, avatar: str = "" }
+
+@derive(std.Json)
+pub struct Hiding { invisible: bool, @std.Json(rename: "visibleTo") visible_to: Vec<Trusted> = [] }
+
+@derive(std.Json)
+pub struct Buzz { from: str }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Presence {
@@ -307,6 +335,8 @@ pub struct GroupList { list: Vec<Group> }
 @derive(std.Json)
 pub struct StatsBox { current: Stats }
 @derive(std.Json)
+pub struct CustomBox { status: Option<CustomStatus> = .None }
+@derive(std.Json)
 pub struct PresenceBox { buddy: Presence }
 @derive(std.Json)
 pub struct ProfileBox { info: Profile }
@@ -369,6 +399,10 @@ pub enum Event {
     /// Who Random Chat picked for us.
     Partner(Member),
     Renamed(Renamed),
+    Buzz(Buzz),
+    /// Your own status, and who can see you.
+    Custom(Option<CustomStatus>),
+    Hiding(Hiding),
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -424,6 +458,9 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "partner" { let b = v.decode<MemberBox>()?; return .Partner(b.member) }
     if name == "renamed" { return .Renamed(v.decode<Renamed>()?) }
     if name == "imHistory" { return .History(v.decode<History>()?) }
+    if name == "buzz" { return .Buzz(v.decode<Buzz>()?) }
+    if name == "customStatus" { let b = v.decode<CustomBox>()?; return .Custom(b.status) }
+    if name == "invisibility" { return .Hiding(v.decode<Hiding>()?) }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

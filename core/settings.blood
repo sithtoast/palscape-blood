@@ -1,0 +1,41 @@
+/// What's remembered between runs, in `settings.json`. Never the password.
+namespace pal
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Settings {
+    /// The screen name or number last signed on with, and where: as the Server field has it, and
+    /// whether that was encrypted. Empty until then.
+    name: str = "",
+    server: str = "",
+    encrypt: bool = true,
+    dark: bool = false,
+    @std.Json(rename: "idleMinutes") idle_after: u64 = IDLE_AFTER,
+}
+
+/// The settings in a file's text. A file that's missing or damaged is like a new one.
+pub fn settings_in(text: [u8]) -> Settings {
+    let s: Settings = try { std.json.Cursor.new(text).decode<Settings>()? } catch { std.json.Bad { .. } => Settings {} }
+    if s.idle_after > MAX_IDLE { s.idle_after = IDLE_AFTER }
+    s
+}
+
+/// The system's folder for settings, and ours in it: `~/.config/palscape-blood`, or `%APPDATA%\Palscape Blood` on Windows.
+priv fn settings_dir() -> Option<(str, str)> needs { std.sys.Env } {
+    let .Some(home) = std.sys.config_dir() else { return .None }
+    .Some((home, if std.os.target() is .Windows { "$home\\Palscape Blood" } else { "$home/palscape-blood" }))
+}
+
+pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let .Some((_, dir)) = settings_dir() else { return Settings {} }
+    let text: str = try { std.sys.Fs.read_text("$dir/settings.json")? } catch { _ => return Settings {} }
+    settings_in(text)
+}
+
+/// Remembers them. Not being able to isn't worth bothering anyone about.
+pub fn save_settings(s: Settings) needs { std.sys.Env, std.sys.Fs } {
+    let .Some((home, dir)) = settings_dir() else { return }
+    // Mostly they're there already.
+    for d in [home, dir.clone()] { try { std.sys.Fs.create_dir(d)? } catch { std.sys.IoError { .. } => () } }
+    let text: str = "${std.json.encode(s)}\n"
+    try { std.sys.Fs.write_atomic("$dir/settings.json", text)? } catch { std.sys.IoError { .. } => () }
+}

@@ -9,6 +9,35 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.6.0] - 2026-12-23
+
+### Added
+- **It remembers you** (both). Your name is filled in next time. The window also keeps the server, encryption and
+  dark mode. Never the password, and nothing the command line said.
+- **Buzz** (both): the bell beside Send, or `/buzz`, shakes their window. Yours shakes when they buzz you; the
+  terminal rings its bell.
+- **Statuses** (both): "🎮 Gaming", busy or not, from the menu under your name. Set a Status takes your own words
+  and can clear itself later. In the terminal, `/status`, `/busy` and `/status off`.
+- **Appear Offline** (both), and Visible To for the people who should still see you: `/invisible`, `/visible`,
+  `/visible NAME` and `/hide NAME`.
+- **You go idle** (both) after 10 minutes without typing or clicking, and come back when you do. Show Me as Idle in
+  the menu, or `/idle MINUTES`, changes that.
+- **Past IMs** (both): opening an IM brings back what the server still has, and scrolling to the top gets more.
+- **Dates between messages** (both) from different days.
+- **Statuses and idle times** in the terminal's buddy list.
+
+### Changed
+- **The program is called `palscape-blood`** (window), `palscape-blood.exe` on Windows. It was `palscape-window`, so
+  shortcuts to that need changing. The terminal client is still `palscape`.
+- **`/help` is shorter** (both), so it fits on one screen.
+- **Scrolling up shows more than 200 lines** (window).
+
+### Fixed
+- **Closing a window could crash the client on Linux** (window), most likely with NVIDIA's driver on Wayland. All
+  windows now share one Vulkan instance, and no longer load OpenGL they don't use.
+- **The windows group together in the taskbar on Wayland** (window). Each one used to look like a separate program.
+  Desktops now know the app as `palscape-blood` too.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

@@ -44,6 +44,12 @@ pub struct App {
     place: str = "",
     /// Seconds east of UTC, for message times.
     zone: i64 = 0,
+    /// When a key was last pressed, and the buzzes we've rung the bell for.
+    touched_at: u64 = 0,
+    rung: u64 = 0,
+    /// What's remembered for next time, and whether the name typed here is.
+    kept: pal.Settings = pal.Settings {},
+    keep_name: bool = false,
 }
 
 pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
@@ -67,9 +73,12 @@ pub fn clean(s: str) -> str {
 pub struct Row { kind: pal.LineKind, time: str, from: str, text: str, does: bool = false }
 
 /// Wraps a conversation to `cols` cells. Only a message's first row carries its time and sender.
-pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64) -> Vec<Row> {
+/// A day that isn't the one before's gets a row over it, once `now` is known.
+pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
     let rows: Vec<Row> = []
-    for l in c.lines {
+    for i in 0..c.lines.len() {
+        let l = c.lines[i]
+        if pal.new_day(c.lines, i, now, zone) is .Some(day) { rows.push(Row { kind: .Note, time: "", from: "", text: "— $day —" }) }
         let action: Option<str> = if l.kind is .Note { .None } else { pal.action_in(l.text) }
         let does: bool = action is .Some(_)
         let body: str = terminal.sanitize(action ?? l.text)
@@ -120,7 +129,9 @@ priv fn title_strip(mut v: tui.View<Msg>, a: App) {
         }
         v.spacer(.Fill, .fixed(1))
         if a.s.cut() { v.text("not connected", foreground: hue(HIGHLIGHT), background: hue(ACCENT), bold: true) }
+        if a.s.invisible { v.text("invisible", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         if a.s.away is .Some(_) { v.text("away", foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
+        else if a.s.custom_now() is .Some(c) { v.text(clean(c.shown()), foreground: hue(HIGHLIGHT), background: hue(ACCENT)) }
         v.text(a.place, foreground: hue(STRIP_INK), background: hue(ACCENT))
     }
 }
@@ -196,9 +207,10 @@ priv fn side(mut v: tui.View<Msg>, a: App) {
         if a.s.buddies.len() == 0 { v.text("/add NAME to add one", foreground: hue(MUTED)) }
         for i in 0..a.s.buddies.len() {
             let b = a.s.buddies[i]
-            let (dot, color) = dot_of(b.status)
+            let busy: bool = if b.custom is .Some(c) { c.busy == .Some(true) && b.status == "online" } else { false }
+            let (dot, color) = if busy { ("●", MINE) } else { dot_of(b.status) }
             let on: bool = b.status != "offline"
-            let extra: str = if b.pending == .Some(true) { " (asked)" } else if b.away_message is .Some(m) { "  ${clean(m)}" } else { "" }
+            let extra: str = if b.pending == .Some(true) { " (asked)" } else if b.doing(a.s.now).len() > 0 { "  ${clean(b.doing(a.s.now))}" } else { "" }
             v.row_keyed("buddy$i", width: .Fill, height: .fixed(1), gap: 1, hover_background: hue(LINE)) { v =>
                 v.text(dot, foreground: hue(color))
                 v.rich(width: .Fill) { v =>
@@ -236,13 +248,13 @@ priv fn log_cols(w: u16) -> u64 {
 
 /// The furthest the conversation on screen scrolls.
 pub fn App.max_scroll(a: App, w: u16, h: u16) -> u64 {
-    let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone).len()
+    let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone, a.s.now).len()
     if n > log_rows(h) { n - log_rows(h) } else { 0 }
 }
 
 priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
     let c = a.s.chats[a.s.active]
-    let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone)
+    let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone, a.s.now)
     let fit: u64 = log_rows(h)
     let most: u64 = if rows.len() > fit { rows.len() - fit } else { 0 }
     let first: u64 = most - std.num.min(a.scroll, most)
@@ -277,6 +289,7 @@ priv fn chat_row(mut v: tui.View<Msg>, r: Row) {
         } else {
             if r.from.len() > 0 {
                 v.span("${r.time} ", tui.Style { foreground: hue(MUTED) })
+                if r.kind is .Buzz { v.span("${r.from}: ${r.text}", tui.Style { foreground: hue(MINE), bold: true }); return }
                 v.span("${r.from}: ", tui.Style { foreground: hue(if r.kind is .Mine { MINE } else { THEIRS }), bold: true })
                 if r.kind is .Auto { v.span("(away) ", tui.Style { foreground: hue(AWAY), italic: true }) }
             }

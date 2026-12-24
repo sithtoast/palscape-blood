@@ -438,3 +438,116 @@ test "typing in an IM's window tells them, until it's sent or shut" {
     on(mut a, .Shut(id), mut cmds)
     assert a.s.outbox.len() == 5 && a.s.outbox[4].contains("\"isTyping\":false")
 }
+
+test "a status is drafted from a preset, a typed emoji or plain words" {
+    let a = online()
+    a.s.can_custom = true
+    a.s.now = 1766318400000
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Ask(.Status), mut cmds)
+    assert !a.ready(.Status)
+    on(mut a, .Draft(6), mut cmds)
+    assert a.drafted() == pal.CustomStatus { text: "Gaming", emoji: .Some("🎮"), busy: .Some(true) }
+    a.answer.set("Quake 2")
+    on(mut a, .DraftBusy(false), mut cmds)
+    on(mut a, .Pop(Popup { win: .Main, of: .Clear, x: 1.0, y: 1.0 }), mut cmds)
+    on(mut a, .Clear(.Minutes(60)), mut cmds)
+    assert a.ask is .Some(.Status) && a.popup is .None
+    assert a.drafted() == pal.CustomStatus { text: "Quake 2", emoji: .Some("🎮"), until: .Some(a.s.now + 3600000) }
+    a.answer.set("🍕 Lunch")
+    assert a.drafted().emoji == .Some("🍕") && a.drafted().text == "Lunch"
+    a.answer.set("Lunch")
+    on(mut a, .NoEmoji, mut cmds)
+    a.s.outbox.clear()
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .None && a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"setCustomStatus\"") && !a.s.outbox[0].contains("emoji")
+    // Opening it again starts from the status you have.
+    a.s.custom = .Some(pal.CustomStatus { text: "Lunch", emoji: .Some("🍔"), busy: .Some(true), until: .Some(a.s.now + 60000) })
+    on(mut a, .Ask(.Status), mut cmds)
+    assert a.answer.value == "Lunch" && a.draft.emoji == "🍔" && a.draft.busy && a.drafted().until == .Some(a.s.now + 60000)
+}
+
+test "Visible To changes at once and stays open" {
+    let a = online()
+    a.s.can_hide = true
+    a.s.buddies = [buddy("amy", "online"), buddy("bob", "offline")]
+    a.s.visible_to = [pal.Trusted { number: 7, name: "carl", avatar: "🐸" }, pal.Trusted { number: 8, name: "Bob", avatar: "👾" }]
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Ask(.VisibleTo), mut cmds)
+    assert [(n.clone(), on) for (n, _, on) in a.seers()] == [("carl", true), ("Bob", true), ("amy", false)]
+    on(mut a, .ShowTo("amy", true), mut cmds)
+    a.answer.set("dora")
+    on(mut a, .Answer, mut cmds)
+    assert a.ask is .Some(.VisibleTo) && a.answer.value == ""
+    assert a.s.outbox.len() == 2 && a.s.outbox[0].contains("amy") && a.s.outbox[1].contains("dora")
+    assert drawn(.Main, a).rect_of(status_id()) is .Some(_)
+    // Trouble shows in the sheet, and goes with it.
+    a.s.alert = "There's no one called dora on Palscape."
+    on(mut a, .Menu(false), mut cmds)
+    assert a.ask is .None && a.s.alert == ""
+}
+
+test "a buzz opens the window, and it shakes for a third of a second" {
+    assert shaken(0) == -12 && shaken(35) == 12 && shaken(279) == 4 && shaken(280) == 0 && shaken(99999) == 0
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    a.s.now = 5000
+    assert a.shakes([.Chat(id)]).len() == 0
+    a.s.chats[1].buzzed_at = 5000
+    // Not before its window is there.
+    assert a.shakes([]).len() == 0 && a.talks[0].shake_from == 0
+    a.s.now = 5100
+    assert a.shakes([.Chat(id)]) == [(0, 0, -12)] && a.shakes([.Chat(id)]).len() == 0
+    a.talks[0].slip()
+    assert a.talks[0].slide == 0.0
+    a.s.now = 5135
+    assert a.shakes([.Chat(id)]) == [(0, -12, 12)]
+    a.talks[0].slip()
+    assert drawn(.Chat(id), a).rect_of(input_id()) is .Some(r) && r.x > 24.0
+    a.s.now = 9000
+    assert a.shakes([.Chat(id)]) == [(0, 12, 0)] && a.shakes([.Chat(id)]).len() == 0
+}
+
+test "scrolling to the top shows more, then asks for more" {
+    let a = online()
+    a.s.can_history = true
+    let id: u64 = im(mut a, "amy")
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.chats[1].past = pal.Past { asked: true, more: true, from: 77 }
+    for i in 0..250 { a.s.chats[1].lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "$i", at: 0 }) }
+    a.s.outbox.clear()
+    on(mut a, .Scroll(id, 10.0), mut cmds)
+    assert a.talks[0].shown == 300 && a.s.outbox.len() == 0
+    on(mut a, .Scroll(id, 10.0), mut cmds)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"before\":77")
+    on(mut a, .Scroll(id, 10.0), mut cmds)
+    assert a.s.outbox.len() == 1
+    on(mut a, .Scroll(id, -10.0), mut cmds)
+    assert a.talks[0].shown == SHOWN
+}
+
+test "the menu under your name has what the server can do" {
+    let a = online()
+    let plain: u64 = lines(a).len()
+    a.s.can_hide = true
+    a.s.can_custom = true
+    assert lines(a).len() == plain + 8
+    a.s.custom = .Some(pal.CustomStatus { text: "Lunch" })
+    a.s.away = .Some("brb")
+    assert lines(a).len() == plain + 10 && lines(a)[0].text == "I'm Back"
+}
+
+test "how you signed on is remembered, but not from the command line, and never the password" {
+    let a = signed_off("n00b")
+    a.password.set("hunter22")
+    a.encrypt = false
+    remember(mut a, false)
+    assert a.kept == pal.Settings {}
+    a.s.online = true
+    remember(mut a, true)
+    assert a.kept.name == ""
+    a.s.idle_after = 5
+    remember(mut a, false)
+    assert a.kept == pal.Settings { name: "n00b", server: "localhost", encrypt: false, idle_after: 5 }
+    assert !std.json.encode(a.kept).contains("hunter22")
+}

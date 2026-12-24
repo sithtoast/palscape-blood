@@ -22,9 +22,15 @@ find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
 # Draws on the GPU under WSL, where Blood's `ui` only finds the CPU. It fits 0.0.20 only.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-gpu.patch; fi
+# On Linux each window had its own Vulkan, and NVIDIA's driver can crash the others when one closes.
+# It fits on top of ui-gpu.patch.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-one-instance.patch; fi
 # `ui` has no way to set a window's icon.
 git apply tools/ui-icon.patch
 # On Windows `ui` draws on the lowest-power card, which wastes memory when the display is on another.
 git apply tools/ui-display-gpu.patch
 # `ui` knows about the right mouse button, but Linux and Windows never tell it.
 git apply tools/ui-right-click.patch
+# Desktops know every window as palscape-blood. On Wayland each had its title for a name, so taskbars
+# didn't group them. Linux only, and it fits on top of ui-icon.patch.
+if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi

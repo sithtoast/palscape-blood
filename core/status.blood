@@ -1,0 +1,239 @@
+/// How others see you: idle, with a custom status, or offline though you aren't. Also buzzes, and the
+/// IMs from before you signed on. Pure, like the rest of `State`.
+namespace pal
+
+/// How long before you're idle, unless you choose otherwise, in minutes. 0 is never.
+pub const IDLE_AFTER: u64 = 10
+/// You're back when something was typed or clicked this recently, in milliseconds.
+priv const BACK_WITHIN: u64 = 30000
+
+pub const MAX_STATUS: u64 = 60
+
+/// An emoji, the words with it, and whether it shows you as busy. The Mac app's list.
+pub const PRESETS: [(str, str, bool); 10] = [
+    ("⏳", "Be right back", false), ("⛔️", "Busy", true), ("📞", "On the phone", true), ("🚶", "Not at my desk", false), ("🍔", "Out to lunch", false),
+    ("👟", "Stepped out", false), ("🎮", "Gaming", true), ("🎧", "Listening to music", false), ("🏝️", "On vacation", false), ("😴", "Sleeping", true),
+]
+
+/// IMs asked for at a time.
+priv const PAST_PAGE: u64 = 50
+
+/// What the server still has of an IM conversation from before.
+pub struct Past {
+    /// It was asked for. That waits until someone looks at the conversation.
+    asked: bool = false,
+    busy: bool = false,
+    more: bool = false,
+    /// The time of the oldest we have.
+    from: u64 = 0,
+}
+
+pub fn CustomStatus.shown(c: CustomStatus) -> str { if c.emoji is .Some(e) { "$e ${c.text}" } else { c.text.clone() } }
+
+/// Your own status, unless its time is up.
+pub fn State.custom_now(s: State) -> Option<CustomStatus> {
+    let .Some(c) = s.custom else { return .None }
+    if c.until is .Some(t) && t <= s.now { .None } else { .Some(c.clone()) }
+}
+
+/// What goes under your own name: "Away: brb", "🎮 Gaming", "👻 Invisible · Available".
+pub fn State.my_standing(s: State) -> str {
+    let mine: Option<CustomStatus> = s.custom_now()
+    let is: str = if s.away is .Some(m) { "Away: $m" } else if mine is .Some(c) { c.shown() } else { "" }
+    if s.invisible { if is.len() > 0 { "👻 Invisible · $is" } else { "👻 Invisible" } } else if is.len() > 0 { is } else { "Available" }
+}
+
+// ── idle ────────────────────────────────────────────────────────────────────────────────────
+
+/// Says whether you're idle when that changes. `ms` is how long since you last typed or moved the
+/// mouse. An away message comes first.
+pub fn State.quiet(mut s: State, ms: u64) {
+    if !s.online || s.quit || s.cut() || s.away is .Some(_) { return }
+    let want: bool = s.idle_after > 0 && ms >= if s.idle { BACK_WITHIN } else { s.idle_after * 60000 }
+    if want == s.idle { return }
+    s.idle = want
+    send(mut s, "setStatus", std.json.encode(SetStatus { status: if want { "idle" } else { "online" } }), .Quiet)
+}
+
+// ── a custom status, and appearing offline ──────────────────────────────────────────────────
+
+/// Sets a status, or clears it.
+pub fn State.set_custom(mut s: State, status: Option<CustomStatus>) {
+    if !s.can_custom { s.note("This server doesn't have custom statuses."); return }
+    if status is .Some(c) && c.text.char_count() > MAX_STATUS { s.note("A status can be at most $MAX_STATUS characters."); return }
+    send(mut s, "setCustomStatus", std.json.encode(SetCustom { status: status.clone() }), .Status)
+}
+
+/// Appears offline to everyone but `visible_to`, or stops.
+pub fn State.set_invisible(mut s: State, on: bool) {
+    if !s.can_hide { s.note("This server doesn't have that."); return }
+    send(mut s, "setInvisible", std.json.encode(SetInvisible { invisible: on }), .Status)
+}
+
+/// Whether `name` still sees you while you appear offline.
+pub fn State.show_to(mut s: State, name: str, visible: bool) {
+    if !s.can_hide { s.note("This server doesn't have that."); return }
+    send(mut s, "setVisibleTo", std.json.encode(SetVisibleTo { name: name.clone(), visible }), .Status)
+}
+
+/// Back to plain "Available": no away message, no status, and not hiding.
+pub fn State.available(mut s: State) {
+    if s.away is .Some(_) { s.submit("/back") }
+    if s.custom is .Some(_) { s.set_custom(.None) }
+    if s.invisible { s.set_invisible(false) }
+}
+
+fn on_custom(mut s: State, status: Option<CustomStatus>, tell: bool) {
+    s.custom = status.clone()
+    if !tell { return }
+    s.note(if status is .Some(c) { "Your status is now: ${c.shown()}${if c.busy == .Some(true) { " (busy)" } else { "" }}" } else { "Your status is cleared." })
+}
+
+fn on_hiding(mut s: State, h: Hiding, tell: bool) {
+    s.invisible = h.invisible
+    s.visible_to = h.visible_to.clone()
+    if !tell { return }
+    let who: str = std.text.join([v.name.clone() for v in h.visible_to], ", ")
+    s.note(if h.invisible {
+        "You look offline to everyone${if who.len() > 0 { " but $who" } else { "" }}. /visible shows you again."
+    } else {
+        "Everyone can see that you're on.${if who.len() > 0 { " When you appear offline, these still see you: $who." } else { "" }}"
+    })
+}
+
+// ── buzzes ──────────────────────────────────────────────────────────────────────────────────
+
+/// Shakes their window.
+pub fn State.buzz(mut s: State, i: u64) {
+    if !(s.chats[i].kind is .Im) { s.note("You can buzz someone in an IM: /buzz NAME"); return }
+    let to: str = s.chats[i].title.clone()
+    if !s.can_buzz { note_in(mut s, i, "This server doesn't have buzzes."); return }
+    send(mut s, "buzz", std.json.encode(BuzzTo { to: to.clone() }), .Buzz { chat: to })
+}
+
+fn on_buzz(mut s: State, b: Buzz) {
+    let i: u64 = open_chat(mut s, .Im, b.from)
+    s.chats[i].buzzed_at = s.now
+    s.buzzes += 1
+    add_line(mut s, i, ChatLine { kind: .Buzz, from: b.from.clone(), text: "BUZZ!!!", at: s.now })
+}
+
+// ── IMs from before ─────────────────────────────────────────────────────────────────────────
+
+/// Asks for the newest IMs in conversation `i`, the first time it's looked at.
+fn ask_past(mut s: State, i: u64) {
+    if !s.can_history || s.chats[i].past.asked { return }
+    s.chats[i].past.asked = true
+    past_page(mut s, i, .None)
+}
+
+/// Asks for the ones before those. False when there are none, or no room for them here.
+pub fn State.ask_older(mut s: State, i: u64) -> bool {
+    let p: Past = s.chats[i].past.clone()
+    if s.cut() || !(s.chats[i].kind is .Im) || !p.more || p.busy || s.chats[i].lines.len() + PAST_PAGE > MAX_LINES { return false }
+    past_page(mut s, i, .Some(p.from))
+    true
+}
+
+priv fn past_page(mut s: State, i: u64, before: Option<u64>) {
+    s.chats[i].past.busy = true
+    let id: u64 = s.chats[i].id
+    let whom: str = s.chats[i].title.clone()
+    send(mut s, "getIMHistory", std.json.encode(GetPast { with: whom, before, limit: PAST_PAGE }), .Past { id })
+}
+
+/// Files them without counting them as news.
+fn on_past(mut s: State, id: u64, h: History) {
+    let .Some(i) = s.chat_at(id) else { return }
+    s.chats[i].past.busy = false
+    s.chats[i].past.more = h.more && h.messages.len() > 0
+    if h.messages.len() > 0 { s.chats[i].past.from = h.messages[0].at }
+    let me: str = s.me.clone()
+    // Newest first, so a conversation that fills up loses the oldest.
+    for n in 0..h.messages.len() {
+        let m = h.messages[h.messages.len() - 1 - n]
+        if !s.seen.insert(m.id.clone()) { continue }
+        let mine: bool = m.from_number == s.number
+        let _ = file_line(mut s, i, ChatLine { kind: if mine { .Mine } else { .Theirs }, from: if mine { me.clone() } else { m.from.clone() }, text: m.text.clone(), at: m.at })
+    }
+}
+
+/// Puts a line where its time belongs. False when it's older than all a full conversation keeps.
+fn file_line(mut s: State, i: u64, move line: ChatLine) -> bool {
+    let at: u64 = s.chats[i].lines.len()
+    while at > 0 && s.chats[i].lines[at - 1].at > line.at { at -= 1 }
+    if s.chats[i].lines.len() >= MAX_LINES {
+        if at == 0 { return false }
+        let _ = s.chats[i].lines.try_remove(0)
+        at -= 1
+    }
+    // `at` is never past the end.
+    try { s.chats[i].lines.insert(at, line)? } catch { std.NotFound => return false }
+    true
+}
+
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+
+/// "🎮 Gaming" as its emoji and its words.
+pub fn split_emoji(t: str) -> (Option<str>, str) {
+    let (first, rest) = split_word(t)
+    // Where the emoji are in Unicode. Letters of any language start with other bytes.
+    if rest.len() > 0 && (first.byte(0) == 0xF0 || first.byte(0) == 0xE2) { (.Some(first), rest) } else { (.None, t.clone()) }
+}
+
+/// Commands about how others see you. False when `word` isn't one.
+fn status_command(mut s: State, word: str, rest: str) -> bool {
+    match word {
+        "/buzz" => {
+            if rest.len() > 0 { let i: u64 = open_chat(mut s, .Im, rest); s.show(i) }
+            let i: u64 = s.active
+            s.buzz(i)
+        },
+        "/status" | "/busy" => {
+            if rest.len() == 0 { s.note("Say what you're up to, for example: $word 🎮 Gaming   (/status off clears it)"); return true }
+            if std.text.lower(rest) == "off" { s.set_custom(.None); return true }
+            let (emoji, text) = split_emoji(rest)
+            s.set_custom(.Some(CustomStatus { text, emoji, busy: if word == "/busy" { .Some(true) } else { .None } }))
+        },
+        "/invisible" => s.set_invisible(true),
+        "/visible" => if rest.len() > 0 { s.show_to(rest, true) } else { s.set_invisible(false) },
+        "/hide" => if rest.len() > 0 { s.show_to(rest, false) } else { s.note("Who from? For example: /hide n00b   (/invisible hides you from everyone)") },
+        "/available" => s.available(),
+        "/idle" => {
+            let n: Option<u64> = try { .Some(std.num.parse_u64(rest)?) } catch { _ => .None }
+            if n is .Some(m) && m <= MAX_IDLE { s.idle_after = m }
+            else if rest.len() > 0 { s.note("How many minutes, up to $MAX_IDLE? For example: /idle 10   (/idle 0 is never)"); return true }
+            s.note(if s.idle_after == 0 { "You're never shown as idle." } else { "You're shown as idle after ${s.idle_after} minute${if s.idle_after == 1 { "" } else { "s" }}. /idle 0 stops that." })
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// The longest wait before you're idle, in minutes.
+pub const MAX_IDLE: u64 = 480
+
+// ── days ────────────────────────────────────────────────────────────────────────────────────
+
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/// "Monday, December 21", "Yesterday" or "Today".
+pub fn day_name(at: u64, now: u64, zone: i64) -> str {
+    let d: i64 = day_of(at, zone)
+    let today: i64 = day_of(now, zone)
+    if d == today { return "Today" }
+    if d + 1 == today { return "Yesterday" }
+    let (_, m, day) = civil(d)
+    "${DAYS[((d + 4) % 7).to_u64()]}, ${MONTHS[(m - 1).to_u64()]} $day"
+}
+
+/// The day to put over line `i`, when it isn't the day of the line before it, or today's if it's the first.
+pub fn new_day(lines: Vec<ChatLine>, i: u64, now: u64, zone: i64) -> Option<str> {
+    let at: u64 = lines[i].at
+    if at == 0 || now == 0 { return .None }
+    let was: u64 = if i > 0 { lines[i - 1].at } else { now }
+    if was == 0 || day_of(was, zone) == day_of(at, zone) { .None } else { .Some(day_name(at, now, zone)) }
+}
+
+/// The end of today, for a status that lasts until then.
+pub fn midnight(now: u64, zone: i64) -> u64 { ((day_of(now, zone) + 1) * 86400 - zone).to_u64() * 1000 }
