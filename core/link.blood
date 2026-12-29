@@ -96,12 +96,12 @@ fn give_up_waiting(mut s: State) {
     for id in ids {
         let .Some(why) = s.pending.remove(id) else { continue }
         match why {
-            .Im { chat, text } => s.unsure.push(Unsure { chat: chat.clone(), text: text.clone() }),
+            .Im { chat, text, .. } => s.unsure.push(Unsure { chat: chat.clone(), text: text.clone() }),
             .Sealed { to, text, .. } => { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent (\"$text\"): $MAYBE_LOST") },
             .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
             .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
-            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } => on_fault(mut s, late, why),
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } | .Walk { .. } | .Build { .. } | .Offer { .. } | .Account(_) => on_fault(mut s, late, why),
             .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
             .Quiet | .Hushed | .Plea | .Backup | .Approve(_) | .Listing | .Piece | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
         }

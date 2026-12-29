@@ -1,0 +1,225 @@
+/// The format bar, rooms of your own, props, and "Password and Sign-In", with no window.
+namespace palscape.window
+
+priv fn learns(mut a: App, line: str) fails { std.json.Bad } { a.s.apply(pal.decode(line)?); a.settle() }
+priv fn acts(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, move m, mut cmds) }
+priv fn last_id(a: App) -> u64 { a.s.next_id - 1 }
+
+/// In "Attic", which is ours, with Bob.
+priv fn home() -> App fails { std.json.Bad } {
+    let a = signed_off("n00b")
+    a.stage = .Connected
+    a.s.sign_on("n00b", "hunter22")
+    learns(mut a, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"worlds\",\"topicRooms\",\"rooms\",\"twoFactor\",\"recovery\",\"safety\"]}}")?
+    learns(mut a, "{\"roomState\":{\"room\":{\"name\":\"Attic\",\"category\":\"Member Rooms\",\"topic\":\"dust\",\"scene\":\"lounge\",\"owner\":\"n00b\",\"ownerNumber\":10002,\"canEdit\":true,\"doors\":[{\"id\":\"d1\",\"x\":0.1,\"y\":0.2,\"width\":0.2,\"height\":0.3,\"target\":\"The Lobby\"}]},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"😎\"},{\"name\":\"Bob\",\"avatar\":\"👾\"}]}}")?
+    a.s.rooms = [pal.RoomInfo { name: "The Lobby", category: "Hangouts" }, pal.RoomInfo { name: "Attic", category: "Member Rooms" }, pal.RoomInfo { name: "Popup", category: "User Rooms" }]
+    a.s.show(0)
+    a.s.outbox.clear()
+    a
+}
+
+test "picked words get the look, or else everything does" {
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    a.talks[0].input.set("one two six")
+    a.talks[0].input.select(4, 7)
+    acts(mut a, .Restyle(id, .Color, "#d6293e"))
+    assert a.talks[0].spans.len() == 1 && a.s.look.color is .None
+    // Typing in front of them takes them along.
+    a.talks[0].input.select(0, 0)
+    acts(mut a, .Edit(id, typed(a.talks[0].input, "No ")))
+    assert a.talks[0].spans[0].from == 7 && a.talks[0].spans[0].to == 10
+    acts(mut a, .Restyle(id, .Size, "huge"))
+    assert a.s.look.size == .Some("huge")
+    a.s.outbox.clear()
+    acts(mut a, .Submit(id))
+    let sent: str = a.s.outbox[a.s.outbox.len() - 1].clone()
+    assert sent.contains("\"text\":\"No one two six\"") && sent.contains("\"size\":\"huge\"") && sent.contains("{\"from\":7,\"to\":10,\"color\":\"#d6293e\"}")
+    assert a.talks[0].spans.len() == 0 && a.talks[0].input.value == ""
+    acts(mut a, .Unstyle(id))
+    assert a.s.look == (pal.TextStyle {})
+}
+
+test "markers go around the picked words, which stay picked" {
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    a.talks[0].input.set("so good")
+    a.talks[0].input.select(3, 7)
+    acts(mut a, .Wrap(id, "__"))
+    assert a.talks[0].input.value == "so __good__" && a.talks[0].input.selection.start() == 5 && a.talks[0].input.selection.end() == 9
+    a.talks[0].input.set("")
+    acts(mut a, .Wrap(id, "*"))
+    assert a.talks[0].input.value == "**" && a.talks[0].input.selection.start() == 1 && a.talks[0].input.selection.empty()
+}
+
+test "a highlight is for picked words, and the last one is remembered" {
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    a.talks[0].input.set("hey you")
+    a.talks[0].input.select(4, 7)
+    acts(mut a, .Restyle(id, .Back, "#9fd8ff"))
+    assert a.talks[0].spans[0].back == .Some("#9fd8ff") && a.kept.highlight == "#9fd8ff"
+    let w = drawn(.Chat(id), a)
+    assert w.rect_of(bar_id()) is .Some(_) && w.rect_of(ui.key("root").child("page").child("main").child("preview")) is .Some(_)
+}
+
+test "a room is made in its sheet, which stays while there's trouble" {
+    let a = home()?
+    a.rooms_open = true
+    acts(mut a, .Ask(.NewRoom))
+    assert a.ask_win == .Rooms && !a.can_answer()
+    a.answer.set("Cellar")
+    a.others.set("wine")
+    acts(mut a, .Scene("arcade"))
+    let _ = drawn(.Rooms, a)
+    a.s.outbox.clear()
+    acts(mut a, .Answer)
+    assert a.s.outbox[0].contains("\"createRoom\":{\"name\":\"Cellar\",\"topic\":\"wine\",\"scene\":\"arcade\"}")
+    let id: u64 = last_id(a)
+    learns(mut a, "{\"re\":$id,\"error\":{\"code\":\"roomExists\",\"message\":\"There's a Cellar already.\"}}")?
+    assert a.ask is .Some(.NewRoom) && a.s.building.trouble == "There's a Cellar already."
+    a.answer.set("Cellar 2")
+    acts(mut a, .Answer)
+    let next: u64 = last_id(a)
+    learns(mut a, "{\"re\":$next,\"roomState\":{\"room\":{\"name\":\"Cellar 2\",\"ownerNumber\":10002},\"occupants\":[]}}")?
+    assert a.ask is .None && a.windows().len() == 4
+}
+
+test "room settings send only what's different" {
+    let a = home()?
+    let id: u64 = a.talks[0].id
+    a.popup = .Some(Popup { win: .Chat(id), of: .Room(id), x: 0.0, y: 0.0 })
+    acts(mut a, .Ask(.RoomSettings(id)))
+    assert a.ask_win == .Chat(id) && a.answer.value == "Attic" && a.others.value == "dust" && a.plan.scene == "lounge"
+    acts(mut a, .Locked(true))
+    let _ = drawn(.Chat(id), a)
+    a.s.outbox.clear()
+    acts(mut a, .Answer)
+    assert a.s.outbox[0].contains("\"updateRoom\":{\"room\":\"Attic\",\"locked\":true}")
+    assert [i.text.clone() for i in items(a, .Room(id)) if i.text.len() > 0] == ["My Props…", "Room Settings…", "Who's Who…", "Change Doors", "Delete Room…"]
+    a.s.chats[1].place.can_edit = false
+    a.s.chats[1].place.mine = false
+    a.s.chats[1].place.owner = "Bob"
+    assert [i.text.clone() for i in items(a, .Room(id)) if i.text.len() > 0] == ["My Props…", "Bob's room"]
+}
+
+test "clicking a door walks through it, and anywhere else walks there" {
+    let a = home()?
+    let id: u64 = a.talks[0].id
+    acts(mut a, .Walk(id, 0.2, 0.3))
+    assert a.s.outbox[0].contains("\"walk\":{\"room\":\"Attic\",\"door\":\"d1\"}")
+    acts(mut a, .Walk(id, 0.8, 0.8))
+    assert !a.s.outbox[1].contains("\"door\"")
+}
+
+test "doors are drawn, changed and taken away before they're saved" {
+    let a = home()?
+    let id: u64 = a.talks[0].id
+    acts(mut a, .Doors(id, true))
+    a.s.outbox.clear()
+    acts(mut a, .Draw(.Down(0.5, 0.2)))
+    acts(mut a, .Draw(.Move(0.7, 0.6)))
+    let _ = drawn(.Chat(id), a)
+    acts(mut a, .Draw(.Up))
+    let d: Doorway = a.doors.clone() ?? Doorway { id: 0, doors: [], to: (0.0, 0.0) }
+    // Rooms that go when they're empty, and this one, aren't places to lead to.
+    assert a.ask is .Some(.DoorTo) && d.doors.len() == 2 && d.doors[1].target == "The Lobby" && (d.doors[1].width - 0.2).abs() < 0.001
+    let _ = drawn(.Chat(id), a)
+    // Cancelling the sheet takes back one that was only just drawn.
+    acts(mut a, .Menu(false))
+    assert (a.doors ?? d).doors.len() == 1
+    // A click on one is about that one.
+    acts(mut a, .Draw(.Down(0.2, 0.3)))
+    acts(mut a, .Draw(.Up))
+    a.answer.set("Out")
+    acts(mut a, .Answer)
+    assert (a.doors ?? d).doors[0].label == .Some("Out") && a.ask is .None && a.s.outbox.len() == 0
+    acts(mut a, .SaveDoors)
+    assert a.s.outbox[0].contains("\"setDoors\"") && a.s.outbox[0].contains("\"label\":\"Out\"")
+    let n: u64 = last_id(a)
+    learns(mut a, "{\"re\":$n,\"roomChanged\":{\"room\":{\"name\":\"Attic\",\"canEdit\":true}}}")?
+    assert a.doors is .None
+}
+
+test "props are picked in their sheet, and worn when it says so" {
+    let a = home()?
+    let id: u64 = a.talks[0].id
+    a.popup = .Some(Popup { win: .Chat(id), of: .Room(id), x: 0.0, y: 0.0 })
+    acts(mut a, .Ask(.Props))
+    acts(mut a, .PutOn("🎩"))
+    acts(mut a, .PutOn("🎸"))
+    acts(mut a, .PutOn("hat"))
+    acts(mut a, .Spot(1, pal.INSTEAD))
+    assert a.worn.len() == 2 && a.worn[1].covers == .Some(true) && a.s.outbox.len() == 0
+    let _ = drawn(.Chat(id), a)
+    acts(mut a, .TakeOff(1))
+    acts(mut a, .Answer)
+    assert a.s.outbox[0].contains("\"setProps\"") && a.s.props.len() == 1 && a.ask is .None
+    acts(mut a, .About(.Offer(id), "Bob"))
+    acts(mut a, .PutOn("👑"))
+    acts(mut a, .Answer)
+    assert a.s.outbox[1].contains("\"offerProp\":{\"room\":\"Attic\",\"to\":\"Bob\",\"emoji\":\"👑\"}")
+    learns(mut a, "{\"propOffered\":{\"room\":\"Attic\",\"from\":\"Bob\",\"emoji\":\"🐸\"}}")?
+    assert drawn(.Chat(id), a).rect_of(ui.key("root").child("page").child("main").child("offer")) is .Some(_)
+    let offer: u64 = a.s.offers[0].id
+    acts(mut a, .TakeOffer(offer, false))
+    assert a.s.props.len() == 1 && a.s.offers.len() == 0
+}
+
+test "the account window checks a new password before it sends it, and forgets it after" {
+    let a = home()?
+    a.password.set("hunter22")
+    acts(mut a, .Account(true))
+    assert a.windows().contains(.Account)
+    a.vault.old.set("hunter22")
+    a.vault.new.set("swordfish")
+    a.vault.again.set("swordfist")
+    a.s.outbox.clear()
+    acts(mut a, .Guard(.Change))
+    assert a.s.outbox.len() == 0 && a.s.account.trouble.contains("match")
+    a.vault.again.set("swordfish")
+    acts(mut a, .Guard(.Change))
+    let n: u64 = last_id(a)
+    learns(mut a, "{\"re\":$n,\"ok\":{}}")?
+    assert a.password.value == "swordfish" && a.vault.old.value == "" && a.vault.open && a.s.account.said.contains("changed")
+    let _ = drawn(.Account, a)
+}
+
+test "a typed command opens that window, and turning codes on shows the key" {
+    let a = home()?
+    acts(mut a, .Command("/codes on"))
+    assert a.vault.open
+    let asked: u64 = last_id(a)
+    learns(mut a, "{\"re\":$asked,\"twoFactor\":{\"on\":false,\"devices\":[]}}")?
+    a.vault.old.set("hunter22")
+    acts(mut a, .Guard(.Start))
+    let n: u64 = last_id(a)
+    learns(mut a, "{\"re\":$n,\"twoFactorSetup\":{\"secret\":\"ABCDEFGH\",\"link\":\"otpauth://totp/Palscape:n00b?secret=ABCDEFGH\"}}")?
+    assert drawn(.Account, a).rect_of(ui.key("root").child("page").child("scroll").child("form").child("qr")) is .Some(_)
+    a.vault.code.set("123 456")
+    acts(mut a, .Guard(.Confirm))
+    assert a.s.outbox[a.s.outbox.len() - 1].contains("\"confirmTwoFactor\":{\"code\":\"123456\"}")
+    acts(mut a, .Account(false))
+    assert a.vault.code.value == "" && a.s.account.setup is .None
+}
+
+test "no code needs more lines than one of its bands can draw" {
+    // A canvas drops what's past 256.
+    for n in [40u64, 110, 150, 287] {
+        let .Some(q) = pal.qr_of("Aa0".repeat(100)[0..n]) else { assert false; return }
+        let most: u64 = 0
+        for band in 0..(q.side + 6) / 7 {
+            let runs: u64 = 0
+            for y in band * 7..std.num.min(band * 7 + 7, q.side) { for x in 0..q.side { if q.at(x, y) && (x == 0 || !q.at(x - 1, y)) { runs += 1 } } }
+            most = std.num.max(most, runs)
+        }
+        assert most > 0 && most <= 256
+    }
+}
+
+test "copying the key goes through its own window" {
+    let a: App = home()?
+    a.s.account.setup = .Some(pal.CodesSetup { secret: "ABCD", link: "otpauth://x" })
+    guard(mut a, .CopyKey)
+    assert a.copy == "ABCD" && a.copy_from == .Some(Win.Account)
+}

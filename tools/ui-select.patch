@@ -1,0 +1,122 @@
+diff --git a/pkg/ui/routing/ephemera.blood b/pkg/ui/routing/ephemera.blood
+index 0d2f22e..bf38de9 100644
+--- a/pkg/ui/routing/ephemera.blood
++++ b/pkg/ui/routing/ephemera.blood
+@@ -127,3 +127,18 @@ pub fn InputClickTracker.reset(mut t: InputClickTracker) {
+ 
++/// Presses on a single-line field: how many in a row, and what the first of a drag selected.
++@derive(Copy)
++pub struct FieldClick {
++    id: u64 = 0
++    x: f32 = 0.0
++    ns: u64 = 0
++    count: u32 = 0
++    from: u64 = 0
++    to: u64 = 0
++    /// Of the input being handled now.
++    now: u64 = 0
++    shift: bool = false
++}
++
+ pub struct Ephemera {
++    field_click: ui.engine.FieldClick = ui.engine.FieldClick {}
+     hover: ui.Id
+diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
+index 9e6a44f..91a83c7 100644
+--- a/pkg/ui/slab/field.blood
++++ b/pkg/ui/slab/field.blood
+@@ -1006 +1006,55 @@ fn collapse_field_selection<Msg>(mut w: ui.Scene<Msg>) -> ui.engine.FrameKind {
+ }
++
++/// The app's copy of a field's selection, when keys or the pointer have moved it since.
++fn field_moved<Msg>(w: ui.Scene<Msg>, field: ui.Id) -> Option<PendingField> {
++    if field.is_none() || w.eph.focus != field { return .None }
++    let .Some(f) = current_field(w, field) else { return .None }
++    if !(f.kind is .SingleLine) || f.read_only { return .None }
++    let sel = input_selection(w, field, f)
++    if sel.anchor == f.selection.anchor && sel.caret == f.selection.caret { return .None }
++    .Some(field_change_at(w, field, ui.FieldOperation.Select, "", sel, f.text_rev))
++}
++
++/// The word around `at` in the field's text.
++priv fn field_word<Msg>(w: ui.Scene<Msg>, id: ui.Id, at: u64) -> (u64, u64) {
++    let .Some(span) = current_span(w, id) else { return (at, at) }
++    let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
++    ui.edit_run(bytes, span.0.to_u64(), field_span_avail(bytes, span.0, span.1).to_u64(), at)
++}
++
++/// After `place_field_hit`: Shift extends, a second press picks the word and a third everything.
++fn press_field<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, x: f32, keep: Option<ui.FieldSelection>) -> bool {
++    let .Some(f) = current_field(w, id) else { return false }
++    if !(f.kind is .SingleLine) || f.read_only { return false }
++    let c = w.eph.field_click
++    let again = !c.shift && c.id == id.bits && c.count > 0 && c.now >= c.ns && c.now - c.ns <= 450_000_000 && std.f32.abs(x - c.x) <= 4.0
++    let count: u32 = if again { c.count % 3 + 1 } else { 1u32 }
++    let at = input_selection(w, id, f).caret
++    let sel = if c.shift && keep is .Some(k) { ui.FieldSelection { anchor: k.anchor, caret: at } }
++        else if count == 3 { ui.FieldSelection { anchor: 0u64, caret: f.value_len.to_u64() } }
++        else if count == 2 { let (lo, hi) = field_word(w, id, at); ui.FieldSelection { anchor: lo, caret: hi } }
++        else { ui.FieldSelection { anchor: at, caret: at } }
++    w.eph.field_click = ui.engine.FieldClick { id: id.bits, x, ns: c.now, count, from: sel.anchor, to: sel.caret, now: c.now, shift: c.shift }
++    sync_field_eph(mut w, id, sel)
++}
++
++/// The pointer moving with a field held: picks from where it was pressed, or whole words after two presses.
++fn drag_field<Msg>(mut w: ui.Scene<Msg>, x: f32) -> bool {
++    let id = w.eph.press
++    if id.is_none() || w.eph.focus != id || w.eph.field_click.id != id.bits { return false }
++    let .Some(f) = current_field(w, id) else { return false }
++    if !(f.kind is .SingleLine) || f.read_only || w.eph.field_click.count == 3 { return false }
++    let c = w.eph.field_click
++    let was = input_selection(w, id, f)
++    let _ = place_field_hit(mut w, id, x, .Some(was))
++    let at = input_selection(w, id, f).caret
++    let sel = if c.count != 2 { ui.FieldSelection { anchor: c.from, caret: at } }
++        else {
++            let (lo, hi) = field_word(w, id, at)
++            if at < c.from { ui.FieldSelection { anchor: c.to, caret: lo } }
++            else if at > c.to { ui.FieldSelection { anchor: c.from, caret: hi } }
++            else { ui.FieldSelection { anchor: c.from, caret: c.to } }
++        }
++    let _ = sync_field_eph(mut w, id, sel)
++    was.anchor != sel.anchor || was.caret != sel.caret
++}
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index 903f08e..cae4277 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -2450,2 +2450,4 @@ fn InputDriver.begin_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, s
+ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>) {
++    w.eph.field_click.now = if meta.time_ns != 0u64 { meta.time_ns } else { w.now_ns }
++    w.eph.field_click.shift = meta.mods.shift
+     w.input_stashed = .None
+@@ -3628,3 +3630,6 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
+         }
+-        ui.KeyIn.Escape => (ui.engine.collapse_field_selection(mut w), .Done)
++        ui.KeyIn.Escape => {
++            let need = ui.engine.collapse_field_selection(mut w)
++            (need, field_action(ui.engine.field_moved(w, w.eph.focus)))
++        }
+         _ => (ui.engine.FrameKind.Idle, .Done)
+@@ -3776,2 +3781,3 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             let held = w.eph.grip
++            let field = w.eph.press
+             let active_drag = w.eph.drag
+@@ -3800,3 +3806,3 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             let flushed = ui.engine.flush_deferred_selection(mut w)
+-            return .Ready { need: paint_if(released || flushed), action: .Done }
++            return .Ready { need: paint_if(released || flushed), action: field_action(ui.engine.field_moved(w, field)) }
+         }
+@@ -3843,3 +3849,5 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             } else {
+-                (hover_need, .Done)
++                let picked = ui.engine.drag_field(mut w, x)
++                if picked { w.hover_only_paint = false }
++                (hover_need.join(paint_if(picked)), .Done)
+             }
+@@ -3864,3 +3872,4 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep) }
+-            let down_need = paint_if(pressed || focused || modality || placed)
++            let words = if id.is_none() { false } else { ui.engine.press_field(mut w, id, x, keep) }
++            let down_need = paint_if(pressed || focused || modality || placed || words)
+             let next_grip: Option<ui.engine.DragGrip> = if picked is .Some(p)

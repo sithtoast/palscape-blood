@@ -44,13 +44,13 @@ priv fn known_size(s: Option<str>) -> Option<str> {
     .None
 }
 
-fn scale_of(size: Option<str>) -> f32 {
+pub fn scale_of(size: Option<str>) -> f32 {
     let .Some(z) = size else { return 1.0 }
     match z { "small" => 0.85, "large" => 1.2, "larger" => 1.45, "huge" => 1.8, _ => 1.0 }
 }
 
 /// "#FF8800" as its number.
-fn color_of(s: str) -> Option<u32> {
+pub fn color_of(s: str) -> Option<u32> {
     if s.len() != 7 || s.byte(0) != '#' { return .None }
     let n: u32 = 0
     for i in 1..7 {
@@ -331,7 +331,7 @@ priv fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// `color`, or the nearest mix of it with white or black that can be read on `page`.
-fn readable(color: u32, page: u32) -> u32 {
+pub fn readable(color: u32, page: u32) -> u32 {
     let c: [f64; 3] = rgb(color)
     let bg: [f64; 3] = rgb(page)
     if contrast(c, bg) >= ENOUGH { return color }

@@ -1,0 +1,212 @@
+/// QR codes, for handing the key for sign-in codes to a phone (ISO/IEC 18004). Bytes only, at error
+/// correction level M, up to version 12: 287 of them. Pure.
+namespace pal
+
+/// `side` by `side` squares, row after row. True is dark. The quiet edge around it isn't in it.
+pub struct Qr { side: u64, dark: Vec<bool> }
+
+pub fn Qr.at(q: Qr, x: u64, y: u64) -> bool { q.dark[y * q.side + x] }
+
+priv const VERSIONS: u64 = 12
+/// For each version: its codewords, the ones for errors in each block, and how many blocks.
+priv const TOTALS: [u64; 12] = [26, 44, 70, 100, 134, 172, 196, 242, 292, 346, 404, 466]
+priv const CHECKS: [u64; 12] = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22]
+priv const BLOCKS: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8]
+/// The middles of the small squares that help line it up, after the one at 6. 0 is none.
+priv const MIDDLES: [(u64, u64); 12] = [(0, 0), (18, 0), (22, 0), (26, 0), (30, 0), (34, 0), (22, 38), (24, 42), (26, 46), (28, 50), (30, 54), (32, 58)]
+
+/// What `text` looks like, or nothing when it's too long.
+pub fn qr_of(text: str) -> Option<Qr> {
+    let n: u64 = text.len()
+    let v: u64 = for i in 0..VERSIONS {
+        let room: u64 = TOTALS[i] - CHECKS[i] * BLOCKS[i]
+        if n + if i < 9 { 2 } else { 3 } <= room { break i }
+    } else { return .None }
+    let room: u64 = TOTALS[v] - CHECKS[v] * BLOCKS[v]
+    // "Bytes", how many, the bytes, and then padding.
+    let bits: Vec<bool> = []
+    put_bits(mut bits, 4, 4)
+    put_bits(mut bits, n, if v < 9 { 8 } else { 16 })
+    for i in 0..n { put_bits(mut bits, text.byte(i).to_u64(), 8) }
+    for _ in 0..std.num.min(room * 8 - bits.len(), 4) { bits.push(false) }
+    while bits.len() % 8 != 0 { bits.push(false) }
+    let data: Vec<u8> = []
+    for i in 0..bits.len() / 8 { let b: u8 = 0; for k in 0..8 { b = b * 2 + if bits[i * 8 + k] { 1 } else { 0 } }; data.push(b) }
+    let odd: bool = true
+    while data.len() < room { data.push(if odd { 0xEC } else { 0x11 }); odd = !odd }
+    let words: Vec<u8> = woven(data, v)
+    let side: u64 = 21 + v * 4
+    // The fixed parts, and which squares those are.
+    let dark: Vec<bool> = [false for _ in 0..side * side]
+    let fixed: Vec<bool> = [false for _ in 0..side * side]
+    frame(mut dark, mut fixed, side, v)
+    fill(mut dark, fixed, side, words)
+    let best: Vec<bool> = []
+    let least: u64 = 0
+    for mask in 0..8 {
+        let tried: Vec<bool> = dark.clone()
+        for y in 0..side { for x in 0..side { if !fixed[y * side + x] && masked_at(mask, x, y) { tried[y * side + x] = !tried[y * side + x] } } }
+        format(mut tried, side, mask)
+        let cost: u64 = ugly(tried, side)
+        if mask == 0 || cost < least { least = cost; best = tried }
+    }
+    .Some(Qr { side, dark: best })
+}
+
+priv fn put_bits(mut out: Vec<bool>, value: u64, count: u64) { for i in 0..count { out.push(((value >> (count - 1 - i)) & 1) == 1) } }
+
+// ── error correction ────────────────────────────────────────────────────────────────────────
+
+/// Multiplies in the field with 256 elements that QR codes use.
+priv fn times(a: u8, b: u8) -> u8 {
+    let (x, y, out): (u32, u32, u32) = (a.to_u32(), b.to_u32(), 0)
+    while y > 0 {
+        if (y & 1) == 1 { out = out ^ x }
+        x = x * 2
+        if x > 255 { x = x ^ 0x11D }
+        y = y / 2
+    }
+    out.to_u8()
+}
+
+/// What's left of `data` divided by the polynomial for that many checks.
+priv fn checks_for(data: [u8], count: u64) -> Vec<u8> {
+    let by: Vec<u8> = [0u8 for _ in 0..count]
+    by[count - 1] = 1
+    let root: u8 = 1
+    for _ in 0..count {
+        for j in 0..count { by[j] = times(by[j], root) ^ if j + 1 < count { by[j + 1] } else { 0 } }
+        root = times(root, 2)
+    }
+    let left: Vec<u8> = [0u8 for _ in 0..count]
+    for d in data {
+        let lead: u8 = d ^ left[0]
+        for j in 0..count { left[j] = (if j + 1 < count { left[j + 1] } else { 0 }) ^ times(by[j], lead) }
+    }
+    left
+}
+
+/// The data in blocks with their checks, a codeword from each in turn.
+priv fn woven(data: Vec<u8>, v: u64) -> Vec<u8> {
+    let blocks: u64 = BLOCKS[v]
+    let short: u64 = data.len() / blocks
+    let longer: u64 = data.len() % blocks
+    let parts: Vec<Vec<u8>> = []
+    let checks: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    for b in 0..blocks {
+        // The last ones have one more.
+        let n: u64 = short + if b >= blocks - longer { 1 } else { 0 }
+        let part: Vec<u8> = std.slice.to_vec(data[at..at + n])
+        checks.push(checks_for(part[..], CHECKS[v]))
+        parts.push(part)
+        at += n
+    }
+    let out: Vec<u8> = []
+    for i in 0..short + 1 { for p in parts { if i < p.len() { out.push(p[i]) } } }
+    for i in 0..CHECKS[v] { for c in checks { out.push(c[i]) } }
+    out
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+priv fn set_at(mut dark: Vec<bool>, mut fixed: Vec<bool>, side: u64, x: u64, y: u64, on: bool) { dark[y * side + x] = on; fixed[y * side + x] = true }
+
+/// How far apart two are.
+priv fn off(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn frame(mut dark: Vec<bool>, mut fixed: Vec<bool>, side: u64, v: u64) {
+    for i in 0..side { set_at(mut dark, mut fixed, side, i, 6, i % 2 == 0); set_at(mut dark, mut fixed, side, 6, i, i % 2 == 0) }
+    // The large squares in three corners, with a light edge.
+    for (cx, cy) in [(3u64, 3u64), (side - 4, 3), (3, side - 4)] {
+        for y in 0..side { for x in 0..side {
+            let d: u64 = std.num.max(off(x, cx), off(y, cy))
+            if d <= 4 { set_at(mut dark, mut fixed, side, x, y, d != 2 && d != 4) }
+        } }
+    }
+    let (a, b) = MIDDLES[v]
+    let spots: Vec<u64> = [m for m in [6u64, a, b] if m > 0]
+    for cy in spots { for cx in spots {
+        let last: u64 = side - 7
+        if (cx == 6 && cy == 6) || (cx == 6 && cy == last) || (cx == last && cy == 6) { continue }
+        for y in cy - 2..cy + 3 { for x in cx - 2..cx + 3 { set_at(mut dark, mut fixed, side, x, y, std.num.max(off(x, cx), off(y, cy)) != 1) } }
+    } }
+    // Kept for the format, which depends on the mask.
+    for i in 0..9 { for (x, y) in [(i, 8u64), (8u64, i)] { if !fixed[y * side + x] { set_at(mut dark, mut fixed, side, x, y, false) } } }
+    for i in 0..8 { set_at(mut dark, mut fixed, side, side - 1 - i, 8, false); set_at(mut dark, mut fixed, side, 8, side - 1 - i, false) }
+    if v + 1 < 7 { return }
+    let left: u64 = v + 1
+    for _ in 0..12 { left = (left * 2) ^ ((left >> 11) * 0x1F25) }
+    let all: u64 = (v + 1) * 4096 + left
+    for i in 0..18 {
+        let on: bool = ((all >> i) & 1) == 1
+        let (far, near): (u64, u64) = (side - 11 + i % 3, i / 3)
+        set_at(mut dark, mut fixed, side, far, near, on)
+        set_at(mut dark, mut fixed, side, near, far, on)
+    }
+}
+
+/// The codewords, up and down in columns two wide from the right.
+priv fn fill(mut dark: Vec<bool>, fixed: Vec<bool>, side: u64, words: Vec<u8>) {
+    let n: u64 = 0
+    let up: bool = true
+    let right: u64 = side - 1
+    loop {
+        for i in 0..side {
+            let y: u64 = if up { side - 1 - i } else { i }
+            for x in [right, right - 1] {
+                if fixed[y * side + x] { continue }
+                if n < words.len() * 8 { dark[y * side + x] = ((words[n / 8] >> (7 - n % 8).to_u8()) & 1) == 1 }
+                n += 1
+            }
+        }
+        up = !up
+        if right == 1 { break }
+        right -= 2
+        // The dotted line's column is skipped.
+        if right == 6 { right = 5 }
+    }
+}
+
+priv fn masked_at(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0 => (x + y) % 2 == 0, 1 => y % 2 == 0, 2 => x % 3 == 0, 3 => (x + y) % 3 == 0, 4 => (x / 3 + y / 2) % 2 == 0,
+        5 => x * y % 2 + x * y % 3 == 0, 6 => (x * y % 2 + x * y % 3) % 2 == 0, _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+    }
+}
+
+/// Which mask it has, twice. Level M's own bits are 0.
+priv fn format(mut dark: Vec<bool>, side: u64, mask: u64) {
+    let left: u64 = mask
+    for _ in 0..10 { left = (left * 2) ^ ((left >> 9) * 0x537) }
+    let all: u64 = (mask * 1024 + left) ^ 0x5412
+    let on: Vec<bool> = [((all >> i) & 1) == 1 for i in 0..15]
+    for i in 0..15 {
+        let (x, y): (u64, u64) = if i < 6 { (8, i) } else if i < 8 { (8, i + 1) } else if i == 8 { (7, 8) } else { (14 - i, 8) }
+        dark[y * side + x] = on[i]
+        let (x2, y2): (u64, u64) = if i < 8 { (side - 1 - i, 8) } else { (8, side - 15 + i) }
+        dark[y2 * side + x2] = on[i]
+    }
+    dark[(side - 8) * side + 8] = true
+}
+
+/// How hard it would be to read: runs of one color, squares of it, and how uneven it is.
+priv fn ugly(dark: Vec<bool>, side: u64) -> u64 {
+    let cost: u64 = 0
+    let count: u64 = 0
+    for a in 0..side {
+        for across in [true, false] {
+            let run: u64 = 0
+            let last: bool = false
+            for b in 0..side {
+                let on: bool = if across { dark[a * side + b] } else { dark[b * side + a] }
+                if b > 0 && on == last { run += 1 } else { run = 1; last = on }
+                if run == 5 { cost += 3 } else if run > 5 { cost += 1 }
+                if across && on { count += 1 }
+                if across && a > 0 && b > 0 && on == dark[a * side + b - 1] && on == dark[(a - 1) * side + b] && on == dark[(a - 1) * side + b - 1] { cost += 3 }
+            }
+        }
+    }
+    let share: u64 = count * 100 / (side * side)
+    cost + off(share, 50) / 5 * 10
+}

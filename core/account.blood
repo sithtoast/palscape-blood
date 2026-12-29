@@ -1,0 +1,173 @@
+/// The password, the recovery code, and the codes that signing on can take beside it (PROTOCOL.md, sections 6g,
+/// 6ad and 6al; Sources/PalscapeClient/TwoFactorViews.swift and RecoveryViews.swift). Pure.
+namespace pal
+
+/// Where the account stands, for the window that changes it.
+pub struct Guard {
+    /// Whether signing on takes a code, once we know, and who needs none.
+    codes: Option<bool> = .None,
+    known: Vec<KnownDevice> = [],
+    /// Turning them on has started: what to put in the authenticator app.
+    setup: Option<CodesSetup> = .None,
+    busy: bool = false,
+    trouble: str = "",
+    /// What worked last.
+    said: str = "",
+    /// How many changes have worked, ever.
+    done: u64 = 0,
+    /// Say all this in notes too.
+    loud: bool = false,
+}
+
+/// Something that takes the password, so it can't be typed where everyone sees.
+@derive(Copy, std.Eq, std.Show)
+pub enum Secret { Password, Recovery, CodesOn, CodesOff }
+
+/// What we asked for.
+pub enum Step { Password { to: str }, Recovery, Look, Start, Confirm, Stop, Drop { name: str } }
+
+pub const RECOVERY_WORDS: str = "A recovery code gets you back in if you forget your password. Making a new one replaces the old one."
+pub const CODES_WORDS: str = "A six-digit code from an app like 1Password, Bitwarden, Apple Passwords or Google Authenticator, besides your password, when you sign on from a new device."
+pub const NO_RECOVERY: str = "Your account has no recovery code, so you couldn't get back in if you forgot your password."
+
+/// How long "Later" lasts: 30 days.
+priv const PUT_OFF: u64 = 2592000000
+pub const SHORTEST: u64 = 6
+
+priv fn State.step(mut s: State, message: str, body: str, move what: Step) {
+    if !(what is .Look) { s.account.busy = true; s.account.trouble = ""; s.account.said = "" }
+    send(mut s, message, body, .Account(move what))
+}
+
+/// "123 456" as the server takes it.
+priv fn code_in(typed: str) -> Option<str> { some_text(typed.replace(" ", "")) }
+
+pub fn State.change_password(mut s: State, password: str, to: str, code: str) {
+    s.step("changePassword", std.json.encode(ChangePassword { password: password.clone(), to: to.clone(), code: code_in(code) }), .Password { to: to.clone() })
+}
+
+/// The answer is `State.recovery`.
+pub fn State.new_recovery(mut s: State, password: str, code: str) {
+    s.step("makeRecoveryCode", std.json.encode(WithPassword { password: password.clone(), code: code_in(code) }), .Recovery)
+}
+
+/// Asks whether there are sign-in codes, and which devices are remembered.
+pub fn State.ask_codes(mut s: State) { if s.can_code { s.step("getTwoFactor", "{}", .Look) } }
+
+/// Turning them on takes two steps: the key for the authenticator, and then a code from it.
+pub fn State.start_codes(mut s: State, password: str) { s.step("startTwoFactor", std.json.encode(WithPassword { password: password.clone() }), .Start) }
+pub fn State.confirm_codes(mut s: State, code: str) { s.step("confirmTwoFactor", std.json.encode(CodeOnly { code: code_in(code) ?? "" }), .Confirm) }
+pub fn State.stop_codes(mut s: State, password: str, code: str) {
+    s.step("turnOffTwoFactor", std.json.encode(WithPassword { password: password.clone(), code: code_in(code) }), .Stop)
+}
+
+/// That one needs a code to sign on again.
+pub fn State.forget_known(mut s: State, id: str) {
+    let name: str = for d in s.account.known { if d.id == id { break d.name.clone() } } else { return }
+    s.step("forgetDevice", std.json.encode(IdRef { id: id.clone() }), .Drop { name })
+}
+
+/// "Later", about the recovery code.
+pub fn State.put_off(mut s: State) { s.unsaved_way_back = false; s.later = s.now }
+
+/// "ABCD EFGH IJKL", for typing it over.
+pub fn CodesSetup.spaced(c: CodesSetup) -> str {
+    let out: str = ""
+    for i in 0..c.secret.len() { if i > 0 && i % 4 == 0 { out.push(" ") }; out.push(c.secret[i..i + 1]) }
+    out
+}
+
+// ── what we hear ────────────────────────────────────────────────────────────────────────────
+
+priv fn stepped(mut s: State, said: str) {
+    s.account.busy = false
+    s.account.trouble = ""
+    s.account.said = said.clone()
+    s.account.done += 1
+    if s.account.loud && said.len() > 0 { s.note(said.clone()) }
+}
+
+fn on_step_ok(mut s: State, what: Step) {
+    if what is .Password { to } {
+        // Getting a dropped connection back takes the new one, and so does the next sign-on.
+        s.fresh = .Some(to.clone())
+        if s.secret is .Some(p) && p.len() > 0 { s.secret = .Some(to.clone()); s.secret_due = true }
+        stepped(mut s, "Your password is changed.")
+    }
+}
+
+fn on_codes(mut s: State, c: Codes, why: Pending) {
+    s.account.codes = .Some(c.on)
+    s.account.known = c.devices.clone()
+    if why is .Account(what) { match what {
+        .Confirm => { s.account.setup = .None; stepped(mut s, "Sign-in codes are on. This computer is remembered; your other devices ask for a code the next time they sign on.") },
+        .Stop => stepped(mut s, "Sign-in codes are off."),
+        .Drop { name } => stepped(mut s, "$name needs a code to sign on again."),
+        .Look => if s.telling_codes { s.telling_codes = false; list_codes(mut s) },
+        _ => (),
+    } }
+}
+
+fn on_setup(mut s: State, c: CodesSetup) {
+    s.account.setup = .Some(c.clone())
+    s.account.busy = false
+    s.account.trouble = ""
+}
+
+/// The account has no recovery code. That's worth saying, but not at every sign-on.
+fn on_no_recovery(mut s: State) {
+    if s.later > 0 && s.now < s.later + PUT_OFF { return }
+    s.unsaved_way_back = true
+    if s.account.loud { note_in(mut s, 0, "$NO_RECOVERY /recovery makes one. /recovery later doesn't mention it for a month.") }
+}
+
+fn on_step_fault(mut s: State, what: Step, e: Refusal) {
+    if what is .Look { s.telling_codes = false }
+    s.account.busy = false
+    // Codes were turned on somewhere else since we asked.
+    if e.code == "codeNeeded" { s.account.codes = .Some(true) }
+    s.account.trouble = e.message.clone()
+    if s.account.loud || s.telling_codes { s.note(e.message.clone()) }
+}
+
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+
+/// False when `word` isn't one of these. What takes the password only sets `State.wants`.
+fn account_command(mut s: State, word: str, rest: str) -> bool {
+    let low: str = std.text.lower(rest)
+    if word == "/password" { if s.can_report { s.wants = .Some(Secret.Password) } else { s.note("This server doesn't let you change it here.") }; return true }
+    if word == "/recovery" {
+        if low == "later" { s.put_off(); s.note("All right, not for a month.") }
+        else if !s.can_recover { s.note("This server doesn't have recovery codes.") }
+        else { s.wants = .Some(Secret.Recovery) }
+        return true
+    }
+    if word != "/codes" { return false }
+    if !s.can_code { s.note("This server doesn't have sign-in codes."); return true }
+    if low == "on" || low == "off" {
+        if s.account.codes == .Some(low == "on") { s.note("They're $low already."); return true }
+        s.wants = .Some(if low == "on" { Secret.CodesOn } else { Secret.CodesOff })
+        return true
+    }
+    if low.starts_with("forget") {
+        let n: u64 = try { std.num.parse_u64(low[6..].trim())? } catch { _ => 0 }
+        if n == 0 || n > s.account.known.len() { s.note("Which one? /codes numbers them, and /codes forget 2 forgets the second."); return true }
+        let id: str = s.account.known[n - 1].id.clone()
+        s.forget_known(id)
+        return true
+    }
+    s.telling_codes = true
+    s.ask_codes()
+    true
+}
+
+priv fn list_codes(mut s: State) {
+    if s.account.codes != .Some(true) { s.note("Sign-in codes are off: your password is all it takes to sign on."); s.note("/codes on asks for more: $CODES_WORDS"); return }
+    s.note("Sign-in codes are on. /codes off turns them off. These don't need one:")
+    for n in 0..s.account.known.len() {
+        let d: KnownDevice = s.account.known[n].clone()
+        let when: str = if d.last_used > 0 { ago(d.last_used, s.now) } else { "never" }
+        s.note("${n + 1}. ${if d.current == .Some(true) { "This computer" } else { d.name.clone() }}   last signed on $when")
+    }
+    if s.account.known.len() == 0 { s.note("None yet.") } else { s.note("/codes forget and a number makes that one ask for a code again.") }
+}

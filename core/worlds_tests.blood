@@ -1,0 +1,143 @@
+namespace pal
+
+priv const CAN: str = "\"capabilities\":[\"worlds\",\"topicRooms\",\"rooms\"]"
+
+/// In a room of our own, "Attic", with Bob.
+priv fn at_home() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,$CAN}}")?
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"Attic\",\"category\":\"Member Rooms\",\"topic\":\"dust\",\"scene\":\"lounge\",\"owner\":\"n00b\",\"ownerNumber\":10002,\"canEdit\":true,\"doors\":[{\"id\":\"d1\",\"x\":0.1,\"y\":0.2,\"width\":0.2,\"height\":0.3,\"target\":\"The Lobby\",\"label\":\"Out\"}]},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"😎\",\"props\":[{\"emoji\":\"🎩\",\"x\":0,\"y\":-0.85}]},{\"name\":\"Bob\",\"avatar\":\"👾\"}]}}")?
+    s.outbox.clear()
+    s
+}
+
+priv fn last_note(s: State) -> str { let c = s.chats[s.active]; c.lines[c.lines.len() - 1].text.clone() }
+priv fn answered_with(mut s: State, body: str) fails { std.json.Bad } { let id: u64 = s.next_id - 1; feed(mut s, "{\"re\":$id,$body}")? }
+
+test "a room says whose it is, what we wear, and where its doors go" {
+    let s = at_home()?
+    let p = s.chats[1].place
+    assert p.mine && p.can_edit && !p.locked && p.owner == "n00b" && p.doors.len() == 1
+    assert s.props.len() == 1 && s.props[0].spot() == 0
+    assert (s.door_at(1, 0.15, 0.3) ?? Door {}).id == "d1" && s.door_at(1, 0.9, 0.3) is .None
+}
+
+test "making a room goes there, and trouble with it is for the sheet" {
+    let s = at_home()?
+    s.show(0)
+    s.create_room(" Cellar ", "", "arcade", MEMBER_ROOMS)
+    assert s.outbox[0].contains("\"createRoom\":{\"name\":\"Cellar\",\"scene\":\"arcade\"}") && s.building.busy
+    answered_with(mut s, "\"error\":{\"code\":\"roomLimit\",\"message\":\"You already own 3.\"}")?
+    assert !s.building.busy && s.building.trouble == "You already own 3." && s.building.done == 0
+    s.create_room("Cellar", "wine", "lobby", "Music")
+    assert s.outbox[1].contains("\"topic\":\"wine\"") && s.outbox[1].contains("\"category\":\"Music\"")
+    answered_with(mut s, "\"roomState\":{\"room\":{\"name\":\"Cellar\",\"ownerNumber\":10002},\"occupants\":[]}")?
+    assert s.building.done == 1 && s.building.trouble == "" && s.find_room("cellar") is .Some(_)
+}
+
+test "a new name goes first, and the rest under it" {
+    let s = at_home()?
+    s.change_room(1, "Loft", UpdateRoom { room: "", topic: .Some("bright"), locked: .Some(true) })
+    assert s.outbox[0].contains("\"renameRoom\":{\"room\":\"Attic\",\"to\":\"Loft\"}") && s.outbox.len() == 1
+    answered_with(mut s, "\"roomRenamed\":{\"from\":\"Attic\",\"to\":\"Loft\"}")?
+    assert s.chats[1].title == "Loft" && s.building.done == 0
+    assert s.outbox[1].contains("\"updateRoom\":{\"room\":\"Loft\",\"topic\":\"bright\",\"locked\":true}")
+    answered_with(mut s, "\"roomChanged\":{\"room\":{\"name\":\"Loft\",\"topic\":\"bright\",\"locked\":true,\"ownerNumber\":10002,\"canEdit\":true}}")?
+    assert s.building.done == 1 && s.chats[1].place.locked && s.chats[1].topic == "bright"
+    // The name it has now needs no renaming.
+    s.change_room(1, "Loft", UpdateRoom { room: "", scene: .Some("arcade") })
+    assert s.outbox[2].contains("\"updateRoom\":{\"room\":\"Loft\",\"scene\":\"arcade\"}")
+}
+
+test "who may do what in a room" {
+    let s = at_home()?
+    s.submit("/room people")
+    answered_with(mut s, "\"roomPeople\":{\"room\":\"Attic\",\"people\":{\"coOwners\":[\"amy\"],\"allowed\":[],\"removed\":{\"zed\":1790000009000,\"Bad\":1790000009000}}}")?
+    let crew = s.chats[1].place.crew ?? RoomCrew {}
+    assert crew.co_owners == ["amy"] && crew.gone() == ["Bad", "zed"]
+    assert last_note(s) == "Removed for now: Bad, zed"
+    s.submit("/room coowner Bob")
+    assert s.outbox[1].contains("\"roomAccess\":{\"room\":\"Attic\",\"name\":\"Bob\",\"change\":\"coOwner\"}")
+    // It stays known when the room changes.
+    feed(mut s, "{\"roomChanged\":{\"room\":{\"name\":\"attic\",\"canEdit\":true}}}")?
+    assert s.chats[1].place.crew is .Some(_)
+}
+
+test "a door leads on, and the conversation goes along" {
+    let s = at_home()?
+    let id: u64 = s.chats[1].id
+    s.submit("/walk out")
+    assert s.outbox[0].contains("\"walk\":{\"room\":\"Attic\",\"door\":\"d1\"}")
+    answered_with(mut s, "\"error\":{\"code\":\"roomLocked\",\"message\":\"The Lobby is locked.\"}")?
+    assert last_note(s) == "The Lobby is locked." && s.chats[1].title == "Attic"
+    s.submit("/walk 1")
+    answered_with(mut s, "\"roomState\":{\"room\":{\"name\":\"The Lobby\",\"scene\":\"lobby\"},\"occupants\":[{\"name\":\"n00b\"}]}")?
+    assert s.chats.len() == 2 && s.chats[1].id == id && s.chats[1].title == "The Lobby" && s.chats[1].lines.len() == 1
+    assert !s.chats[1].place.mine && s.chats[1].people.len() == 1
+}
+
+test "a door into a room that's open already closes the one we left" {
+    let s = at_home()?
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"The Lobby\"},\"occupants\":[{\"name\":\"n00b\"}]}}")?
+    let lobby: u64 = s.chats[2].id
+    s.go_through(1, "d1")
+    answered_with(mut s, "\"roomState\":{\"room\":{\"name\":\"The Lobby\"},\"occupants\":[{\"name\":\"n00b\"}]}")?
+    assert s.chats.len() == 2 && s.chats[1].id == lobby && s.active == 1
+}
+
+test "being shown out closes the room and says why" {
+    let s = at_home()?
+    feed(mut s, "{\"roomClosed\":{\"room\":\"Attic\",\"reason\":\"Attic was deleted.\"}}")?
+    assert s.chats.len() == 1 && s.alert == "Attic was deleted."
+}
+
+test "props are offered, worn, and seen" {
+    let s = at_home()?
+    feed(mut s, "{\"propOffered\":{\"room\":\"Attic\",\"from\":\"Bob\",\"emoji\":\"👑\"}}")?
+    assert s.offers.len() == 1 && s.offers[0].from == "Bob"
+    let id: u64 = s.offers[0].id
+    s.take_offer(id, true)
+    assert s.offers.len() == 0 && s.props.len() == 2 && s.props[1].spot() == 1
+    assert s.outbox[0].contains("\"setProps\":{\"props\":[{\"emoji\":\"🎩\"") && s.outbox[0].contains("{\"emoji\":\"👑\",")
+    assert s.chats[1].people[0].props.len() == 2
+    feed(mut s, "{\"propsChanged\":{\"room\":\"Attic\",\"name\":\"Bob\",\"props\":[{\"emoji\":\"🎈\",\"x\":0.8,\"y\":-0.9}]}}")?
+    assert s.chats[1].people[1].props[0].spot() == 4
+    // The last one makes room.
+    let on = with_prop(with_prop(s.props, "🎸"), "☕️")
+    assert on.len() == 3 && on[2].emoji == "☕️"
+}
+
+test "a picture someone wears keeps what the server needs when we change another" {
+    let p = Prop { emoji: "⭐", media: .Some("m1"), size: .Some(1.5) }
+    let q = p.worn_at(INSTEAD)
+    assert q.covers == .Some(true) && q.media == .Some("m1") && q.spot() == INSTEAD && q.worn_at(2).covers is .None
+}
+
+test "props and offers from the terminal" {
+    let s = at_home()?
+    s.submit("/props 🎸 🍕")
+    assert s.props.len() == 2 && s.props[0].emoji == "🎸"
+    s.submit("/props hat")
+    assert s.props.len() == 2 && last_note(s).contains("emoji")
+    s.submit("/offer Bob 🌸")
+    assert s.outbox[1].contains("\"offerProp\":{\"room\":\"Attic\",\"to\":\"Bob\",\"emoji\":\"🌸\"}")
+    answered_with(mut s, "\"ok\":{}")?
+    assert last_note(s) == "You offered Bob 🌸"
+    s.submit("/props off")
+    assert s.props.len() == 0
+}
+
+test "doors are numbered, made and taken away" {
+    let s = at_home()?
+    s.submit("/room door The Rooftop")
+    assert s.outbox[0].contains("\"setDoors\"") && s.outbox[0].contains("\"target\":\"The Rooftop\"") && s.outbox[0].contains("\"id\":\"door2\"") && s.outbox[0].contains("\"id\":\"d1\"")
+    s.submit("/room nodoor 1")
+    assert s.outbox[1].contains("\"doors\":[]")
+    s.submit("/room delete")
+    assert s.outbox.len() == 2
+    s.chats[1].place.can_edit = false
+    s.submit("/room lock")
+    assert s.outbox.len() == 2 && last_note(s).contains("owners")
+}

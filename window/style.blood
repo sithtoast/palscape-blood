@@ -1,0 +1,183 @@
+/// The bar over a message field: sizes, colors, highlights and markers, for everything you write or for the
+/// words you picked (Sources/PalscapeClient/Formatting.swift). It has no fonts, since these clients don't draw them.
+namespace palscape.window
+
+pub const RAINBOW: str = "🌈"
+
+pub fn bar_id() -> ui.Id { ui.key("root").child("page").child("main").child("bar") }
+
+/// The words picked in a conversation's field, as bytes from and to, if there are any.
+priv fn Talk.picked(t: Talk) -> Option<(u64, u64)> {
+    let s = t.input.selection
+    if s.empty() || s.end() > t.input.value.len() { .None } else { .Some((s.start(), s.end())) }
+}
+
+/// What the picked words have, or else everything.
+priv fn App.now(a: App, t: u64, what: pal.Aspect) -> Option<str> {
+    let whole: Option<str> = match what { .Color => a.s.look.color.clone(), .Size => a.s.look.size.clone(), .Back => .None }
+    let talk = a.talks[t]
+    match talk.picked() { .Some((from, _)) => match pal.look_at_byte(talk.spans, from, what) { .Some(x) => .Some(x), .None => whole }, .None => whole }
+}
+
+/// What typing did to the words with a look of their own.
+pub fn Talk.typed(mut t: Talk, was: str) { t.spans = pal.carry(t.spans, was, t.input.value) }
+
+/// One of the bar's choices, for the conversation with that id.
+pub fn restyle(mut a: App, id: u64, what: pal.Aspect, value: str) {
+    let .Some(t) = a.talk_ix(id) else { return }
+    if what is .Back && value.len() > 0 { a.kept.highlight = value.clone() }
+    if a.talks[t].picked() is .Some((from, to)) {
+        // Even the usual, where everything else isn't.
+        let usual: Option<str> = if what is .Size && a.s.look.size is .Some(_) { .Some("normal") } else { .None }
+        let v: Option<str> = if value.len() == 0 || value == "normal" { usual } else { .Some(value.clone()) }
+        a.talks[t].spans = pal.paint_over(a.talks[t].spans, from, to, what, v)
+        return
+    }
+    match what { .Size => a.s.set_size(value), .Color => a.s.set_color(value), .Back => () }
+}
+
+/// Back to the usual: the picked words, or everything.
+pub fn unstyle(mut a: App, id: u64) {
+    let .Some(t) = a.talk_ix(id) else { return }
+    if a.talks[t].picked() is .Some((from, to)) {
+        for what in [pal.Aspect.Color, pal.Aspect.Size, pal.Aspect.Back] { a.talks[t].spans = pal.paint_over(a.talks[t].spans, from, to, what, .None) }
+        return
+    }
+    a.talks[t].spans = []
+    a.s.look = pal.TextStyle {}
+}
+
+/// Puts markers such as `*` around the picked words, or a pair of them where the caret is.
+pub fn wrap_in(mut a: App, id: u64, mark: str) {
+    let .Some(t) = a.talk_ix(id) else { return }
+    let s = a.talks[t].input.selection
+    let text: str = a.talks[t].input.value.clone()
+    let (from, to): (u64, u64) = (std.num.min(s.start(), text.len()), std.num.min(s.end(), text.len()))
+    // The later one first, so the first one's place is still right.
+    let half: str = "${text[0..to]}$mark${text[to..]}"
+    let whole: str = "${half[0..from]}$mark${half[from..]}"
+    let spans: Vec<pal.Span> = pal.carry(pal.carry(a.talks[t].spans, text, half), half, whole)
+    a.talks[t].input.set(whole)
+    a.talks[t].input.select(from + mark.len(), to + mark.len())
+    a.talks[t].spans = spans
+}
+
+/// Every message's own look, on the page behind it.
+pub fn App.my_ink(a: App, p: Pen) -> (f32, u32) {
+    let color: u32 = if a.s.look.color is .Some(c) && pal.color_of(c) is .Some(n) { pal.readable(n, p.look.page) } else { p.look.ink }
+    (13.0 * pal.scale_of(a.s.look.size), color)
+}
+
+/// The field itself is in it too. Rainbows only show over it.
+pub fn message_spec(a: App, p: Pen, mut v: ui.View<Msg>, f: ui.TextField) -> ui.FieldSpec {
+    let (size, color) = a.my_ink(p)
+    let look = v.style(ui.Style {
+        font: ui.Font.sized(size, REGULAR), color: .Some(hue(if f.value.len() == 0 { p.look.faint } else { color }))
+        caret_ink: .Some(hue(p.look.ink)), pad: ui.Insets.xy(0.0, 2.0), bg: .Some(ui.Color.clear())
+    })
+    ui.FieldSpec { h: .Fixed(std.num.max((size * 1.4 + 4.0).round(), 22.0)), style: look }
+}
+
+/// The message as it will look, when some of it won't look like the rest.
+pub fn preview(a: App, p: Pen, t: u64, wide: f32, mut v: ui.View<Msg>) {
+    let talk = a.talks[t]
+    let typed: str = talk.input.value.clone()
+    if !pal.stands_out(typed, talk.spans) && !(a.s.look.color == .Some(pal.RAINBOW) && typed.trim().len() > 0) { return }
+    let plain = Ink { size: 13.0, face: REGULAR, color: p.look.ink }
+    let (runs, inks): (Vec<(str, u64)>, Vec<Ink>) = ([], [plain.clone()])
+    inked(pal.bits(typed, a.s.preview(typed, talk.spans), p.look.window, p.look.ink), plain, p.look.link, mut runs, mut inks)
+    // A link here isn't for clicking.
+    for i in 0..inks.len() { inks[i].link = "" }
+    let rows: Vec<Row> = wrap_inked(a.book, runs, inks, wide - 20.0, 0.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    // The end of it is what's being typed.
+    let from: u64 = if rows.len() > 2 { rows.len() - 2 } else { 0 }
+    v.col("preview", ui.Box { pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0 }, style: clip }) { mut v =>
+        for r in from..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(row_h(rows[r], inks, 17.0)), align: .Center }) { mut v => put_inked(a, p, mut v, rows[r].pieces, inks) } }
+    }
+}
+
+priv fn swatch(p: Pen, mut v: ui.View<Msg>, key: str, color: Option<str>, side: f32) {
+    let line: ui.Color = hue(p.look.control_line)
+    let look: ui.Style = match color {
+        .Some(c) => if c == pal.RAINBOW { ui.Style { gradient: .Some(ui.Gradient { from: hue(0xFF4040), to: hue(0x4060FF), vertical: false }) } } else { ui.Style { bg: .Some(hue(pal.color_of(c) ?? p.look.ink)) } },
+        .None => ui.Style { bg: .Some(hue(p.look.ink)) },
+    }
+    let st = v.style(ui.Style { border: .Some(line), border_w: 1.0, radius: 3.0, ..look })
+    v.rect(key, ui.Box { w: .Fixed(side), h: .Fixed(side), style: st })
+}
+
+/// A small one, for menus.
+pub fn menu_swatch(p: Pen, mut v: ui.View<Msg>, color: str) { swatch(p, mut v, "tint", if color.len() == 0 { .None } else { .Some(color.clone()) }, 13.0) }
+
+priv fn little_arrow(p: Pen, mut v: ui.View<Msg>) {
+    v.canvas_static("open", ui.Size { w: 7.0, h: 5.0 }) { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.2, ink: hue(p.look.muted), caps: 1u32 }
+        c.line(ui.canvas.Pt.new(1.0, 1.0), ui.canvas.Pt.new(3.5, 3.6), st)
+        c.line(ui.canvas.Pt.new(3.5, 3.6), ui.canvas.Pt.new(6.0, 1.0), st)
+    }
+}
+
+pub fn format_bar(a: App, p: Pen, t: u64, mut v: ui.View<Msg>) {
+    let talk = a.talks[t]
+    let id: u64 = talk.id
+    let some: bool = talk.picked() is .Some(_)
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let round = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)) })
+    let (size, color): (Option<str>, Option<str>) = (a.now(t, .Size), a.now(t, .Color))
+    let rainbow: bool = color == .Some(pal.RAINBOW)
+    let marker: str = a.now(t, .Back) ?? a.kept.highlight.clone()
+    let set: bool = if some { !(a.now(t, .Back) is .None) || talk.spans.len() > 0 } else { talk.spans.len() > 0 || a.s.look != (pal.TextStyle {}) }
+    v.row("bar", ui.Box { h: .Fixed(24.0), gap: 1.0, align: .Center, pad: ui.Insets { left: 4.0, top: 3.0, right: 6.0 } }) { mut v =>
+        v.row("size", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: round }) { mut v => v.text("t", pal.size_name(size), ink); little_arrow(p, mut v) }
+        opens(mut v, p.win, .TextSize(id))
+        v.row("color", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: round }) { mut v => swatch(p, mut v, "s", color, 13.0); little_arrow(p, mut v) }
+        opens(mut v, p.win, .TextColor(id))
+        let lit = v.style(ui.Style { radius: 5.0, bg: if rainbow { .Some(sheer(GOLD, 0.5)) } else { .None }, hover_bg: .Some(if rainbow { sheer(GOLD, 0.6) } else { hue(p.look.hover) }) })
+        v.row("rainbow", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: lit }) { mut v =>
+            v.on_click(.Restyle(id, .Color, if rainbow { "" } else { pal.RAINBOW }))
+            emoji(a, p, mut v, "e", RAINBOW, 15.0)
+        }
+        // Only words can be highlighted, not everything.
+        let pen = v.style(ui.Style { radius: 3.0, bg: .Some(sheer(pal.color_of(marker) ?? 0xFFFF00, if some { 1.0 } else { 0.35 })) })
+        let letter = v.style(type_style(11.0, SEMIBOLD, sheer(0, if some { 1.0 } else { 0.4 })))
+        let maybe = v.style(ui.Style { radius: 5.0, hover_bg: if some { .Some(hue(p.look.hover)) } else { .None } })
+        v.row("marker", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: maybe }) { mut v =>
+            v.row("a", ui.Box { w: .Fixed(15.0), h: .Fixed(14.0), align: .Center, justify: .Center, style: pen }) { mut v => v.text("t", "A", letter) }
+            little_arrow(p, mut v)
+        }
+        if some { opens(mut v, p.win, .Marker(id)) }
+        if set { mark_button(p, mut v, "plain", "×", REGULAR, .Unstyle(id)) }
+        v.space()
+        mark_button(p, mut v, "b", "B", BOLD, .Wrap(id, "*"))
+        mark_button(p, mut v, "i", "I", SEMIBOLD_ITALIC, .Wrap(id, "_"))
+        mark_button(p, mut v, "u", "U", REGULAR, .Wrap(id, "__"))
+        mark_button(p, mut v, "s", "S", REGULAR, .Wrap(id, "~"))
+    }
+    // Ctrl on Linux and Windows.
+    for (ch, shift, mark) in [(0x62u32, false, "*"), (0x69u32, false, "_"), (0x75u32, false, "__"), (0x78u32, true, "~")] {
+        v.key(ui.KeyIn.Char { ch }, ui.Mods { cmd: true, shift }, .Wrap(id, mark.clone()))
+    }
+}
+
+/// The node just drawn opens a menu when it's pressed.
+pub fn opens(mut v: ui.View<Msg>, win: Win, of: Subject) {
+    v.on_input() { move e => match e.kind {
+        .Down { .. } => .Send(.Pop(Popup { win, of: of.clone(), x: e.rect.x, y: e.rect.y + e.rect.h + 2.0 })),
+        _ => .Pass,
+    } }
+}
+
+priv fn mark_button(p: Pen, mut v: ui.View<Msg>, key: str, label: str, face: u8, move msg: Msg) {
+    let look = v.style(ui.Style { radius: 5.0, hover_bg: .Some(hue(p.look.hover)) })
+    let ink = v.style(type_style(12.0, face, hue(p.look.muted)))
+    let line = v.style(ui.Style { bg: .Some(hue(p.look.muted)) })
+    v.stack(key, ui.Box { w: .Fixed(22.0), h: .Fixed(20.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        v.row("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", label, ink) }
+        // Drawn here: the fonts have no underlined or struck letters.
+        if key == "u" || key == "s" {
+            v.col("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: if key == "u" { 16.0 } else { 10.0 } } }) { mut v => v.rect("l", ui.Box { w: .Fixed(9.0), h: .Fixed(1.0), style: line }) }
+        }
+    }
+}

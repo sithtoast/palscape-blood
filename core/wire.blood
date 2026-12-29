@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.13.0"
+pub const VERSION: str = "0.14.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -32,9 +32,9 @@ pub struct SignOn {
 }
 
 @derive(std.Json)
-pub struct SendIm { to: str, text: str }
+pub struct SendIm { to: str, text: str, @std.Json(omit_empty: true) style: Option<TextStyle> = .None }
 @derive(std.Json)
-pub struct SendSay { room: str, text: str }
+pub struct SendSay { room: str, text: str, @std.Json(omit_empty: true) style: Option<TextStyle> = .None }
 @derive(std.Json)
 pub struct RoomRef { room: str }
 @derive(std.Json)
@@ -74,7 +74,7 @@ pub struct AnswerInvite { chat: str, accept: bool }
 @derive(std.Json)
 pub struct MuteChat { chat: str, muted: bool }
 @derive(std.Json)
-pub struct SendGroupChat { chat: str, text: str }
+pub struct SendGroupChat { chat: str, text: str, @std.Json(omit_empty: true) style: Option<TextStyle> = .None }
 @derive(std.Json)
 pub struct MarkRead { chat: str, through: u64 }
 /// We've read an IM conversation up to then. Our other devices hear.
@@ -135,6 +135,47 @@ pub struct SetVisibleTo { name: str, visible: bool }
 @derive(std.Json)
 pub struct RandomPartner { @std.Json(omit_empty: true) interest: Option<str> = .None }
 
+// Rooms of our own, their doors, and what we wear (worlds.blood).
+@derive(std.Json)
+pub struct CreateRoom {
+    name: str,
+    @std.Json(omit_empty: true) topic: Option<str> = .None,
+    @std.Json(omit_empty: true) scene: Option<str> = .None,
+    @std.Json(omit_empty: true) category: Option<str> = .None,
+}
+/// What's left out stays as it is.
+@derive(std.Json)
+pub struct UpdateRoom {
+    room: str,
+    @std.Json(omit_empty: true) topic: Option<str> = .None,
+    @std.Json(omit_empty: true) scene: Option<str> = .None,
+    @std.Json(omit_empty: true) locked: Option<bool> = .None,
+    @std.Json(omit_empty: true) category: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct RenameRoom { room: str, to: str }
+/// `change` is allow, disallow, remove, unremove, coOwner or notCoOwner.
+@derive(std.Json)
+pub struct RoomAccess { room: str, name: str, change: str }
+@derive(std.Json)
+pub struct SetDoors { room: str, doors: Vec<Door> }
+@derive(std.Json)
+pub struct GoThrough { room: str, door: str }
+@derive(std.Json)
+pub struct SetProps { props: Vec<Prop> }
+@derive(std.Json)
+pub struct OfferProp { room: str, to: str, emoji: str }
+
+// The password, and what guards the account beside it (account.blood). A code goes along while the account has them.
+@derive(std.Json)
+pub struct ChangePassword { password: str, @std.Json(rename: "newPassword") to: str, @std.Json(omit_empty: true) code: Option<str> = .None }
+@derive(std.Json)
+pub struct WithPassword { password: str, @std.Json(omit_empty: true) code: Option<str> = .None }
+@derive(std.Json)
+pub struct CodeOnly { code: str }
+@derive(std.Json)
+pub struct IdRef { id: str }
+
 // ── end-to-end encrypted IMs ────────────────────────────────────────────────────────────────
 
 /// A prekey for others to start a session with. Only a signed one has a signature.
@@ -164,7 +205,7 @@ pub struct SendSealedBox { message: SendSealed }
 pub struct DeviceRef { device: str }
 /// What's inside one. The bytes of its JSON are what the commitment is for.
 @derive(std.Json)
-pub struct Say { text: str }
+pub struct Say { text: str, @std.Json(omit_empty: true) style: Option<TextStyle> = .None }
 
 /// One request line, newline included. `body` is already JSON.
 pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$message\":$body}\n" }
@@ -183,12 +224,11 @@ pub fn sign_on_line(id: u64, name: str, password: str, avatar: Option<str>, devi
 /// Makes an account and signs on to it. `avatar` is its emoji.
 pub fn sign_up_line(id: u64, name: str, password: str, avatar: str, invite: str, device: str = "", sealing: bool = false) -> str {
     let who = introduction(name, password, .Some(avatar.clone()), device, sealing)
-    who.capabilities.push("recovery")
     request(id, "register", std.json.encode(SignOn { agreed: .Some(true), invite: if invite.len() > 0 { .Some(invite.clone()) } else { .None }, ..who }))
 }
 
 priv fn introduction(name: str, password: str, avatar: Option<str>, device: str, sealing: bool) -> SignOn {
-    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings"]
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery"]
     if sealing { capabilities.push("e2e"); capabilities.push("history") }
     SignOn {
         name: name.clone(),
@@ -325,10 +365,78 @@ pub struct Im {
 pub struct Said { room: str, from: str, text: str, id: str, at: u64, style: Option<TextStyle> = .None }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct RoomInfo { name: str, category: str = "", topic: str = "", scene: str = "", count: u64 = 0 }
+pub struct RoomInfo {
+    name: str,
+    category: str = "",
+    topic: str = "",
+    scene: str = "",
+    count: u64 = 0,
+    /// A member's own room has these. `can_edit` is whether we may change it.
+    owner: Option<str> = .None,
+    @std.Json(rename: "ownerNumber") owner_number: Option<u64> = .None,
+    locked: Option<bool> = .None,
+    @std.Json(rename: "canEdit") can_edit: Option<bool> = .None,
+    doors: Option<Vec<Door>> = .None,
+}
+
+/// A way into the room `target`: a rectangle in the scene, 0 to 1 across and down.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Door {
+    id: str = "",
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    width: f64 = 0.0,
+    height: f64 = 0.0,
+    target: str = "",
+    @std.Json(omit_empty: true) label: Option<str> = .None,
+}
+
+/// Something worn: how far it is from the middle of the avatar, in avatars. One with `media` is a picture,
+/// which these clients show as its emoji. One that `covers` is worn instead of the avatar.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Prop {
+    emoji: str,
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+    @std.Json(omit_empty: true) media: Option<str> = .None,
+    @std.Json(omit_empty: true) size: Option<f64> = .None,
+    @std.Json(omit_empty: true) covers: Option<bool> = .None,
+}
+
+/// Who may do what in a room, as its owners see it.
+@derive(std.Json)
+pub struct RoomCrew {
+    @std.Json(rename: "coOwners") co_owners: Vec<str> = [],
+    allowed: Vec<str> = [],
+    /// Until when, in Unix milliseconds.
+    removed: Map<str, u64> = Map.new(),
+}
+@derive(std.Json)
+pub struct RoomPeople { room: str, people: RoomCrew }
+@derive(std.Json)
+pub struct RoomBox { room: RoomInfo }
+@derive(std.Json)
+pub struct RoomRenamed { from: str, to: str }
+@derive(std.Json)
+pub struct RoomClosed { room: str, reason: str = "" }
+@derive(std.Json)
+pub struct PropsChanged { room: str, name: str, props: Vec<Prop> = [] }
+@derive(std.Json)
+pub struct PropOffered { room: str, from: str, emoji: str }
+@derive(std.Json)
+pub struct AvatarChanged { room: str, name: str, avatar: str = "" }
+
+/// A computer or phone that signs on without a code.
+@derive(std.Json, std.Eq, std.Show)
+pub struct KnownDevice { id: str, name: str = "", @std.Json(rename: "lastUsed") last_used: u64 = 0, current: Option<bool> = .None }
+@derive(std.Json)
+pub struct Codes { on: bool, devices: Vec<KnownDevice> = [] }
+/// The key to put in an authenticator app, and the same as a link.
+@derive(std.Json, std.Eq, std.Show)
+pub struct CodesSetup { secret: str, link: str = "" }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct Occupant { name: str, avatar: str = "", x: f64 = 0.5, y: f64 = 0.5 }
+pub struct Occupant { name: str, avatar: str = "", x: f64 = 0.5, y: f64 = 0.5, props: Option<Vec<Prop>> = .None }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct RoomState { room: RoomInfo, occupants: Vec<Occupant> }
@@ -657,6 +765,19 @@ pub enum Event {
     /// Whether there's a backup of the key to the synced history.
     HistoryBackup(bool),
     HistoryPiece(Piece),
+    RoomChanged(RoomInfo),
+    RoomRenamed(RoomRenamed),
+    RoomPeople(RoomPeople),
+    /// We're out of it, and why.
+    RoomClosed(RoomClosed),
+    PropsChanged(PropsChanged),
+    PropOffered(PropOffered),
+    AvatarChanged(AvatarChanged),
+    /// Whether signing on takes a code.
+    Codes(Codes),
+    CodesSetup(CodesSetup),
+    /// The account has no recovery code.
+    NoRecovery,
     Ok,
     /// A message this client doesn't know. The protocol says to skip it.
     Unknown(str),
@@ -733,6 +854,16 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "historyBackup" { let b = v.decode<BackupBox>()?; return .HistoryBackup(b.wrapped is .Some(_)) }
     if name == "historyList" { return .HistoryList(v.decode<HistoryList>()?) }
     if name == "historyChunk" { let b = v.decode<PieceBox>()?; return .HistoryPiece(b.chunk) }
+    if name == "roomChanged" { let b = v.decode<RoomBox>()?; return .RoomChanged(b.room) }
+    if name == "roomRenamed" { return .RoomRenamed(v.decode<RoomRenamed>()?) }
+    if name == "roomPeople" { return .RoomPeople(v.decode<RoomPeople>()?) }
+    if name == "roomClosed" { return .RoomClosed(v.decode<RoomClosed>()?) }
+    if name == "propsChanged" { return .PropsChanged(v.decode<PropsChanged>()?) }
+    if name == "propOffered" { return .PropOffered(v.decode<PropOffered>()?) }
+    if name == "avatarChanged" { return .AvatarChanged(v.decode<AvatarChanged>()?) }
+    if name == "twoFactor" { return .Codes(v.decode<Codes>()?) }
+    if name == "twoFactorSetup" { return .CodesSetup(v.decode<CodesSetup>()?) }
+    if name == "recoveryNeeded" { return .NoRecovery }
     if name == "ok" { return .Ok }
     .Unknown(name.clone())
 }

@@ -67,10 +67,12 @@ pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
             .Rooms => rooms(a, p, mut v),
             .Find => find(a, p, mut v),
             .Edit => edit(a, p, mut v),
+            .Account => account(a, p, mut v),
             .Chat(id) => if a.chat_ix(id) is .Some(c) && a.talk_ix(id) is .Some(t) { conversation(a, p, c, t, mut v) },
             .Info(id) => if a.info_ix(id) is .Some(i) { profile(a, p, i, mut v) },
         }
-        if win == .Main && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
+        // In the window that asked for it, when one did.
+        if win == (if a.vault.open { Win.Account } else { Win.Main }) && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
         else if a.ask is .Some(what) && a.ask_win == win { sheet(a, p, mut v, what) }
         else if win == .Main && a.s.online && a.s.requests.len() > 0 { request_sheet(a, p, mut v) }
         if a.popup is .Some(up) && up.win == win { popup(a, p, up, mut v) }
@@ -166,6 +168,8 @@ pub fn push_button(p: Pen, mut v: ui.View<Msg>, key: str, label: str, enabled: b
         hover_bg: .Some(hue(if blue { 0x2B8BFF } else if enabled { p.look.hover } else { p.look.control }))
         border: .Some(hue(if blue { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 6.0
         shadow_blur: 1.5, shadow_dy: 0.5, shadow_alpha: 0.12
+        // The usual padding leaves too little room for the tail of a g.
+        pad: ui.Insets.xy(6.0, 1.0)
     })
     let w: ui.Sizing = .Fixed(width_of(label, 13.0, REGULAR) + 22.0)
     v.button_box(key, label, w, .Fixed(22.0), look, if enabled { move msg } else { Msg.Never })
@@ -347,7 +351,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
         // One question at a time: a device that's new to the account's encryption has just signed on too.
-        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) } else if a.updates.shown(a.kept) { new_version(a, p, mut v) }
+        if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) } else if a.s.unsaved_way_back { question(p, mut v, "no-recovery", "Save a recovery code", pal.NO_RECOVERY, ("Later", .PutOff), ("Make One…", .Account(true))) } else if a.updates.shown(a.kept) { new_version(a, p, mut v) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
             if a.s.can_group { chat_list(a, p, mut v) }
             let all = sections(a.s)
@@ -582,6 +586,7 @@ priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
         .VisibleTo => ("Visible To", "", ""),
         .Forget => ("Remove This Computer?", "", "Remove"),
         .Devices | .Warn | .Report | .Link => { safety_sheet(a, p, mut v, what); return },
+        .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo => { world_sheet(a, p, mut v, what); return },
         .AddBuddy => ("Add Buddy", "Screen name or #", "Add"),
         .NewGroup => ("New Group", "Group name", "Add"),
         .Rename => ("Rename Group", "Group name", "Rename"),

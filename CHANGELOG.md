@@ -9,6 +9,33 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.14.0] - 2026-12-29
+
+### Added
+- **Writing in colors and sizes** (both). The window has a bar over the message field with sizes, colors, 🌈 and a
+  highlighter, for the words you picked or else for everything you write, and B, I, U and S buttons. Ctrl-B, Ctrl-I,
+  Ctrl-U and Ctrl-Shift-X do the same. A line above the field shows how the message will look. In the terminal
+  `/look large purple` sets it for everything, and `/look plain` sets it back. It's remembered for next time.
+- **Your own rooms** (both). New Room in Chat Rooms makes one with a topic, a list to be under and a backdrop. The ⋯
+  over the people in a room changes those, locks it, and says who may come in, who helps run it and who has to leave,
+  and deletes it. In the terminal it's `/room`; `/room help` lists what it does.
+- **Doors** (both). Rooms show theirs, and clicking one walks through it. In your own room, Change Doors lets you drag
+  new ones across the scene. In the terminal: `/doors`, `/walk` and `/room door`.
+- **Props** (both). Everyone's show in rooms. My Props in the same ⋯ menu, or `/props`, puts on up to three, and
+  Offer a Prop in someone's right-click menu, or `/offer`, gives them one to wear.
+- **Password and Sign-In** (both), in the menu under your name. It changes your password, makes a new recovery code,
+  turns sign-in codes on (with a QR code to scan) or off, and lists the computers that are remembered. In the terminal:
+  `/password`, `/recovery` and `/codes`. The terminal asks for passwords without showing them.
+- **A reminder to save a recovery code** (both), if your account has none. Later puts it off for a month.
+- **Picking words with the mouse** (window). Drag over them, double-click a word, click three times for everything, or
+  hold Shift and click. Fields only had the keyboard for that before.
+
+### Fixed
+- **Working in another program doesn't show you as idle** (window, Linux). On Wayland only typing and clicking in
+  Palscape's own windows counted. Now anything you do on the computer does, on GNOME, KDE Plasma, Sway, Hyprland and
+  other desktops that tell. WSL still doesn't.
+- **The tail of a g on buttons** (window, Linux), such as Sign On, isn't cut off.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

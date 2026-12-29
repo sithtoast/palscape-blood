@@ -1,0 +1,200 @@
+/// "Password and Sign-In": the password, the recovery code, and sign-in codes
+/// (Sources/PalscapeClient/TwoFactorViews.swift and RecoveryViews.swift).
+namespace palscape.window
+
+/// What's typed in that window. It's gone when the window closes.
+pub struct Vault { open: bool = false, done: u64 = 0, old: ui.TextField, code: ui.TextField, new: ui.TextField, again: ui.TextField }
+
+pub fn Vault.empty() -> Vault { Vault { old: ui.TextField {}, code: ui.TextField {}, new: ui.TextField {}, again: ui.TextField {} } }
+
+/// Its fields.
+@derive(Copy, std.Eq, std.Show)
+pub enum Blank { Old, Code, New, Again }
+
+/// What its buttons do.
+@derive(std.Eq, std.Show)
+pub enum Guarding { Change, NewCode, Start, Confirm, Stop, Back, Forget(str), CopyKey }
+
+priv const WIDE: f32 = 348.0
+
+pub fn old_id() -> ui.Id { ui.key("root").child("page").child("scroll").child("form").child("old") }
+
+pub fn open_account(mut a: App) {
+    a.menu = false
+    a.s.wants = .None
+    if a.vault.open { return }
+    a.vault = Vault { open: true, done: a.s.account.done, ..Vault.empty() }
+    a.s.account.trouble = ""
+    a.s.account.said = ""
+    a.s.account.setup = .None
+    a.s.ask_codes()
+}
+
+/// Forgets what was typed once it has been used, and hands the new password to whoever holds the old one.
+pub fn settle_account(mut a: App) {
+    if a.s.fresh is .Some(p) {
+        let now: str = p.clone()
+        a.s.fresh = .None
+        a.password = ui.TextField {}
+        a.password.set(now)
+    }
+    if a.s.wants is .Some(_) { open_account(mut a) }
+    if a.vault.open && a.s.account.done > a.vault.done { a.vault = Vault { open: true, done: a.s.account.done, ..Vault.empty() } }
+}
+
+pub fn fill_blank(mut a: App, which: Blank, move c: ui.FieldChange) {
+    match which {
+        .Old => { let _ = a.vault.old.apply_change(c) },
+        .Code => { let _ = a.vault.code.apply_change(c) },
+        .New => { let _ = a.vault.new.apply_change(c) },
+        .Again => { let _ = a.vault.again.apply_change(c) },
+    }
+}
+
+/// Whether there's what it takes for that.
+pub fn App.can_guard(a: App, what: Guarding) -> bool {
+    if a.s.account.busy || a.s.cut() { return false }
+    let on: bool = a.s.account.codes == .Some(true)
+    let code: bool = a.vault.code.value.trim().len() > 0
+    let known: bool = a.vault.old.value.len() > 0 && (!on || code)
+    match what {
+        .Change => known && a.vault.new.value.len() > 0 && a.vault.again.value.len() > 0,
+        .NewCode | .Stop => known,
+        .Start => a.vault.old.value.len() > 0,
+        .Confirm => code,
+        _ => true,
+    }
+}
+
+pub fn guard(mut a: App, what: Guarding) {
+    if !a.can_guard(what) { return }
+    let (old, code): (str, str) = (a.vault.old.value.clone(), a.vault.code.value.clone())
+    match what {
+        .Change => {
+            let new: str = a.vault.new.value.clone()
+            a.s.account.said = ""
+            if new != a.vault.again.value { a.s.account.trouble = "Those new passwords don't match."; return }
+            if new.len() < pal.SHORTEST { a.s.account.trouble = "Passwords have at least ${pal.SHORTEST} characters."; return }
+            a.s.change_password(old, new, code)
+        },
+        .NewCode => a.s.new_recovery(old, code),
+        .Start => a.s.start_codes(old),
+        .Confirm => a.s.confirm_codes(code),
+        .Stop => a.s.stop_codes(old, code),
+        .Back => { a.s.account.setup = .None; a.vault.code = ui.TextField {} },
+        .Forget(id) => a.s.forget_known(id),
+        .CopyKey => if a.s.account.setup is .Some(k) { a.copy = k.secret.clone(); a.copy_from = .Some(.Account) },
+    }
+}
+
+pub fn account(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let now = a.s.account
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let trouble = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let good = v.style(type_style(11.0, REGULAR, hue(if a.dark { 0x7BE495 } else { 0x1E6B34 })))
+    let on: bool = now.codes == .Some(true)
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Password and Sign-In", "${a.s.me} · Pal #${a.s.number}")
+        v.scroll("scroll", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.col("form", ui.Box { w: .Fixed(WIDE), gap: 8.0 }) { mut v =>
+                if now.setup is .Some(k) { setting_up(a, p, mut v, k); return }
+                note_of(a, p, mut v, "first", if on { "Any change here takes your password and a sign-in code." } else { "Any change here takes your password." }, caption, WIDE)
+                v.text_field("old", "Your password now", masked(a.vault.old), field_spec(p, mut v, a.vault.old, true), |move c| Msg.Blank(.Old, move c))
+                if on { v.text_field("code", "Sign-in code, like 123 456", a.vault.code, field_spec(p, mut v, a.vault.code, true), |move c| Msg.Blank(.Code, move c)) }
+                title(p, mut v, "t1", "Change Your Password")
+                v.text_field("new", "New password", masked(a.vault.new), field_spec(p, mut v, a.vault.new, true), |move c| Msg.Blank(.New, move c))
+                v.text_field("again", "New password again", masked(a.vault.again), field_spec(p, mut v, a.vault.again, true), |move c| Msg.Blank(.Again, move c))
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Guard(.Change))
+                v.row("change", ui.Box { justify: .End }) { mut v => push_button(p, mut v, "go", "Change Password", a.can_guard(.Change), false, .Guard(.Change)) }
+                if a.s.can_recover {
+                    title(p, mut v, "t2", "Recovery Code")
+                    note_of(a, p, mut v, "recovery", pal.RECOVERY_WORDS, caption, WIDE)
+                    v.row("make", ui.Box { justify: .End }) { mut v => push_button(p, mut v, "go", "Make a New Code", a.can_guard(.NewCode), false, .Guard(.NewCode)) }
+                }
+                if a.s.can_code {
+                    title(p, mut v, "t3", if now.codes is .None { "Sign-In Codes" } else if on { "Sign-In Codes: On" } else { "Sign-In Codes: Off" })
+                    note_of(a, p, mut v, "codes", pal.CODES_WORDS, caption, WIDE)
+                    if on { known_list(a, p, mut v) }
+                    v.row("turn", ui.Box { justify: .End }) { mut v =>
+                        if on { push_button(p, mut v, "off", "Turn Off", a.can_guard(.Stop), false, .Guard(.Stop)) }
+                        else { push_button(p, mut v, "on", "Turn On…", a.can_guard(.Start) && now.codes is .Some(_), false, .Guard(.Start)) }
+                    }
+                }
+            }
+        }
+        rule(p, mut v, "rule")
+        v.row("foot", ui.Box { pad: ui.Insets.xy(16.0, 9.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("said", if now.trouble.len() > 0 { now.trouble.clone() } else if now.busy { "One moment…" } else { now.said.clone() }, .Fill, .Hug, if now.trouble.len() > 0 { trouble } else if now.busy { caption } else { good })
+            push_button(p, mut v, "done", "Done", true, false, .Account(false))
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Account(false))
+}
+
+priv fn title(p: Pen, mut v: ui.View<Msg>, key: str, text: str) {
+    let bold = v.style(type_style(13.0, BOLD, hue(p.look.ink)))
+    v.col(key, ui.Box { gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v => rule(p, mut v, "r"); v.text("t", text, bold) }
+}
+
+/// Who signs on without a code.
+priv fn known_list(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let name = v.style(type_style(12.0, SEMIBOLD, hue(p.look.ink)))
+    let small = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    for i in 0..a.s.account.known.len() {
+        let d = a.s.account.known[i]
+        let here: bool = d.current == .Some(true)
+        v.row_at("known", i, ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+            v.col("is", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("name", cut(if here { "This computer" } else if d.name.len() > 0 { d.name.clone() } else { "Another device" }, 12.0, SEMIBOLD, WIDE - 90.0), name)
+                if d.last_used > 0 { v.text("when", "Last signed on ${pal.ago(d.last_used, a.s.now)}", small) }
+            }
+            push_button(p, mut v, "off", "Forget", a.can_guard(.Forget("")), false, .Guard(.Forget(d.id.clone())))
+        }
+    }
+}
+
+/// The key for the authenticator app, as a picture and as letters, and then the code it shows.
+priv fn setting_up(a: App, p: Pen, mut v: ui.View<Msg>, k: pal.CodesSetup) {
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let key = v.style(ui.Style { text_align: .Some(.Center), bg: .Some(hue(p.look.page)), radius: 6.0, pad: ui.Insets.xy(4.0, 7.0), ..type_style(12.0, SEMIBOLD, hue(p.look.ink)) })
+    let white = v.style(ui.Style { bg: .Some(hue(WHITE)), radius: 6.0 })
+    note_of(a, p, mut v, "how", "Add Palscape to your authenticator app or password manager: scan this with it, or type the key.", ink, WIDE)
+    if pal.qr_of(k.link) is .Some(q) {
+        // Whole points, so its squares meet.
+        let cell: f32 = (176.0 / (q.side + 8).to_f32()).floor()
+        let side: f32 = cell * (q.side + 8).to_f32()
+        v.row("qr", ui.Box { justify: .Center }) { mut v =>
+            v.stack("page", ui.Box { w: .Fixed(side), h: .Fixed(side), style: white }) { mut v =>
+                v.col("bands", ui.Box { pad: ui.Insets { left: 0.0, top: 4.0 * cell } }) { mut v =>
+                    // A canvas draws 256 lines and drops the rest. The largest code has 33 in a row.
+                    for band in 0..(q.side + 6) / 7 {
+                        v.canvas_static("b$band", ui.Size { w: side, h: 7.0 * cell }) { mut c =>
+                            let st = ui.canvas.StrokeStyle { width: cell, ink: hue(0) }
+                            for y in band * 7..std.num.min(band * 7 + 7, q.side) {
+                                let mid: f32 = ((y - band * 7).to_f32() + 0.5) * cell
+                                let x: u64 = 0
+                                while x < q.side {
+                                    if !q.at(x, y) { x += 1; continue }
+                                    let from: u64 = x
+                                    while x < q.side && q.at(x, y) { x += 1 }
+                                    c.line(ui.canvas.Pt.new((from + 4).to_f32() * cell, mid), ui.canvas.Pt.new((x + 4).to_f32() * cell, mid), st)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.text_box("key", k.spaced(), .Fill, .Hug, key)
+    v.row("copy", ui.Box { justify: .Center }) { mut v => push_button(p, mut v, "go", "Copy Key", true, false, .Guard(.CopyKey)) }
+    note_of(a, p, mut v, "then", "Then type the code it shows:", ink, WIDE)
+    v.text_field("code", "123 456", a.vault.code, field_spec(p, mut v, a.vault.code, true), |move c| Msg.Blank(.Code, move c))
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Guard(.Confirm))
+    v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+        push_button(p, mut v, "no", "Not Now", true, false, .Guard(.Back))
+        push_button(p, mut v, "yes", "Turn On", a.can_guard(.Confirm), true, .Guard(.Confirm))
+    }
+    note_of(a, p, mut v, "others", "Your other devices ask for a code the next time they sign on. This computer is remembered.", caption, WIDE)
+}

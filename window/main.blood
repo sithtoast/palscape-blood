@@ -31,7 +31,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     let from: Win = if a.popup is .Some(up) { up.win } else { .Main }
     // Any choice closes an open menu, and typing goes on in the conversation it was over.
     if a.popup is .Some(up) && !(m is .Pop(_) | .MoveTo(_) | .Never | .Focus(_) | .Scroll(_, _)) {
-        if up.win is .Chat(_) { cmds.focus(input_id()) }
+        if up.win is .Chat(_) && !(a.ask is .Some(_) && a.ask_win == up.win) { cmds.focus(input_id()) }
         a.popup = .None
     }
     match move m {
@@ -84,7 +84,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             let was: str = a.talks[t].input.value.clone()
             let _ = a.talks[t].input.apply_change(c)
             // Selecting comes here too, and isn't typing.
-            if a.talks[t].input.value != was { drafting(mut a, id) }
+            if a.talks[t].input.value != was { a.talks[t].typed(was); drafting(mut a, id) }
         },
         .Submit(id) => submit(mut a, id),
         .Scroll(id, dy) => if a.talk_ix(id) is .Some(t) {
@@ -96,7 +96,9 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         },
         .Walk(id, x, y) => {
-            if a.chat_ix(id) is .Some(c) { a.s.walk(c, std.num.min(std.num.max(x, 0.0), 1.0), std.num.min(std.num.max(y, 0.0), 1.0)) }
+            // Through a door, when there's one there.
+            if a.chat_ix(id) is .Some(c) && a.s.door_at(c, x, y) is .Some(d) { a.s.go_through(c, d.id) }
+            else if a.chat_ix(id) is .Some(c) { a.s.walk(c, std.num.min(std.num.max(x, 0.0), 1.0), std.num.min(std.num.max(y, 0.0), 1.0)) }
             cmds.focus(input_id())
         },
         // An IM's window can close and come back; a room's window is the room.
@@ -116,14 +118,15 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fold(name) => {
             if a.folded.contains(name) { a.folded = [f.clone() for f in a.folded if f != name] } else { a.folded.push(name) }
         },
-        .Menu(up) => { a.menu = up; close_sheet(mut a, mut cmds) },
-        .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c) },
+        .Menu(up) => { a.menu = up; cancel_door(mut a); close_sheet(mut a, mut cmds) },
+        .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c); settle_account(mut a) },
         .About(what, name) => {
             a.menu = false
             a.whom = name
             a.ask = .Some(what)
             a.ask_win = from
             a.answer.set("")
+            if what is .Offer(_) { cmds.focus(answer_id()) }
             if what is .Report {
                 // What was said where it's reported from, or in their IMs.
                 let here: Option<u64> = if from is .Chat(id) { a.chat_ix(id) } else { .None }
@@ -175,7 +178,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = false
             a.ask = .Some(what)
             // These are only asked for in the buddy list. A menu may still be up in another window.
-            a.ask_win = if what is .Devices | .Forget | .Away | .Status | .VisibleTo { .Main } else { from }
+            a.ask_win = if what is .Devices | .Forget | .Away | .Status | .VisibleTo { .Main } else if what is .NewRoom { .Rooms } else { from }
             a.ticked = []
             a.others.set("")
             a.answer.set(match what {
@@ -190,6 +193,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 if now is .Some(c) { a.answer.set(c.text); a.draft.emoji = c.emoji ?? ""; a.draft.busy = c.busy == .Some(true); if c.until is .Some(t) { a.draft.clear = .At(t) } }
             }
             if what is .VisibleTo { a.s.alert = "" }
+            if what.world() { open_world(mut a, what) }
             if what is .Devices { a.s.newcomer = .None; return }
             cmds.focus(if what is .Invite(_) { others_id() } else if what is .Status | .VisibleTo { status_id() } else { answer_id() })
         },
@@ -201,6 +205,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Answer => {
             let said: str = a.answer.value.trim().clone()
             let .Some(what) = a.ask else { return }
+            if what.world() { if answer_world(mut a, what) { close_sheet(mut a, mut cmds) }; return }
             let asked: Vec<str> = a.asked()
             if !a.ready(what) { return }
             if what is .VisibleTo { a.answer.set(""); a.s.alert = ""; a.s.show(0); a.s.show_to(said, true); return }
@@ -210,7 +215,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             match what {
                 .Away => a.s.submit("/away $said"),
                 .Status => a.s.set_custom(.Some(status)),
-                .VisibleTo | .Devices | .Warn | .Report | .Link => (),
+                .VisibleTo | .Devices | .Warn | .Report | .Link | .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo => (),
                 .Forget => a.s.forget(),
                 .AddBuddy => a.s.submit("/add $said"),
                 .NewGroup => a.s.add_group(said),
@@ -265,7 +270,30 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Write(w) => { if w is .Start { cmds.focus(about_id()) }; write_in(mut a, w) },
         .Never => (),
-        .Rooms(open) => { a.rooms_open = open; if open { a.s.ask_rooms() } },
+        .Restyle(id, what, value) => { restyle(mut a, id, what, value); cmds.focus(input_id()) },
+        .Unstyle(id) => { unstyle(mut a, id); cmds.focus(input_id()) },
+        .Wrap(id, mark) => { wrap_in(mut a, id, mark); drafting(mut a, id); cmds.focus(input_id()) },
+        .Topic(name) => a.plan.category = name,
+        .Scene(name) => a.plan.scene = name,
+        .Locked(want) => a.plan.locked = want,
+        .Access(id, who, change) => if a.chat_ix(id) is .Some(c) { a.answer.set(""); a.s.room_access(c, who, change) },
+        .Doors(id, want) => {
+            a.doors = .None
+            if want && a.chat_ix(id) is .Some(c) { a.s.building.trouble = ""; a.doors = .Some(Doorway { id, doors: a.s.chats[c].place.doors.clone(), to: (0.0, 0.0), done: a.s.building.done }); a.s.ask_rooms() }
+        },
+        .Draw(what) => if draw_door(mut a, what) { cmds.focus(answer_id()) },
+        .Target(room) => if a.doors is .Some(was) { let d: Doorway = was.clone(); if d.at < d.doors.len() { d.doors[d.at].target = room }; a.doors = .Some(d) },
+        .DropDoor => { drop_door(mut a); close_sheet(mut a, mut cmds) },
+        .SaveDoors => if a.doors is .Some(d) && a.chat_ix(d.id) is .Some(c) && !a.s.building.busy { let to: Vec<pal.Door> = [o.clone() for o in d.doors if o.target.len() > 0]; a.s.set_doors(c, to) },
+        .PutOn(e) => put_on(mut a, e),
+        .TakeOff(i) => a.worn = [a.worn[k].clone() for k in 0..a.worn.len() if k != i],
+        .Spot(i, spot) => if i < a.worn.len() { a.worn[i] = a.worn[i].worn_at(spot) },
+        .TakeOffer(id, yes) => a.s.take_offer(id, yes),
+        .Account(want) => if want { open_account(mut a); cmds.focus(old_id()) } else { a.vault = Vault.empty(); a.s.account.setup = .None },
+        .Blank(which, c) => fill_blank(mut a, which, move c),
+        .Guard(what) => guard(mut a, what),
+        .PutOff => a.s.put_off(),
+        .Rooms(open) => { a.rooms_open = open; if open { a.s.ask_rooms() } else if a.ask_win == .Rooms { a.ask = .None } },
         .Refresh => a.s.ask_rooms(),
         .RoomEdit(c) => { let _ = a.room.apply_change(c) },
         .Enter(room) => enter(mut a, room),
@@ -275,6 +303,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Rooms => cmds.focus(room_id()),
             .Find => cmds.focus(query_id()),
             .Edit => (),
+            .Account => cmds.focus(old_id()),
             .Chat(_) => cmds.focus(input_id()),
             .Info(_) => (),
         },
@@ -321,8 +350,10 @@ priv fn drafting(mut a: App, id: u64) {
 priv fn submit(mut a: App, id: u64) {
     let .Some(t) = a.talk_ix(id) else { return }
     let typed: str = a.talks[t].input.value.clone()
+    let spans: Vec<pal.Span> = a.talks[t].spans.clone()
     if a.chat_ix(id) is .Some(c) && a.s.holds(c, typed) { return }
     a.talks[t].input.set("")
+    a.talks[t].spans = []
     drafting(mut a, id)
     a.talks[t].scroll = 0.0
     // These open windows here rather than printing or switching.
@@ -336,14 +367,15 @@ priv fn submit(mut a: App, id: u64) {
     }
     if typed.trim() == "/profile" { edit_me(mut a); return }
     if typed.starts_with("/info ") && typed[6..].trim().len() > 0 { let _ = a.s.ask_info(typed[6..].trim()); return }
-    type_in(mut a, id, typed)
+    type_in(mut a, id, typed, spans)
 }
 
-priv fn type_in(mut a: App, id: u64, text: str) {
+priv fn type_in(mut a: App, id: u64, text: str, spans: Vec<pal.Span> = []) {
     let .Some(c) = a.chat_ix(id) else { return }
     let before: u64 = a.s.chats.len()
     a.s.show(c)
-    a.s.submit(text)
+    a.s.submit(text, spans)
+    settle_account(mut a)
     // "/im someone" opened or picked another conversation: show its window.
     let now: u64 = a.s.chats[a.s.active].id
     if a.s.active > 0 && (now != id || a.s.chats.len() > before) {
@@ -519,7 +551,7 @@ priv fn start_over(mut a: App) {
     a.code_wanted = a.s.code_wanted
     a.code = ui.TextField {}
     a.s = pal.State.new()
-    a.s.idle_after = a.kept.idle_after
+    a.s.prefer(a.kept)
     a.s.problem = why
     if off { a.s.cues = [pal.Cue.SignOff] }
     // Nothing typed for a new account is known to be wrong. Otherwise the password was right if it's only
@@ -533,6 +565,8 @@ priv fn start_over(mut a: App) {
     a.rooms_open = false
     a.find_open = false
     a.edit = .None
+    a.doors = .None
+    a.vault = Vault.empty()
     a.menu = false
     a.ask = .None
     a.popup = .None
@@ -558,7 +592,7 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     let now: u64 = a.s.now
     a.s = pal.State.new()
     a.s.now = now
-    a.s.idle_after = a.kept.idle_after
+    a.s.prefer(a.kept)
     a.s.device = device.clone()
     let (host, port) = split_server(a.server.value)
     let place: str = "$host:$port"
@@ -621,7 +655,7 @@ priv fn lib_dir() -> str needs { std.sys.Process } {
 
 /// What to remember, now. How you signed on counts once that worked, and not when the command line said it.
 priv fn remember(mut a: App, told: bool) {
-    a.kept.idle_after = a.s.idle_after
+    a.s.remember(mut a.kept)
     if told { return }
     a.kept.save = a.save
     a.kept.auto = a.auto
@@ -648,7 +682,7 @@ pub fn main() -> u8 {
         let known: bool = !told && saved.server.len() > 0
         let a = App.new(if known { saved.name.clone() } else { c.name.clone() }, if known { saved.server.clone() } else { place }, if known { saved.encrypt } else { !c.insecure }, c.dark || saved.dark, zone, move book)
         a.kept = saved.clone()
-        a.s.idle_after = saved.idle_after
+        a.s.prefer(saved)
         a.told = told
         a.save = saved.save
         a.auto = saved.auto && !told
@@ -704,7 +738,7 @@ pub fn main() -> u8 {
                 break 0
             }
             if a.clip is .Some(what) { a.clip = .None; clipboard(mut a, r.window_handle(.Edit), what); r.invalidate_all(); r.wake_now() }
-            if a.browse.len() > 0 || a.copy.len() > 0 { follow(mut a, r.window_handle(a.ask_win)) }
+            if a.browse.len() > 0 || a.copy.len() > 0 { let from: Win = a.copy_from.clone() ?? a.ask_win.clone(); a.copy_from = .None; follow(mut a, r.window_handle(from)) }
             soon = focus_new(mut r, mut a, mut met)
             let was: u64 = a.s.now
             a.s.now = now_ms()
@@ -780,6 +814,7 @@ pub fn App.windows(a: App) -> Vec<Win> {
     if a.rooms_open { out.push(.Rooms) }
     if a.find_open { out.push(.Find) }
     if a.edit is .Some(_) { out.push(.Edit) }
+    if a.vault.open { out.push(.Account) }
     for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(_) { out.push(.Chat(t.id)) } }
     for i in a.s.infos { out.push(.Info(i.id)) }
     out
@@ -788,7 +823,7 @@ pub fn App.windows(a: App) -> Vec<Win> {
 /// A window's title. A buzz finds the window by it.
 pub fn App.title(a: App, win: Win) -> str {
     match win {
-        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile",
+        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In",
         .Info(id) => if a.info_ix(id) is .Some(i) { "${a.s.infos[i].name}: Info" } else { "" },
         .Chat(id) => {
             let .Some(c) = a.chat_ix(id) else { return "" }
@@ -807,16 +842,17 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
             .Rooms => (420.0, 440.0),
             .Find => (460.0, 560.0),
             .Edit => (440.0, 640.0),
+            .Account => (380.0, 560.0),
             .Info(_) => (380.0, 440.0),
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
                 match a.s.chats[c].kind { .Im => (420.0, 360.0), .Group => (620.0, 420.0), .Room => (860.0, 640.0) }
             },
         }
-        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }
+        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if win == .Account { ui.app.Size.new(380.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.app.Size.new(330.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
+        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
     }
 }

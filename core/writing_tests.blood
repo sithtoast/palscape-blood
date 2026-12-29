@@ -1,0 +1,101 @@
+namespace pal
+
+priv fn chatting(kind: str) -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002}}")?
+    if kind == "room" { feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"The Lobby\"},\"occupants\":[{\"name\":\"n00b\"}]}}")? } else { s.submit("/im Bob") }
+    s.outbox.clear()
+    s
+}
+
+test "a plain message goes out without a style, as before" {
+    let s = chatting("im")?
+    s.submit("hi")
+    assert s.outbox[0].contains("\"im\":{\"to\":\"Bob\",\"text\":\"hi\"}")
+}
+
+test "our color and size go with every message, and show on our own line" {
+    let s = chatting("im")?
+    s.submit("/look large purple")
+    assert s.outbox.len() == 0
+    s.submit("hi")
+    assert s.outbox[0].contains("\"style\":{\"size\":\"large\",\"color\":\"#8440c0\"}")
+    let id: u64 = s.next_id - 1
+    feed(mut s, "{\"re\":$id,\"sent\":{\"id\":\"m1\",\"at\":1790000000100}}")?
+    let l = s.chats[1].lines[s.chats[1].lines.len() - 1].clone()
+    assert l.text == "hi" && (l.style ?? TextStyle {}).size == .Some("large")
+    let r = chatting("room")?
+    r.submit("/look rainbow")
+    r.submit("hi all")
+    assert r.outbox[0].contains("\"say\"") && r.outbox[0].contains("\"color\":\"rainbow\"")
+}
+
+test "/look says what it is, goes back to plain, and knows what it can't be" {
+    let s = chatting("im")?
+    s.submit("/look HUGE #FF8800")
+    assert s.look.size == .Some("huge") && s.look.color == .Some("#ff8800")
+    s.submit("/look normal")
+    assert s.look.size is .None && s.look.color == .Some("#ff8800")
+    s.submit("/look sparkly")
+    assert s.look.color == .Some("#ff8800")
+    s.submit("/look plain")
+    assert s.look == (TextStyle {})
+}
+
+test "what we write in is remembered, and nonsense in the file isn't used" {
+    let s = State.new()
+    s.prefer(Settings { size: "huge", color: "#ZZ0000" })
+    assert s.look.size == .Some("huge") && s.look.color is .None
+    s.set_color("rainbow")
+    let kept = Settings {}
+    s.remember(mut kept)
+    assert kept.size == "huge" && kept.color == "rainbow"
+    s.prefer(kept)
+    assert s.look.color == .Some("rainbow")
+}
+
+test "words in their own color keep it through spaces, slashes and emoji" {
+    let s = chatting("im")?
+    // "  😀 red x": "red" is bytes 7 to 10.
+    let typed: str = "  😀 red x"
+    s.submit(typed, paint_over([], 7, 10, .Color, .Some("#ff0000")))
+    assert s.outbox[0].contains("\"text\":\"😀 red x\"")
+    assert s.outbox[0].contains("\"spans\":[{\"from\":3,\"to\":6,\"color\":\"#ff0000\"}]")
+    s.submit("//red", paint_over([], 2, 5, .Back, .Some("#ffff00")))
+    assert s.outbox[1].contains("\"text\":\"/red\"") && s.outbox[1].contains("{\"from\":1,\"to\":4,\"back\":\"#ffff00\"}")
+}
+
+priv fn ends(s: Vec<Span>) -> (i64, i64) { if s.len() == 0 { (-1, -1) } else { (s[0].from, s[0].to) } }
+
+test "spans stay on their words while you type around them" {
+    let red: Vec<Span> = [Span { from: 4, to: 7, color: .Some("#ff0000") }]
+    assert ends(carry(red, "one two six", "one two six!")) == (4, 7)
+    assert ends(carry(red, "one two six", "No one two six")) == (7, 10)
+    // Right before and right after aren't in it.
+    assert ends(carry(red, "one two six", "one xtwo six")) == (5, 8)
+    assert ends(carry(red, "one two six", "one twox six")) == (4, 7)
+    // Inside is.
+    assert ends(carry(red, "one two six", "one tw-o six")) == (4, 8)
+    assert ends(carry(red, "one two six", "one to six")) == (4, 6)
+    assert ends(carry(red, "one two six", "one  six")) == (-1, -1)
+    assert ends(carry(red, "one two six", "")) == (-1, -1)
+    // Two emoji that start with the same bytes.
+    assert ends(carry([Span { from: 4, to: 7, color: .Some("#ff0000") }], "😀two", "😁two")) == (4, 7)
+}
+
+test "painting part of a span splits it, and clearing takes it away" {
+    let a = paint_over([], 0, 10, .Color, .Some("#ff0000"))
+    let b = paint_over(a, 3, 6, .Size, .Some("huge"))
+    assert b.len() == 3 && b[1].from == 3 && b[1].to == 6 && b[1].color == .Some("#ff0000") && b[1].size == .Some("huge")
+    assert look_at_byte(b, 4, .Size) == .Some("huge") && look_at_byte(b, 2, .Size) is .None
+    let c = paint_over(b, 3, 6, .Size, .None)
+    assert c.len() == 1 && c[0].to == 10
+    assert paint_over(c, 0, 10, .Color, .None).len() == 0
+}
+
+test "a preview is for words that will look different" {
+    assert !stands_out("hello", []) && stands_out("*hello*", []) && !stands_out("/look *big*", [])
+    assert stands_out("hello", [Span { from: 0, to: 2, color: .Some("#ff0000") }])
+}

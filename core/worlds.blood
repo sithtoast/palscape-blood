@@ -1,0 +1,403 @@
+/// Rooms members own, the doors between rooms, and what people wear in them (PROTOCOL.md, section 6j;
+/// Sources/PalscapeClient/WorldViews.swift). Pure.
+namespace pal
+
+/// The backdrops every client can draw.
+pub const SCENES: [(str, str); 5] = [("lobby", "Lobby"), ("rooftop", "Rooftop"), ("terminal", "Terminal"), ("lounge", "Lounge"), ("arcade", "Arcade")]
+/// Where rooms are listed that aren't under a topic.
+pub const MEMBER_ROOMS: str = "Member Rooms"
+/// Rooms that are gone when everyone leaves. No door leads there.
+pub const PASSING: str = "User Rooms"
+
+pub const MAX_WORN: u64 = 3
+pub const MAX_DOORS: u64 = 12
+
+/// Where on an avatar something can be worn. The last one is instead of it.
+pub const SPOTS: [(str, f64, f64); 6] = [
+    ("On head", 0.0, -0.85), ("On face", 0.0, -0.05), ("Left hand", -0.75, 0.35), ("Right hand", 0.75, 0.35), ("Floating", 0.8, -0.9), ("Instead of me", 0.0, 0.0),
+]
+pub const INSTEAD: u64 = 5
+
+/// Things to wear, to pick from.
+pub const WARDROBE: [str; 20] = ["🎩", "👑", "🧢", "🎧", "🕶️", "🥸", "🌸", "🎸", "🍕", "☕️", "🦜", "🐸", "⭐️", "🔥", "💾", "🎮", "📟", "🛹", "🎈", "🪄"]
+
+/// Something someone in a room would like us to wear.
+pub struct Offer { id: u64, room: str, from: str, emoji: str }
+
+/// How changes to our rooms are going, for the sheets that make them. `done` is how many have worked, ever.
+pub struct Building { busy: bool = false, trouble: str = "", done: u64 = 0 }
+
+// ── what we hear ────────────────────────────────────────────────────────────────────────────
+
+/// What the server says about a room we're in.
+fn put_room(mut s: State, i: u64, r: RoomInfo) {
+    s.chats[i].title = r.name.clone()
+    s.chats[i].topic = r.topic.clone()
+    s.chats[i].category = r.category.clone()
+    s.chats[i].scene = r.scene.clone()
+    s.chats[i].place = Place {
+        owner: r.owner.clone() ?? "", mine: r.owner_number == .Some(s.number), can_edit: r.can_edit == .Some(true), locked: r.locked == .Some(true)
+        doors: r.doors.clone() ?? [], crew: s.chats[i].place.crew.clone()
+    }
+}
+
+/// Our own, as they'd be worn in a room we've just come into.
+fn note_props(mut s: State, people: Vec<Person>) { for p in people { if same_name(p.name, s.me) { s.props = p.props.clone() } } }
+
+fn on_room_changed(mut s: State, r: RoomInfo, why: Pending) {
+    for n in 0..s.rooms.len() { if same_room(s.rooms[n].name, r.name) { s.rooms[n] = RoomInfo { count: s.rooms[n].count, ..r.clone() } } }
+    if s.find_room(r.name) is .Some(i) {
+        let was: str = s.chats[i].topic.clone()
+        put_room(mut s, i, r)
+        if r.topic != was && r.topic.len() > 0 { note_in(mut s, i, "The topic is now: ${r.topic}") }
+    }
+    built(mut s, why)
+}
+
+fn on_room_renamed(mut s: State, from: str, to: str, why: Pending) {
+    for n in 0..s.rooms.len() { if same_room(s.rooms[n].name, from) { s.rooms[n].name = to.clone() } }
+    if s.find_room(from) is .Some(i) && from != to {
+        s.chats[i].title = to.clone()
+        note_in(mut s, i, "This room is now called $to.")
+    }
+    built(mut s, why)
+}
+
+fn on_room_people(mut s: State, room: str, crew: RoomCrew, why: Pending) {
+    let c: RoomCrew = crew.clone()
+    if s.find_room(room) is .Some(i) { s.chats[i].place.crew = .Some(c) }
+    if why is .Build { tell, look: true, .. } && tell { list_crew(mut s, crew) }
+    built(mut s, why)
+}
+
+fn on_room_closed(mut s: State, room: str, reason: str) {
+    s.offers = [o.clone() for o in s.offers if !same_room(o.room, room)]
+    if s.find_room(room) is .Some(i) { close_chat(mut s, i) }
+    if reason.len() > 0 { s.tell(reason) }
+}
+
+fn on_props(mut s: State, room: str, name: str, props: Vec<Prop>) {
+    // The server took one off us, or another of our devices did.
+    if same_name(name, s.me) { s.props = props.clone() }
+    let .Some(i) = s.find_room(room) else { return }
+    for p in 0..s.chats[i].people.len() { if same_name(s.chats[i].people[p].name, name) { s.chats[i].people[p].props = props.clone() } }
+}
+
+fn on_offered(mut s: State, room: str, from: str, emoji: str) {
+    if s.is_blocked(from) { return }
+    let id: u64 = s.next_offer
+    s.next_offer += 1
+    s.offers.push(Offer { id, room: room.clone(), from: from.clone(), emoji: emoji.clone() })
+    cue(mut s, .Message)
+    if s.find_room(room) is .Some(i) { s.chats[i].heard += 1; note_in(mut s, i, "$from offers you $emoji${if s.sealing.loud { ". /wear puts it on." } else { "" }}") }
+}
+
+fn on_avatar(mut s: State, room: str, name: str, avatar: str) {
+    let .Some(i) = s.find_room(room) else { return }
+    for p in 0..s.chats[i].people.len() { if same_name(s.chats[i].people[p].name, name) { s.chats[i].people[p].avatar = avatar.clone() } }
+}
+
+/// We went through a door out of `from`: its conversation is the next room's now, with nothing said in it yet.
+fn walked(mut s: State, from: str, st: RoomState) -> u64 {
+    if s.find_room(st.room.name) is .None && s.find_room(from) is .Some(i) {
+        s.chats[i].lines = []
+        s.chats[i].title = st.room.name.clone()
+        s.chats[i].place = Place {}
+        return i
+    }
+    // It was open already, so the old one just closes.
+    if s.find_room(from) is .Some(i) && !same_room(from, st.room.name) { close_chat(mut s, i) }
+    open_chat(mut s, .Room, st.room.name)
+}
+
+/// One of our changes to a room worked.
+fn built(mut s: State, why: Pending) {
+    let .Build { tell, then, look } = why else { return }
+    if then is .Some(u) {
+        // The rest of what was to change, now that it has its new name.
+        send(mut s, "updateRoom", std.json.encode(u), .Build { tell, then: .None, look })
+        return
+    }
+    if tell { if !look { s.note("Done.") }; return }
+    s.building.busy = false
+    s.building.trouble = ""
+    if !look { s.building.done += 1 }
+}
+
+fn not_built(mut s: State, tell: bool, why: str) {
+    if tell { s.note(why.clone()); return }
+    s.building.busy = false
+    s.building.trouble = why.clone()
+}
+
+// ── rooms of our own ────────────────────────────────────────────────────────────────────────
+
+/// Room names are compared without case, but with their spaces.
+fn same_room(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+pub fn State.find_room(s: State, name: str) -> Option<u64> {
+    for i in 1..s.chats.len() { if s.chats[i].kind is .Room && same_room(s.chats[i].title, name) { break .Some(i) } } else { .None }
+}
+
+priv fn build(mut s: State, message: str, body: str, tell: bool, then: Option<UpdateRoom> = .None, look: bool = false) {
+    if !tell { s.building.busy = true; s.building.trouble = "" }
+    send(mut s, message, body, .Build { tell, then: then.clone(), look })
+}
+
+/// Makes a room that stays, and goes there. An empty `category` lists it with the other members' rooms.
+pub fn State.create_room(mut s: State, name: str, topic: str, scene: str, category: str, tell: bool = false) {
+    let what = CreateRoom { name: name.trim().clone(), topic: some_text(topic.trim()), scene: some_text(scene), category: if category == MEMBER_ROOMS { .None } else { some_text(category) } }
+    build(mut s, "createRoom", std.json.encode(what), tell)
+}
+
+/// Changes room `i`: its name first, if that's different, and then the rest.
+pub fn State.change_room(mut s: State, i: u64, name: str, change: UpdateRoom, tell: bool = false) {
+    let was: str = s.chats[i].title.clone()
+    let to: str = name.trim().clone()
+    if to.len() == 0 || to == was { build(mut s, "updateRoom", std.json.encode(UpdateRoom { room: was, ..change.clone() }), tell); return }
+    build(mut s, "renameRoom", std.json.encode(RenameRoom { room: was, to: to.clone() }), tell, .Some(UpdateRoom { room: to, ..change.clone() }))
+}
+
+pub fn State.delete_room(mut s: State, i: u64, tell: bool = false) {
+    let room: str = s.chats[i].title.clone()
+    build(mut s, "deleteRoom", std.json.encode(RoomRef { room }), tell)
+}
+
+/// Lets `name` in or keeps them out, and so on: see `RoomAccess`.
+pub fn State.room_access(mut s: State, i: u64, name: str, change: str, tell: bool = false) {
+    let what = RoomAccess { room: s.chats[i].title.clone(), name: name.trim().clone(), change: change.clone() }
+    build(mut s, "roomAccess", std.json.encode(what), tell)
+}
+
+/// Asks who may do what there.
+pub fn State.ask_crew(mut s: State, i: u64, tell: bool = false) {
+    let room: str = s.chats[i].title.clone()
+    build(mut s, "getRoomPeople", std.json.encode(RoomRef { room }), tell, .None, true)
+}
+
+// ── doors ───────────────────────────────────────────────────────────────────────────────────
+
+/// "To the Rooftop", or where it goes.
+pub fn Door.shown(d: Door) -> str { match d.label { .Some(l) => l.clone(), .None => d.target.clone() } }
+
+/// The door at a spot in room `i`'s scene. The one drawn last is on top.
+pub fn State.door_at(s: State, i: u64, x: f64, y: f64) -> Option<Door> {
+    let at: Option<Door> = .None
+    for d in s.chats[i].place.doors { if x >= d.x && x <= d.x + d.width && y >= d.y && y <= d.y + d.height { at = .Some(d.clone()) } }
+    at
+}
+
+/// Goes through one, out of room `i`.
+pub fn State.go_through(mut s: State, i: u64, door: str) {
+    let room: str = s.chats[i].title.clone()
+    send(mut s, "walk", std.json.encode(GoThrough { room: room.clone(), door: door.clone() }), .Walk { room })
+}
+
+pub fn State.set_doors(mut s: State, i: u64, doors: Vec<Door>, tell: bool = false) {
+    build(mut s, "setDoors", std.json.encode(SetDoors { room: s.chats[i].title.clone(), doors: doors.clone() }), tell)
+}
+
+/// Rooms a door out of room `i` can lead to.
+pub fn State.places(s: State, i: u64) -> Vec<str> {
+    let out: Vec<str> = [r.name.clone() for r in s.rooms if r.category != PASSING && !same_room(r.name, s.chats[i].title)]
+    out.sort_by { a, b => std.text.lower(a).cmp(std.text.lower(b)) }
+    out
+}
+
+/// An id no door in the list has.
+pub fn new_door_id(doors: Vec<Door>) -> str {
+    let n: u64 = doors.len() + 1
+    while doors.view_of().any(|d| d.id == "door$n") { n += 1 }
+    "door$n"
+}
+
+// ── props ───────────────────────────────────────────────────────────────────────────────────
+
+/// Which of `SPOTS` it's worn at, or nearest to.
+pub fn Prop.spot(p: Prop) -> u64 {
+    if p.covers == .Some(true) { return INSTEAD }
+    let best: u64 = 0
+    let near: f64 = 1000.0
+    for i in 0..INSTEAD {
+        let (_, x, y) = SPOTS[i]
+        let d: f64 = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y)
+        if d < near { near = d; best = i }
+    }
+    best
+}
+
+/// The same thing, worn there.
+pub fn Prop.worn_at(p: Prop, spot: u64) -> Prop {
+    let (_, x, y) = SPOTS[spot]
+    Prop { x, y, covers: if spot == INSTEAD { .Some(true) } else { .None }, ..p.clone() }
+}
+
+/// `props` and one more, where nothing is yet. Whatever was put on last makes room for it.
+pub fn with_prop(props: Vec<Prop>, emoji: str) -> Vec<Prop> {
+    let out: Vec<Prop> = props.clone()
+    if out.len() >= MAX_WORN { let _ = out.try_remove(out.len() - 1) }
+    let spot: u64 = for i in 0..INSTEAD { if !out.view_of().any(|p| p.spot() == i) { break i } } else { 3 }
+    out.push((Prop { emoji: emoji.clone() }).worn_at(spot))
+    out
+}
+
+/// Puts these on, and takes off everything else. The others hear of it; we see it right away.
+pub fn State.wear(mut s: State, props: Vec<Prop>) {
+    s.props = props.clone()
+    for c in 1..s.chats.len() { for p in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[p].name, s.me) { s.chats[c].people[p].props = props.clone() } } }
+    send(mut s, "setProps", std.json.encode(SetProps { props: props.clone() }), .Quiet)
+}
+
+pub fn State.offer(mut s: State, i: u64, to: str, emoji: str) {
+    let room: str = s.chats[i].title.clone()
+    send(mut s, "offerProp", std.json.encode(OfferProp { room: room.clone(), to: to.clone(), emoji: emoji.clone() }), .Offer { room, to: to.clone(), emoji: emoji.clone() })
+}
+
+/// Wears what was offered, or doesn't.
+pub fn State.take_offer(mut s: State, id: u64, yes: bool) {
+    let emoji: str = for o in s.offers { if o.id == id { break o.emoji.clone() } } else { return }
+    s.offers = [o.clone() for o in s.offers if o.id != id]
+    if yes { let on: Vec<Prop> = with_prop(s.props, emoji); s.wear(on) }
+}
+
+// ── commands ────────────────────────────────────────────────────────────────────────────────
+
+priv const ROOM_HELP: [str; 11] = [
+    "/room new NAME       make a room of your own that stays, and go there",
+    "In a room you can change:",
+    "/room topic TEXT     /room name NAME     /room category NAME, or none",
+    "/room scene NAME     lobby, rooftop, terminal, lounge or arcade",
+    "/room lock           only people you allow come in    /room unlock",
+    "/room allow NAME     /room disallow NAME",
+    "/room remove NAME    out for an hour     /room unremove NAME",
+    "/room coowner NAME   they can change it too    /room notcoowner NAME",
+    "/room people         who may do what",
+    "/room door ROOM      a door to there     /room nodoor 2   takes the second away",
+    "/room delete yes     for good",
+]
+
+/// Commands about rooms and props. False when `word` isn't one.
+fn world_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/room" { room_command(mut s, rest); return true }
+    if word == "/doors" || word == "/walk" || word == "/offer" {
+        let i: u64 = s.active
+        if i == 0 || !(s.chats[i].kind is .Room) { s.note("$word is for rooms. /join one first."); return true }
+        if word == "/offer" { offer_command(mut s, i, rest) } else { door_command(mut s, i, word, rest) }
+        return true
+    }
+    if word == "/wear" {
+        if s.offers.len() == 0 { s.note("Nobody has offered you anything. /props 🎩 puts something on."); return true }
+        let o: Offer = s.offers[s.offers.len() - 1].clone()
+        s.take_offer(o.id, true)
+        s.note("You're wearing ${o.emoji}.")
+        return true
+    }
+    if word != "/props" { return false }
+    if !s.can_build { s.note("This server doesn't have props."); return true }
+    if rest.len() == 0 {
+        s.note(if s.props.len() == 0 { "You're wearing nothing special. For example: /props 🎩 🎸   (up to $MAX_WORN)" } else { "You're wearing ${std.text.join(["${p.emoji} (${std.text.lower(SPOTS[p.spot()].0)})" for p in s.props], ", ")}. /props off takes it all off." })
+        return true
+    }
+    let some: Vec<str> = if std.text.lower(rest) == "off" { [] } else { [w.clone() for w in rest.split(" ") if w.len() > 0] }
+    if some.len() > MAX_WORN { s.note("You can wear up to $MAX_WORN at once."); return true }
+    if some.view_of().any(|w| w.byte(0) < 0x80) { s.note("Those are emoji, with spaces between them. For example: /props 🎩 🎸"); return true }
+    let on: Vec<Prop> = []
+    for e in some { on = with_prop(on, e) }
+    s.wear(on)
+    s.note(if some.len() == 0 { "You took it all off." } else { "You're wearing ${std.text.join(some, " ")}." })
+    true
+}
+
+priv fn offer_command(mut s: State, i: u64, rest: str) {
+    let at: u64 = rest.len()
+    for n in 0..rest.len() { if rest.byte(n) == ' ' { at = n } }
+    if at == rest.len() || rest.byte(at + 1) < 0x80 { s.note("What to whom? For example: /offer n00b 🎩"); return }
+    s.offer(i, rest[0..at].trim(), rest[at + 1..])
+}
+
+priv fn door_command(mut s: State, i: u64, word: str, rest: str) {
+    let doors: Vec<Door> = s.chats[i].place.doors.clone()
+    if doors.len() == 0 { s.note("This room has no doors."); return }
+    if word == "/doors" || rest.len() == 0 {
+        for n in 0..doors.len() { s.note("${n + 1}. ${doors[n].shown()}${if doors[n].shown() == doors[n].target { "" } else { " (${doors[n].target})" }}") }
+        s.note("/walk and its number, or where it goes, takes you through.")
+        return
+    }
+    let n: u64 = try { std.num.parse_u64(rest)? } catch { _ => 0 }
+    let at: Option<u64> = if n > 0 && n <= doors.len() { .Some(n - 1) } else { for d in 0..doors.len() { if same_room(doors[d].target, rest) || same_room(doors[d].shown(), rest) { break .Some(d) } } else { .None } }
+    let .Some(d) = at else { s.note("No door here goes to $rest. /doors lists them."); return }
+    s.go_through(i, doors[d].id)
+}
+
+priv fn room_command(mut s: State, rest: str) {
+    if !s.can_build { s.note("Members can't have rooms of their own on this server."); return }
+    let (what, to) = split_word(rest)
+    if what == "new" { if to.len() == 0 { s.note("Called what? For example: /room new The Attic") } else { s.create_room(to, "", "lobby", "", true) }; return }
+    if what.len() == 0 || what == "help" { for h in ROOM_HELP { s.note(h.clone()) }; return }
+    let i: u64 = s.active
+    if i == 0 || !(s.chats[i].kind is .Room) { s.note("Go to the room first: /join NAME. /room new NAME makes one."); return }
+    if !s.chats[i].place.can_edit { s.note("Only ${s.chats[i].title}'s owners can change it."); return }
+    let change = UpdateRoom { room: "" }
+    match what {
+        "topic" => change.topic = .Some(to),
+        "lock" => change.locked = .Some(true),
+        "unlock" => change.locked = .Some(false),
+        "scene" => {
+            let low: str = std.text.lower(to)
+            let there: bool = for (id, _) in SCENES { if id == low { break true } } else { false }
+            if !there { s.note("There's lobby, rooftop, terminal, lounge and arcade."); return }
+            change.scene = .Some(low)
+        },
+        "category" => change.category = .Some(if to.len() == 0 || std.text.lower(to) == "none" { MEMBER_ROOMS.clone() } else { to }),
+        "name" => {
+            if to.len() == 0 { s.note("To what? For example: /room name The Attic"); return }
+            let was: str = s.chats[i].title.clone()
+            build(mut s, "renameRoom", std.json.encode(RenameRoom { room: was, to }), true)
+            return
+        },
+        "allow" | "disallow" | "remove" | "unremove" | "coowner" | "notcoowner" => {
+            if to.len() == 0 { s.note("Whom? For example: /room $what n00b"); return }
+            s.room_access(i, to, if what == "coowner" { "coOwner" } else if what == "notcoowner" { "notCoOwner" } else { what }, true)
+            return
+        },
+        "people" => { s.ask_crew(i, true); return },
+        "door" => {
+            let doors: Vec<Door> = s.chats[i].place.doors.clone()
+            if to.len() == 0 { s.note("To where? For example: /room door The Lobby"); return }
+            if doors.len() >= MAX_DOORS { s.note("A room can have up to $MAX_DOORS doors."); return }
+            // Side by side along the wall, two rows of six.
+            let n: u64 = doors.len()
+            doors.push(Door { id: new_door_id(doors), x: 0.03 + (n % 6).to_f64() * 0.16, y: if n < 6 { 0.3 } else { 0.62 }, width: 0.13, height: 0.28, target: to })
+            s.set_doors(i, doors, true)
+            return
+        },
+        "nodoor" => {
+            let n: u64 = try { std.num.parse_u64(to)? } catch { _ => 0 }
+            let doors: Vec<Door> = s.chats[i].place.doors.clone()
+            if n == 0 || n > doors.len() { s.note("Which one? /doors numbers them."); return }
+            let _ = doors.try_remove(n - 1)
+            s.set_doors(i, doors, true)
+            return
+        },
+        "delete" => {
+            if std.text.lower(to) == "yes" { s.delete_room(i, true) } else { s.note("Everyone in it is shown out, and doors that led here disappear. This can't be undone. /room delete yes does it.") }
+            return
+        },
+        _ => { for h in ROOM_HELP { s.note(h.clone()) }; return },
+    }
+    s.change_room(i, "", change, true)
+}
+
+priv fn list_crew(mut s: State, c: RoomCrew) {
+    let gone: Vec<str> = c.gone()
+    s.note("Co-owners: ${if c.co_owners.len() > 0 { std.text.join(c.co_owners, ", ") } else { "nobody" }}")
+    s.note("Allowed in while it's locked: ${if c.allowed.len() > 0 { std.text.join(c.allowed, ", ") } else { "nobody" }}")
+    if gone.len() > 0 { s.note("Removed for now: ${std.text.join(gone, ", ")}") }
+}
+
+/// Who's been removed for now, by name.
+pub fn RoomCrew.gone(c: RoomCrew) -> Vec<str> {
+    let names: Vec<str> = c.removed.keys()
+    names.sort_by { a, b => name_order(a, b) }
+    names
+}

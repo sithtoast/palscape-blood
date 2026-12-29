@@ -24,6 +24,20 @@ pub struct Person {
     balloon: Balloon = .Say,
     said: str = "",
     said_at: u64 = 0,
+    props: Vec<Prop> = [],
+}
+
+/// What only a room has.
+pub struct Place {
+    /// Whose it is, if it's a member's, and whether that's us.
+    owner: str = "",
+    mine: bool = false,
+    /// Whether we may change it.
+    can_edit: bool = false,
+    locked: bool = false,
+    doors: Vec<Door> = [],
+    /// Who may do what there, once an owner has asked.
+    crew: Option<RoomCrew> = .None,
 }
 
 pub struct Chat {
@@ -45,6 +59,7 @@ pub struct Chat {
     /// How many times something happened here that should bring up its window, ever.
     heard: u64 = 0,
     group: Party = Party {},
+    place: Place = Place {},
     past: Past = Past {},
     /// When they last buzzed us, or 0.
     buzzed_at: u64 = 0,
@@ -113,7 +128,7 @@ pub struct Editing {
 
 /// What a request was for, so its reply can be matched by `re`.
 pub enum Pending {
-    Im { chat: str, text: str },
+    Im { chat: str, text: str, style: Option<TextStyle> },
     Join { room: str },
     Leave { room: str },
     Say { room: str },
@@ -150,7 +165,7 @@ pub enum Pending {
     /// The devices of `who`, a screen name or a number.
     Keys { who: str },
     /// An encrypted IM, to the account with that number.
-    Sealed { to: str, text: str, number: u64 },
+    Sealed { to: str, text: str, number: u64, style: Option<TextStyle> },
     /// Asking our other devices for the key to the synced history, what there is of it, and a piece of it.
     Plea,
     Backup,
@@ -167,6 +182,13 @@ pub enum Pending {
     Warn { name: str },
     /// `tell` answers in notes, for a typed command.
     Report { name: str, tell: bool },
+    /// Through a door out of that room.
+    Walk { room: str },
+    /// A change to one of our rooms, and what's left to change after it. `look` only asks. `tell` answers in
+    /// notes, for a typed command.
+    Build { tell: bool, then: Option<UpdateRoom>, look: bool },
+    Offer { room: str, to: str, emoji: str },
+    Account(Step),
     /// Nobody needs to know if it didn't work.
     Hushed,
     Quiet,
@@ -284,6 +306,28 @@ pub struct State {
     filing: Filing = Filing {},
     /// What happened that has a sound, oldest first. Each is there once.
     cues: Vec<Cue> = [],
+    /// How what we write looks.
+    look: TextStyle = TextStyle {},
+    /// Whether the server lets members have rooms and wear things, and has topics to list rooms under.
+    can_build: bool = false,
+    can_topic: bool = false,
+    building: Building = Building {},
+    /// What we're wearing, and what we've been offered, oldest first.
+    props: Vec<Prop> = [],
+    offers: Vec<Offer> = [],
+    next_offer: u64 = 1,
+    /// Whether the server has recovery codes and sign-in codes.
+    can_recover: bool = false,
+    can_code: bool = false,
+    account: Guard = Guard {},
+    /// There's no recovery code and it's time to say so, and when that was put off, or 0.
+    unsaved_way_back: bool = false,
+    later: u64 = 0,
+    /// A typed command wants the password, and `/codes` waits for its answer.
+    wants: Option<Secret> = .None,
+    telling_codes: bool = false,
+    /// The new password, for whoever holds the one we signed on with.
+    fresh: Option<str> = .None,
 }
 
 pub fn State.new() -> State {
@@ -410,6 +454,10 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_seats = w.capabilities.contains("devices")
             s.can_warn = w.capabilities.contains("warnings")
             s.can_report = w.capabilities.contains("safety")
+            s.can_build = w.capabilities.contains("worlds")
+            s.can_topic = w.capabilities.contains("topicRooms")
+            s.can_recover = w.capabilities.contains("recovery")
+            s.can_code = w.capabilities.contains("twoFactor")
             s.warning = 0
             // The server says so next if we still have or do these.
             s.custom = .None
@@ -453,14 +501,16 @@ pub fn State.apply(mut s: State, move f: Frame) {
                 if s.find_chat(.Room, room) is .Some(was) { s.chats[was].title = st.room.name.clone() }
                 else { send(mut s, "leave", std.json.encode(RoomRef { room: st.room.name.clone() }), .Quiet); return }
             }
-            let i: u64 = open_chat(mut s, .Room, st.room.name)
-            s.chats[i].topic = st.room.topic.clone()
-            s.chats[i].category = st.room.category.clone()
-            s.chats[i].scene = st.room.scene.clone()
+            let i: u64 = if why is .Walk { room } { walked(mut s, room, st) } else { open_chat(mut s, .Room, st.room.name) }
+            put_room(mut s, i, st.room)
             s.chats[i].people = [person(o) for o in st.occupants]
+            let people: Vec<Person> = s.chats[i].people.clone()
+            note_props(mut s, people)
             if back { note_in(mut s, i, "You're back. The connection dropped, so you may have missed something."); return }
             note_in(mut s, i, "You're in ${st.room.name} with ${st.occupants.len()} here.")
             s.show(i)
+            if s.sealing.loud && s.chats[i].place.doors.len() > 0 { note_in(mut s, i, "Doors: ${std.text.join([d.shown() for d in s.chats[i].place.doors], ", ")}. /walk goes through one.") }
+            if why is .Build { tell, .. } { if tell { s.note("It's yours. /room help says what you can change.") } else { built(mut s, why) } }
         },
         .Said(m) => if s.find_chat(.Room, m.room) is .Some(i) {
             let kind: LineKind = if same_name(m.from, s.me) { .Mine } else { .Theirs }
@@ -489,12 +539,12 @@ pub fn State.apply(mut s: State, move f: Frame) {
             leave_people(mut s.chats[i].people, l.name)
             note_in(mut s, i, "${l.name} left.")
         },
-        .Sent(r) => if why is .Sealed { to, text, number } { on_letter_sent(mut s, to, text, number, r) } else if why is .Approve(name) { approved(mut s, name) } else if why is .Im { chat, text } {
+        .Sent(r) => if why is .Sealed { to, text, number, style } { on_letter_sent(mut s, to, text, number, style, r) } else if why is .Approve(name) { approved(mut s, name) } else if why is .Im { chat, text, style } {
             let i: u64 = open_chat(mut s, .Im, chat)
             let me: str = s.me.clone()
             s.im_at = std.num.max(s.im_at, r.at)
             if r.id.len() > 0 { let _ = s.seen.insert(r.id.clone()) }
-            add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+            add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at, style: style.clone() })
             cue(mut s, .Sent)
             if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
         },
@@ -614,6 +664,12 @@ pub fn State.apply(mut s: State, move f: Frame) {
             if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         } else if why is .Buzz { chat } {
             if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, "You buzzed $chat!") }
+        } else if why is .Build { .. } {
+            built(mut s, why)
+        } else if why is .Offer { room, to, emoji } {
+            if s.find_room(room) is .Some(i) { note_in(mut s, i, "You offered $to $emoji") }
+        } else if why is .Account(what) {
+            on_step_ok(mut s, what)
         },
         .History(h) => match why { .Missed => catch_up(mut s, h), .Past { id } => on_past(mut s, id, h), _ => () },
         .Buzz(b) => on_buzz(mut s, b),
@@ -634,11 +690,24 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Level(n) => s.warning = n,
         .Recovery(code) => {
             s.recovery = code
-            for l in recovery_words(s) { note_in(mut s, 0, l.clone()) }
+            s.unsaved_way_back = false
+            if why is .Account(_) { stepped(mut s, "") }
+            let i: u64 = if s.account.loud { s.active } else { 0 }
+            for l in recovery_words(s) { note_in(mut s, i, l.clone()) }
         },
         .HistoryList(l) => on_history_list(mut s, l),
         .HistoryBackup(there) => on_history_backup(mut s, there),
         .HistoryPiece(p) => on_history_piece(mut s, p),
+        .RoomChanged(r) => on_room_changed(mut s, r, why),
+        .RoomRenamed(r) => on_room_renamed(mut s, r.from, r.to, why),
+        .RoomPeople(p) => on_room_people(mut s, p.room, p.people, why),
+        .RoomClosed(r) => on_room_closed(mut s, r.room, r.reason),
+        .PropsChanged(p) => on_props(mut s, p.room, p.name, p.props),
+        .PropOffered(o) => on_offered(mut s, o.room, o.from, o.emoji),
+        .AvatarChanged(c) => on_avatar(mut s, c.room, c.name, c.avatar),
+        .Codes(c) => on_codes(mut s, c, why),
+        .CodesSetup(c) => on_setup(mut s, c),
+        .NoRecovery => on_no_recovery(mut s),
         .Unknown(_) => (),
     }
 }
@@ -649,7 +718,7 @@ priv fn leave_people(mut people: Vec<Person>, name: str) {
     }
 }
 
-priv fn person(o: Occupant) -> Person { Person { name: o.name.clone(), avatar: o.avatar.clone(), x: o.x, y: o.y } }
+priv fn person(o: Occupant) -> Person { Person { name: o.name.clone(), avatar: o.avatar.clone(), x: o.x, y: o.y, props: o.props.clone() ?? [] } }
 
 /// Walking takes a sticky balloon down.
 priv fn walk_to(mut p: Person, x: f64, y: f64) {
@@ -663,10 +732,13 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
     if !s.online || e.code == "signedOnElsewhere" || e.code == "kicked" || e.code == "banned" || e.code == "suspended" { s.problem = e.message.clone(); return }
     if e.code == "serverShuttingDown" { s.restarting = true; return }
     match why {
-        .Im { chat, text } => {
+        .Im { chat, text, .. } => {
             let i: u64 = open_chat(mut s, .Im, chat)
             note_in(mut s, i, "Not sent (\"$text\"): ${e.message}")
         },
+        .Walk { room } | .Offer { room, .. } => if s.find_room(room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
+        .Build { tell, .. } => not_built(mut s, tell, e.message),
+        .Account(what) => on_step_fault(mut s, what, e),
         .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         .Buzz { chat } => if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         // Someone new, or nothing kept. Either way there's nothing older to show.
@@ -754,32 +826,37 @@ priv fn split_word(t: str) -> (str, str) {
 priv fn is_command(t: str) -> bool { t.starts_with("/") && !t.starts_with("//") && action_in(t) is .None }
 
 /// What Enter does with the typed line: a `/command`, or a message to the conversation on screen.
-pub fn State.submit(mut s: State, typed: str) {
+/// `spans` are the words with a look of their own, in bytes of `typed`.
+pub fn State.submit(mut s: State, typed: str, spans: Vec<Span> = []) {
     let t: str = typed.trim().clone()
     if t.len() == 0 { return }
     if is_command(t) { command(mut s, t); return }
     if t.len() > MAX_TEXT { s.note("Messages can be at most $MAX_TEXT characters."); return }
-    let text: str = if t.starts_with("//") { t[1..].clone() } else { t }
+    let doubled: bool = t.starts_with("//")
+    let text: str = if doubled { t[1..].clone() } else { t }
+    let before: u64 = 0
+    while before < typed.len() && !typed[before..].starts_with(t) { before += std.text.decode_char(typed, before).len }
+    let style: Option<TextStyle> = s.dressed(typed, before + if doubled { 1 } else { 0 }, text, spans)
     if s.active == 0 { s.note("Open a conversation first: /im NAME or /join ROOM."); return }
     let to: str = s.chats[s.active].title.clone()
     match s.chats[s.active].kind {
-        .Im => send_im(mut s, to, text),
+        .Im => send_im(mut s, to, text, style),
         .Room => {
-            let body: str = std.json.encode(SendSay { room: to.clone(), text })
+            let body: str = std.json.encode(SendSay { room: to.clone(), text, style })
             send(mut s, "say", body, .Say { room: to })
         },
         // It comes back to us like everyone else's.
         .Group => {
             let id: str = s.chats[s.active].group.id.clone()
-            send(mut s, "sendToGroupChat", std.json.encode(SendGroupChat { chat: id.clone(), text: text.clone() }), .Party { id, text })
+            send(mut s, "sendToGroupChat", std.json.encode(SendGroupChat { chat: id.clone(), text: text.clone(), style }), .Party { id, text })
         },
     }
 }
 
-priv fn send_im(mut s: State, to: str, text: str) {
-    if sealed_letter(mut s, to, text) { return }
-    let body: str = std.json.encode(SendIm { to: to.clone(), text: text.clone() })
-    send(mut s, "im", body, .Im { chat: to.clone(), text: text.clone() })
+priv fn send_im(mut s: State, to: str, text: str, style: Option<TextStyle>) {
+    if sealed_letter(mut s, to, text, style) { return }
+    let body: str = std.json.encode(SendIm { to: to.clone(), text: text.clone(), style: style.clone() })
+    send(mut s, "im", body, .Im { chat: to.clone(), text: text.clone(), style: style.clone() })
 }
 
 /// Asks for the room directory (`rooms`, `categories`) and the server's counts.
@@ -1046,7 +1123,7 @@ priv fn group_command(mut s: State, word: str, rest: str) -> bool {
     if !(word == "/invite" || word == "/name" || word == "/mute" || word == "/unmute" || word == "/who") { return false }
     let i: u64 = s.active
     if word == "/who" && s.chats[i].kind is .Room && i > 0 {
-        s.note("Here: ${std.text.join([p.name.clone() for p in s.chats[i].people], ", ")}")
+        s.note("Here: ${std.text.join([if p.props.len() > 0 { "${p.name} ${std.text.join([x.emoji.clone() for x in p.props], "")}" } else { p.name.clone() } for p in s.chats[i].people], ", ")}")
         return true
     }
     if !(s.chats[i].kind is .Group) { s.note("$word is for group chats. Open one first."); return true }
@@ -1303,7 +1380,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) { return }
+    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1334,20 +1411,24 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 26] = [
+priv const HELP: [str; 31] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
-    "/join ROOM    join or make a room  /rooms        list them",
+    "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
+    "/room new NAME  a room that's yours  /room         all you can do with it",
+    "/doors        ways out of here       /walk 2       go through one",
+    "/props 🎩 🎸  what you wear in rooms /offer NAME 🎩  /wear   take theirs",
     "/group NAME, NAME   start a group chat",
     "/accept       join the one asked   /decline      say no thanks",
     "/invite NAME  ask someone in       /name NAME    /mute    /who",
     "/add NAME     add a buddy          /remove NAME  remove one",
     "/move NAME to GROUP   put a buddy in another group",
-    "/safety NAME  whether your IMs are encrypted, and the number to compare",
-    "/history      get encrypted IMs from your other devices",
-    "/device yes   a new device is yours     /approve yes   let it read your history",
+    "/safety NAME  is it encrypted?       /history      encrypted IMs from other devices",
+    "/device yes   a new device is yours  /approve yes  let it read your history",
     "/forget       take this computer off your account",
-    "/devices      where you're signed on    /devices off 2   sign one off",
+    "/devices      where you're signed on /devices off 2   sign one off",
+    "/password     change it              /recovery     get a new recovery code",
+    "/codes        sign-in codes: a second step when you sign on",
     "/warn NAME    raise their warning level    /report NAME  tell the operators",
     "/info NAME    read a profile       /block NAME   /unblock NAME",
     "/profile      your own             /profile help   how to change it",
@@ -1359,7 +1440,8 @@ priv const HELP: [str; 26] = [
     "/invisible    look offline         /visible      stop that",
     "/visible NAME they still see you   /hide NAME    or they don't",
     "/update       look for a new version    /update off   don't look by itself",
-    "/me waves     do something         /quit         sign off",
+    "/look large red   what you write in  /me waves     do something",
+    "/quit         sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up scrolls.",
 ]
 

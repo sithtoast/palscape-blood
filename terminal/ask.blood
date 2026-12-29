@@ -1,0 +1,87 @@
+/// Questions whose answers mustn't show or be sent as a message: passwords, and the codes that go with them.
+/// They take over the line you type on.
+namespace palscape
+
+/// One thing to ask.
+@derive(Copy, std.Eq, std.Show)
+pub enum Need { Password, Code, New, Again, Confirm }
+
+/// Something that takes a few answers.
+pub struct Asking {
+    /// What it's for. Without one, it's the code that finishes turning sign-in codes on.
+    what: Option<pal.Secret> = .None,
+    need: Need,
+    old: str = "",
+    code: str = "",
+    new: str = "",
+    /// What was wrong with the last answer.
+    wrong: str = "",
+}
+
+pub fn Need.words(n: Need) -> str {
+    match n {
+        .Password => "Your password now", .Code => "A sign-in code from your authenticator app", .New => "Your new password",
+        .Again => "Your new password again", .Confirm => "The code your authenticator app shows",
+    }
+}
+
+pub fn Need.hidden(n: Need) -> bool { !(n is .Code | .Confirm) }
+
+/// Starts asking when a command wants it, or when the server has sent a key to confirm. Also picks up a
+/// changed password, which getting a dropped connection back takes.
+pub fn App.attend(mut a: App) {
+    if a.s.fresh is .Some(p) {
+        let now: str = p.clone()
+        a.s.fresh = .None
+        a.form.password = tui.TextInputState.single_line().with_text(now)
+    }
+    if a.s.wants is .Some(what) {
+        a.s.wants = .None
+        a.secret.clear()
+        a.asking = .Some(Asking { what: .Some(what), need: .Password })
+        a.s.ask_codes()
+        return
+    }
+    let .Some(k) = a.s.account.setup else { a.keyed = false; return }
+    if !a.keyed {
+        a.keyed = true
+        a.s.note("Add Palscape to your authenticator app or password manager with this key: ${k.spaced()}")
+        a.s.note("Or open this in it: ${k.link}")
+    }
+    if a.asking is .None && !a.s.account.busy { a.secret.clear(); a.asking = .Some(Asking { need: .Confirm }) }
+}
+
+/// Stops asking. Nothing has changed.
+pub fn App.never_mind(mut a: App) {
+    a.asking = .None
+    a.secret.clear()
+    a.s.account.setup = .None
+    a.s.note("Never mind, then. Nothing changed.")
+}
+
+/// Takes what's typed as the answer, and asks the next thing or gets on with it.
+pub fn App.answer(mut a: App) {
+    let .Some(was) = a.asking else { return }
+    let q: Asking = was.clone()
+    let said: str = a.secret.text()
+    if said.len() == 0 { return }
+    a.secret.clear()
+    q.wrong = ""
+    let on: bool = a.s.account.codes == .Some(true)
+    let next: Option<Need> = match q.need {
+        .Password => { q.old = said; if on { .Some(.Code) } else if q.what == .Some(pal.Secret.Password) { .Some(.New) } else { .None } },
+        .Code => { q.code = said; if q.what == .Some(pal.Secret.Password) { .Some(.New) } else { .None } },
+        .New => if said.len() < pal.SHORTEST { q.wrong = "Passwords have at least ${pal.SHORTEST} characters."; .Some(.New) } else { q.new = said; .Some(.Again) },
+        .Again => if said != q.new { q.wrong = "Those don't match."; .Some(.New) } else { .None },
+        .Confirm => { q.code = said; .None },
+    }
+    if next is .Some(n) { q.need = n; a.asking = .Some(q); return }
+    a.asking = .None
+    match q.what {
+        .Some(.Password) => a.s.change_password(q.old, q.new, q.code),
+        .Some(.Recovery) => a.s.new_recovery(q.old, q.code),
+        .Some(.CodesOn) => a.s.start_codes(q.old),
+        .Some(.CodesOff) => a.s.stop_codes(q.old, q.code),
+        .None => a.s.confirm_codes(q.code),
+    }
+}

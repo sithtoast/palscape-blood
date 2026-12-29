@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Find, Edit, Chat(u64), Info(u64) }
+pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64) }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
@@ -38,10 +38,24 @@ pub enum Msg {
     Sounds(str),
     /// A new version is out: its page, not now, or never mind this one.
     GetUpdate, LaterUpdate, SkipUpdate,
+    /// How a conversation's words look: one thing about them, none of it, or markers around them.
+    Restyle(u64, pal.Aspect, str), Unstyle(u64), Wrap(u64, str),
+    /// What the sheets about rooms choose: the heading, the backdrop, the lock, and what someone may do there.
+    Topic(str), Scene(str), Locked(bool), Access(u64, str, str),
+    /// Changing a room's doors or not, what the pointer does then, and what the sheet about one says.
+    Doors(u64, bool), Draw(Dragging), Target(str), DropDoor, SaveDoors,
+    /// Props in the sheet: one more, one less, and where one's worn. Then answering an offer.
+    PutOn(str), TakeOff(u64), Spot(u64, u64), TakeOffer(u64, bool),
+    /// "Password and Sign-In", and the reminder that there's no recovery code.
+    Account(bool), Blank(Blank, ui.FieldChange), Guard(Guarding), PutOff,
     /// Puts the buddy list away in the tray, has one or not, and what closing the buddy list does.
     Tuck, UseTray(bool), ShutMain,
     Focus(Win), Quit,
 }
+
+/// The pointer in a scene while its doors are being changed, from 0 to 1 across and down.
+@derive(Copy, std.Eq, std.Show)
+pub enum Dragging { Down(f64, f64), Move(f64, f64), Up }
 
 /// The switches in "Edit My Profile".
 @derive(Copy, std.Eq, std.Show)
@@ -78,7 +92,10 @@ pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
 /// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64), Devices, Warn, Report, Link }
+pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64), Devices, Warn, Report, Link, NewRoom, RoomSettings(u64), Crew(u64), DeleteRoom(u64), Props, Offer(u64), DoorTo }
+
+/// Whether worlds.blood has its sheet.
+pub fn Ask.world(w: Ask) -> bool { w is .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo }
 
 /// One conversation's window.
 pub struct Talk {
@@ -88,6 +105,8 @@ pub struct Talk {
     /// `Chat.heard` when it was last looked at: more than that opens the window.
     heard: u64 = 0,
     input: ui.TextField,
+    /// Its words with a look of their own, in bytes.
+    spans: Vec<pal.Span> = [],
     /// What the lock means is showing.
     lock: bool = false,
     /// Points scrolled up from the newest line, and the sizes layout gave last time.
@@ -171,10 +190,17 @@ pub struct App {
     whom: str = "",
     report: Report = Report {},
     link: str = "",
+    /// The sheet about a room, the doors being changed, and the props picked in their sheet.
+    plan: Plan = Plan {},
+    doors: Option<Doorway> = .None,
+    worn: Vec<pal.Prop> = [],
+    vault: Vault,
     updates: pal.Updates = pal.Updates {},
     /// What the main loop should open in the browser, and what it should put on the clipboard.
     browse: str = "",
     copy: str = "",
+    /// The window that copies, if it isn't a question's.
+    copy_from: Option<Win> = .None
     popup: Option<Popup> = .None,
     /// How many menus have opened. Each has its own id, so none starts where another was scrolled to.
     popups: u64 = 0,
@@ -212,7 +238,7 @@ pub const GROUP_CHATS: str = " group chats"
 
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
-        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, confirm: ui.TextField {}, invite: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}
+        s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, confirm: ui.TextField {}, invite: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}, vault: Vault.empty()
         encrypt, dark, zone, book: move book
     }
     a.name.set(name)
@@ -260,6 +286,12 @@ priv fn App.fill_edit(mut a: App) {
 /// ones that ended.
 pub fn App.settle(mut a: App) {
     a.fill_edit()
+    settle_account(mut a)
+    // What the sheet asked for has worked.
+    if a.ask is .Some(.NewRoom | .RoomSettings(_)) && a.s.building.done > a.plan.done { a.ask = .None }
+    if a.doors is .Some(d) && (a.chat_ix(d.id) is .None || a.s.building.done > d.done) { a.doors = .None }
+    if a.ask is .Some(.DoorTo) && a.doors is .None { a.ask = .None }
+    if a.ask is .Some(_) && a.ask_win is .Chat(id) && a.chat_ix(id) is .None { a.ask = .None }
     let i: u64 = 0
     while i < a.talks.len() {
         if a.chat_ix(a.talks[i].id) is .None { let _ = a.talks.try_remove(i) } else { i += 1 }
@@ -381,7 +413,9 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     let out: Vec<str> = []
     // The sheet for asking people into a group chat shows buddies.
     if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { out.push(b.avatar.clone()) } }
+    if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { out.push(o.emoji.clone()) } }
     match win {
+        .Account => (),
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
             for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
@@ -423,7 +457,10 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
         },
         .Chat(id) => {
             let .Some(c) = a.chat_ix(id) else { return out }
-            for p in a.s.chats[c].people { out.push(p.avatar.clone()) }
+            for p in a.s.chats[c].people { out.push(p.avatar.clone()); for o in p.props { out.push(o.emoji.clone()) } }
+            for o in a.s.offers { out.push(o.emoji.clone()) }
+            out.push(RAINBOW.clone())
+            if a.talk_ix(id) is .Some(t) && a.talks[t].input.value.len() > 0 { collect(a.book, smile(a.talks[t].input.value), mut out) }
             if a.s.chats[c].kind is .Group {
                 for e in [ASLEEP, LETTER, HUSHED] { out.push(e.clone()) }
                 for m in a.s.chats[c].group.members { out.push(m.avatar.clone()) }

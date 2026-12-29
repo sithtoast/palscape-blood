@@ -1,0 +1,399 @@
+/// Rooms of your own, their doors, and props: the sheets, and what the scene shows of them
+/// (Sources/PalscapeClient/WorldViews.swift).
+namespace palscape.window
+
+/// "New Room" and "Room Settings" as they stand. The name is in `App.answer` and the topic in `App.others`.
+pub struct Plan {
+    scene: str = "lobby",
+    category: str = "",
+    locked: bool = false,
+    /// `Building.done` when it opened: more than that closes it.
+    done: u64 = 0,
+}
+
+/// Doors being changed, in the conversation with that id.
+pub struct Doorway {
+    id: u64,
+    doors: Vec<pal.Door>,
+    /// Where the pointer went down and where it is, from 0 to 1, while one's being drawn.
+    from: Option<(f64, f64)> = .None,
+    to: (f64, f64),
+    /// The one its sheet is about, and whether that's just been drawn.
+    at: u64 = 0,
+    fresh: bool = false,
+    done: u64 = 0,
+}
+
+/// A door that's only clicked into place is this large.
+priv const DOOR_W: f64 = 0.1
+priv const DOOR_H: f64 = 0.3
+/// Anything smaller was a click.
+priv const LEAST: f64 = 0.03
+
+pub fn App.can_answer(a: App) -> bool {
+    match a.ask {
+        .Some(.NewRoom | .RoomSettings(_)) => !a.s.building.busy && a.answer.value.trim().len() > 0,
+        .Some(.Crew(_)) => !a.s.building.busy && a.answer.value.trim().len() > 0,
+        .Some(.Offer(_)) => pal_emoji(a.answer.value),
+        _ => true,
+    }
+}
+
+/// Whether it could be an emoji: anything but plain text.
+priv fn pal_emoji(t: str) -> bool { let e: str = t.trim(); e.len() > 1 && e.byte(0) >= 0x80 && e.len() <= 32 && !e.contains(" ") }
+
+// ── what the sheets do ──────────────────────────────────────────────────────────────────────
+
+/// Fills in a sheet that has just opened.
+pub fn open_world(mut a: App, what: Ask) {
+    a.s.building.trouble = ""
+    a.plan = Plan { done: a.s.building.done }
+    if what is .NewRoom | .RoomSettings(_) { a.s.ask_rooms() }
+    if what is .RoomSettings(id) && a.chat_ix(id) is .Some(c) {
+        let chat = a.s.chats[c]
+        a.answer.set(chat.title)
+        a.others.set(chat.topic)
+        a.plan = Plan { scene: chat.scene.clone(), category: chat.category.clone(), locked: chat.place.locked, done: a.s.building.done }
+    }
+    if what is .Crew(id) && a.chat_ix(id) is .Some(c) { a.s.ask_crew(c) }
+    if what is .Props { a.worn = a.s.props.clone() }
+}
+
+/// "Make", "Save" and the rest. Answers whether the sheet closes now.
+pub fn answer_world(mut a: App, what: Ask) -> bool {
+    if !a.can_answer() { return false }
+    let said: str = a.answer.value.trim().clone()
+    match what {
+        .NewRoom => { let (topic, plan): (str, Plan) = (a.others.value.trim().clone(), a.plan.clone()); a.s.create_room(said, topic, plan.scene, plan.category); false },
+        .RoomSettings(id) => {
+            let .Some(c) = a.chat_ix(id) else { return true }
+            let chat = a.s.chats[c]
+            let topic: str = a.others.value.trim().clone()
+            // Only what's different, so nothing else changes under someone who's changing it too.
+            let change = pal.UpdateRoom {
+                room: "", topic: if topic != chat.topic { .Some(topic) } else { .None }, scene: if a.plan.scene != chat.scene { .Some(a.plan.scene.clone()) } else { .None }
+                locked: if a.plan.locked != chat.place.locked { .Some(a.plan.locked) } else { .None }, category: if a.plan.category != chat.category { .Some(a.plan.category.clone()) } else { .None }
+            }
+            // A co-owner can't rename it.
+            let name: str = if chat.place.mine { said } else { "" }
+            a.s.change_room(c, name, change)
+            false
+        },
+        .DeleteRoom(id) => { if a.chat_ix(id) is .Some(c) { a.s.delete_room(c) }; true },
+        .Props => { let on: Vec<pal.Prop> = a.worn.clone(); a.s.wear(on); true },
+        .Offer(id) => { let who: str = a.whom.clone(); if a.chat_ix(id) is .Some(c) { a.s.offer(c, who, said) }; true },
+        .DoorTo => {
+            if a.doors is .Some(was) {
+                let d: Doorway = was.clone()
+                if d.at < d.doors.len() { d.doors[d.at].label = if said.len() > 0 { .Some(said) } else { .None } }
+                a.doors = .Some(d)
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// A door that was just drawn goes again when its sheet is cancelled.
+pub fn cancel_door(mut a: App) {
+    if a.ask is .Some(.DoorTo) && a.doors is .Some(was) && was.fresh { drop_door(mut a) }
+}
+
+pub fn drop_door(mut a: App) {
+    let .Some(was) = a.doors else { return }
+    let d: Doorway = was.clone()
+    if d.at < d.doors.len() { let _ = d.doors.try_remove(d.at) }
+    d.fresh = false
+    a.doors = .Some(d)
+}
+
+/// Pressing, dragging and letting go in the scene while its doors are being changed.
+pub fn draw_door(mut a: App, what: Dragging) -> bool {
+    let .Some(was) = a.doors else { return false }
+    let d: Doorway = was.clone()
+    match what {
+        .Down(x, y) => { d.from = .Some((inside(x), inside(y))); d.to = (inside(x), inside(y)) },
+        .Move(x, y) => if d.from is .Some(_) { d.to = (inside(x), inside(y)) },
+        .Up => {
+            let .Some((x, y)) = d.from else { return false }
+            let (x2, y2) = d.to
+            d.from = .None
+            let (l, t, w, h): (f64, f64, f64, f64) = (std.num.min(x, x2), std.num.min(y, y2), (x - x2).abs(), (y - y2).abs())
+            let click: bool = w < LEAST || h < LEAST
+            let on: Option<u64> = .None
+            for i in 0..d.doors.len() { let o = d.doors[i]; if click && x >= o.x && x <= o.x + o.width && y >= o.y && y <= o.y + o.height { on = .Some(i) } }
+            if on is .Some(i) { d.at = i; d.fresh = false } else {
+                if d.doors.len() >= pal.MAX_DOORS { a.doors = .Some(d); return false }
+                let places: Vec<str> = if a.chat_ix(d.id) is .Some(c) { a.s.places(c) } else { [] }
+                if click { l = std.num.min(l - DOOR_W / 2.0, 1.0 - DOOR_W); t = std.num.min(t - DOOR_H / 2.0, 1.0 - DOOR_H); w = DOOR_W; h = DOOR_H }
+                d.doors.push(pal.Door { id: pal.new_door_id(d.doors), x: std.num.max(l, 0.0), y: std.num.max(t, 0.0), width: w, height: h, target: if places.len() > 0 { places[0].clone() } else { "" } })
+                d.at = d.doors.len() - 1
+                d.fresh = true
+            }
+            a.answer.set(d.doors[d.at].label ?? "")
+            a.ask = .Some(Ask.DoorTo)
+            a.ask_win = .Chat(d.id)
+            a.doors = .Some(d)
+            return true
+        },
+    }
+    a.doors = .Some(d)
+    false
+}
+
+priv fn inside(x: f64) -> f64 { std.num.min(std.num.max(x, 0.0), 1.0) }
+
+// ── the sheets ──────────────────────────────────────────────────────────────────────────────
+
+pub fn world_sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
+    let wide: f32 = std.num.min(v.width() - 16.0, if what is .Props | .Offer(_) { 300.0 } else { 310.0 })
+    let inside: f32 = wide - 28.0
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let trouble = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let tall: f32 = v.height()
+    let title: str = match what {
+        .NewRoom => "New Room",
+        .RoomSettings(_) => "Room Settings",
+        .Crew(id) => if a.chat_ix(id) is .Some(c) { "Who's Who in ${a.s.chats[c].title}" } else { "" },
+        .DeleteRoom(id) => if a.chat_ix(id) is .Some(c) { "Delete ${a.s.chats[c].title}?" } else { "" },
+        .Props => "My Props",
+        .Offer(_) => "Offer ${a.whom} a Prop",
+        _ => "Where does this door go?",
+    }
+    v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        if !(what is .DeleteRoom(_) | .Crew(_)) { v.key(ui.KeyIn.Enter, ui.Mods {}, .Answer) }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("card", ui.Box { w: .Fixed(wide), gap: 9.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, bold)
+            match what {
+                .NewRoom | .RoomSettings(_) => room_form(a, p, mut v, what, inside),
+                .Crew(id) => crew_form(a, p, mut v, id, inside, tall),
+                .DeleteRoom(_) => note_of(a, p, mut v, "means", "Everyone in it is shown out, and doors that led here disappear. This can't be undone.", caption, inside),
+                .Props => props_form(a, p, mut v, inside),
+                .Offer(_) => {
+                    note_of(a, p, mut v, "means", "They're asked first. You need to be in the same room.", caption, inside)
+                    wardrobe(a, p, mut v, .Offer(0))
+                    v.text_field("answer", "Or any other emoji", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+                },
+                _ => door_form(a, p, mut v, inside),
+            }
+            if a.s.building.trouble.len() > 0 && !(what is .Props | .Offer(_) | .DoorTo) { v.text_box("trouble", a.s.building.trouble, .Fill, .Hug, trouble) }
+            v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                if what is .Crew(_) { push_button(p, mut v, "yes", "Done", true, true, .Menu(false)); return }
+                if what is .DoorTo { push_button(p, mut v, "drop", "Remove Door", true, false, .DropDoor) }
+                push_button(p, mut v, "no", "Cancel", true, false, .Menu(false))
+                let does: str = match what { .NewRoom => if a.s.building.busy { "Making…" } else { "Make Room" }, .RoomSettings(_) => if a.s.building.busy { "Saving…" } else { "Save" }, .DeleteRoom(_) => "Delete", .Props => "Wear", .Offer(_) => "Offer", _ => "OK" }
+                push_button(p, mut v, "yes", does, a.can_answer(), !(what is .DeleteRoom(_)), .Answer)
+            }
+        }
+    }
+}
+
+priv fn aside(p: Pen, mut v: ui.View<Msg>, text: str) {
+    let look = v.style(ui.Style { text_align: .Some(.Right), ..type_style(13.0, REGULAR, hue(p.look.ink)) })
+    v.text_box("is", text, .Fixed(62.0), .Hug, look)
+}
+
+pub fn scene_name(id: str) -> str { for (k, name) in pal.SCENES { if k == id { return name.clone() } }; id.clone() }
+
+priv fn room_form(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask, wide: f32) {
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let mine: bool = if what is .RoomSettings(id) && a.chat_ix(id) is .Some(c) { a.s.chats[c].place.mine } else { true }
+    if what is .NewRoom { note_of(a, p, mut v, "means", "It's yours and it stays, even when nobody's in it. You can have three.", caption, wide) }
+    if mine {
+        // Its own column, so the field has the id the others do.
+        v.text_field("answer", "Name", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    } else { v.text("called", a.answer.value, ink) }
+    v.text_field("others", "Topic (optional)", a.others, field_spec(p, mut v, a.others, true), |move c| Msg.OthersEdit(move c))
+    if a.s.can_topic {
+        v.row("listed", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            aside(p, mut v, "List under")
+            country_button(p, mut v, if a.plan.category.len() == 0 { pal.MEMBER_ROOMS } else { a.plan.category.clone() }, wide - 70.0, .Topics)
+        }
+    }
+    v.row("scene", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        aside(p, mut v, "Backdrop")
+        country_button(p, mut v, scene_name(a.plan.scene), wide - 70.0, .Scenes)
+    }
+    if what is .RoomSettings(_) {
+        v.row("lock", ui.Box {}) { mut v => checkbox(p, mut v, "Locked: only people you allow come in", a.plan.locked, .Locked(!a.plan.locked)) }
+    }
+}
+
+priv fn crew_form(a: App, p: Pen, mut v: ui.View<Msg>, id: u64, wide: f32, tall: f32) {
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let head = v.style(type_style(11.0, BOLD, hue(p.look.faint)))
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let off = v.style(ui.Style { font: ui.Font.aligned(12.0, REGULAR, .Center), color: .Some(hue(p.look.muted)), bg: .Some(ui.Color.clear()), hover_bg: .Some(hue(p.look.hover)), radius: 4.0, pad: ui.Insets.zero() })
+    let .Some(c) = a.chat_ix(id) else { return }
+    let mine: bool = a.s.chats[c].place.mine
+    let crew: pal.RoomCrew = a.s.chats[c].place.crew ?? pal.RoomCrew {}
+    note_of(a, p, mut v, "means", "Co-owners can change the room too. Allowed people come in while it's locked. Someone you remove is out for an hour.", caption, wide)
+    let parts: [(str, Vec<str>, str); 3] = [("Co-owners", crew.co_owners.clone(), "notCoOwner"), ("Allowed", crew.allowed.clone(), "disallow"), ("Removed for now", crew.gone(), "unremove")]
+    let n: u64 = parts[0].1.len() + parts[1].1.len() + parts[2].1.len()
+    let h: f32 = std.num.min(std.num.max(tall - 230.0, 60.0), 76.0 + n.to_f32() * 22.0)
+    v.scroll("crew", ui.Box { h: .Fixed(h), pad: ui.Insets.all(6.0), style: page }) { mut v =>
+        for i in 0..3 {
+            v.row_at("head", i, ui.Box { h: .Fixed(20.0), align: .Center }) { mut v => v.text("t", if parts[i].1.len() == 0 { "${parts[i].0}: nobody" } else { parts[i].0.clone() }, head) }
+            for k in 0..parts[i].1.len() {
+                let who: str = parts[i].1[k].clone()
+                v.row_at("who$i", k, ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                    v.text("name", cut(who, 13.0, REGULAR, wide - 60.0), ink)
+                    v.space()
+                    if i > 0 || mine { v.button_box("off", "×", .Fixed(16.0), .Fixed(16.0), off, .Access(id, who.clone(), parts[i].2.clone())) }
+                }
+            }
+        }
+    }
+    v.text_field("answer", "Someone's screen name", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    let ready: bool = a.can_answer()
+    let who: str = a.answer.value.trim().clone()
+    v.row("give", ui.Box { gap: 6.0 }) { mut v =>
+        push_button(p, mut v, "allow", "Allow", ready, false, .Access(id, who.clone(), "allow"))
+        if mine { push_button(p, mut v, "co", "Make Co-owner", ready, false, .Access(id, who.clone(), "coOwner")) }
+        push_button(p, mut v, "remove", "Remove", ready, false, .Access(id, who.clone(), "remove"))
+    }
+}
+
+/// The suggestions to click. `what` says whether they go in a slot or to someone.
+priv fn wardrobe(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
+    v.col("wardrobe", ui.Box { gap: 2.0 }) { mut v =>
+        for r in 0..2 {
+            v.row_ix(r, ui.Box { gap: 1.0 }) { mut v =>
+                for k in 0..10 {
+                    let e: str = pal.WARDROBE[r * 10 + k]
+                    let on: bool = if what is .Offer(_) { a.answer.value.trim() == e } else { a.worn.view_of().any(|x| x.emoji == e) }
+                    let look = v.style(ui.Style { radius: 4.0, bg: if on { .Some(sheer(GOLD, 0.6)) } else { .None }, hover_bg: .Some(sheer(GOLD, if on { 0.6 } else { 0.25 })) })
+                    v.row_ix(k, ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: look }) { mut v =>
+                        v.on_click(.PutOn(e.clone()))
+                        emoji(a, p, mut v, "e", e, 20.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn props_form(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32) {
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let off = v.style(ui.Style { font: ui.Font.aligned(12.0, REGULAR, .Center), color: .Some(hue(p.look.muted)), bg: .Some(ui.Color.clear()), hover_bg: .Some(hue(p.look.hover)), radius: 4.0, pad: ui.Insets.zero() })
+    let me = pal.Person { name: a.s.me.clone(), avatar: a.s.avatar.clone(), x: 0.0, y: 0.0, props: a.worn.clone() }
+    v.stack("me", ui.Box { h: .Fixed(76.0) }) { mut v => figure(a, p, me, wide / 2.0, 42.0, mut v) }
+    if a.worn.len() == 0 { note_of(a, p, mut v, "none", "Everyone in a chat room sees what you wear. Pick up to three.", caption, wide) }
+    for i in 0..a.worn.len() {
+        v.row_at("slot", i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+            emoji(a, p, mut v, "e", a.worn[i].emoji, 20.0)
+            country_button(p, mut v, pal.SPOTS[a.worn[i].spot()].0, wide - 60.0, .Spots(i))
+            v.button_box("off", "×", .Fixed(18.0), .Fixed(18.0), off, .TakeOff(i))
+        }
+    }
+    wardrobe(a, p, mut v, .Props)
+    v.text_field("answer", "Or any other emoji, then Enter", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, if a.answer.value.trim().len() == 0 { Msg.Answer } else { Msg.PutOn(a.answer.value.trim().clone()) })
+}
+
+/// One more in the sheet, or the thing to offer.
+pub fn put_on(mut a: App, e: str) {
+    if !pal_emoji(e) { return }
+    if a.ask is .Some(.Offer(_)) { a.answer.set(e); return }
+    a.worn = pal.with_prop(a.worn, e.trim())
+    a.answer.set("")
+}
+
+priv fn door_form(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32) {
+    let .Some(d) = a.doors else { return }
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let target: str = if d.at < d.doors.len() { d.doors[d.at].target.clone() } else { "" }
+    country_button(p, mut v, if target.len() == 0 { "Pick a room" } else { target }, wide, .Targets)
+    v.text_field("answer", "Label (optional)", a.answer, field_spec(p, mut v, a.answer, true), |move c| Msg.AnswerEdit(move c))
+    note_of(a, p, mut v, "means", "Without a label it shows where it goes. Doors only lead to rooms that stay.", caption, wide)
+}
+
+// ── in the room ─────────────────────────────────────────────────────────────────────────────
+
+/// Someone would like you to wear something.
+pub fn offered(a: App, p: Pen, chat: pal.Chat, wide: f32, mut v: ui.View<Msg>) {
+    let at: u64 = for i in 0..a.s.offers.len() { if std.text.lower(a.s.offers[i].room) == std.text.lower(chat.title) { break i } } else { return }
+    let o = a.s.offers[at]
+    let back = v.style(ui.Style { bg: .Some(sheer(GOLD, 0.2)) })
+    v.row("offer", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: back }) { mut v =>
+        emoji(a, p, mut v, "e", o.emoji, 20.0)
+        line_of(a, p, mut v, "t", cut("${o.from} would like you to wear this", 11.0, REGULAR, wide - 230.0), 11.0, REGULAR, hue(p.look.ink))
+        v.space()
+        push_button(p, mut v, "no", "No Thanks", true, false, .TakeOffer(o.id, false))
+        push_button(p, mut v, "yes", "Wear It", true, true, .TakeOffer(o.id, true))
+    }
+}
+
+/// Over the scene while its doors are being changed.
+pub fn door_strip(a: App, p: Pen, d: Doorway, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style { bg: .Some(hue(p.look.gold)) })
+    let ink = v.style(type_style(11.0, REGULAR, hue(if a.s.building.trouble.len() > 0 { RED } else { p.look.ink })))
+    let words: str = if a.s.building.trouble.len() > 0 { a.s.building.trouble.clone() } else if d.doors.len() >= pal.MAX_DOORS { "That's all the doors a room can have. Click one to change it." } else { "Drag across the scene to put in a door, or click one to change it." }
+    let wide: f32 = v.width() - 170.0
+    v.row("doors", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: back }) { mut v =>
+        v.text("t", cut(words, 11.0, REGULAR, wide), ink)
+        v.space()
+        push_button(p, mut v, "no", "Cancel", true, false, .Doors(d.id, false))
+        push_button(p, mut v, "yes", if a.s.building.busy { "Saving…" } else { "Save Doors" }, !a.s.building.busy, true, .SaveDoors)
+    }
+}
+
+/// The doors in a scene `w` by `h`. `making` is one being drawn.
+pub fn draw_doors(p: Pen, doors: Vec<pal.Door>, making: Option<Doorway>, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let _ = p
+    let editing: bool = making is .Some(_)
+    let look = v.style(ui.Style { bg: .Some(sheer(GOLD, if editing { 0.3 } else { 0.14 })), border: .Some(sheer(GOLD, 0.8)), border_w: if editing { 2.0 } else { 1.0 }, radius: 4.0 })
+    let tag = v.style(ui.Style { bg: .Some(sheer(0, 0.55)), corners: .Capsule })
+    let ink = v.style(type_style(9.0, SEMIBOLD, hue(WHITE)))
+    for i in 0..doors.len() {
+        let d = doors[i]
+        let (x, y, dw, dh): (f32, f32, f32, f32) = (d.x.to_f32() * w, d.y.to_f32() * h, d.width.to_f32() * w, d.height.to_f32() * h)
+        v.col_at("door", i, ui.Box { w: .Fixed(x + dw), h: .Fixed(y + dh), pad: ui.Insets { left: x, top: y } }) { mut v => v.rect("r", ui.Box { w: .Fill, h: .Fill, style: look }) }
+        // Its words can be wider than it is, but stay in the scene.
+        let words: str = cut(d.shown(), 9.0, SEMIBOLD, 110.0)
+        let tw: f32 = width_of(words, 9.0, SEMIBOLD) + 10.0
+        let tx: f32 = std.num.max(std.num.min(x + (dw - tw) / 2.0, w - tw - 2.0), 2.0)
+        v.col_at("sign", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: tx, top: std.num.min(y + 4.0, h - 18.0) } }) { mut v =>
+            v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: tag }) { mut v => v.text("t", words, ink) }
+        }
+    }
+    if making is .Some(m) && m.from is .Some((x1, y1)) {
+        let (x2, y2) = m.to
+        let (l, t): (f32, f32) = (std.num.min(x1, x2).to_f32() * w, std.num.min(y1, y2).to_f32() * h)
+        v.col("making", ui.Box { w: .Fixed(std.num.max(x1, x2).to_f32() * w + 1.0), h: .Fixed(std.num.max(y1, y2).to_f32() * h + 1.0), pad: ui.Insets { left: l, top: t } }) { mut v => v.rect("r", ui.Box { w: .Fill, h: .Fill, style: look }) }
+    }
+}
+
+/// How large an avatar in the scene is, and how far props reach from the middle of it.
+pub const FACE: f32 = 38.0
+priv const REACH: f32 = 22.0
+
+/// An avatar around `x`, `y`, and all it wears. One worn instead of it hides it.
+pub fn figure(a: App, p: Pen, who: pal.Person, x: f32, y: f32, mut v: ui.View<Msg>) {
+    let covered: bool = who.props.view_of().any(|o| o.covers == .Some(true))
+    if !covered { placed(a, p, "face", 0, who.avatar, FACE, x, y, mut v) }
+    worn(a, p, who, x, y, mut v)
+}
+
+/// What someone at `x`, `y` wears. Pictures are shown as the emoji they came with.
+pub fn worn(a: App, p: Pen, who: pal.Person, x: f32, y: f32, mut v: ui.View<Msg>) {
+    for i in 0..who.props.len() {
+        let o = who.props[i]
+        let cover: bool = o.covers == .Some(true)
+        let side: f32 = if cover { FACE } else { std.num.min(std.num.max(21.0 * (o.size ?? 1.0).to_f32(), 10.0), 60.0) }
+        placed(a, p, "prop", i, o.emoji, side, x + o.x.to_f32() * REACH, y + o.y.to_f32() * REACH, mut v)
+    }
+}
+
+priv fn placed(a: App, p: Pen, key: str, i: u64, which: str, side: f32, x: f32, y: f32, mut v: ui.View<Msg>) {
+    let (l, t): (f32, f32) = (std.num.max(x - side / 2.0, 0.0), std.num.max(y - side / 2.0, 0.0))
+    v.col_at(key, i, ui.Box { w: .Fixed(l + side), h: .Fixed(t + side), pad: ui.Insets { left: l, top: t } }) { mut v => emoji(a, p, mut v, "e", which, side) }
+}

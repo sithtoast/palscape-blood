@@ -1,0 +1,161 @@
+/// How what we write looks: our own color and size for every message, and words in others
+/// (Sources/PalscapeClient/Formatting.swift). Pure.
+namespace pal
+
+pub const SIZES: [(str, str); 5] = [("small", "Small"), ("normal", "Normal"), ("large", "Large"), ("larger", "Larger"), ("huge", "Huge")]
+
+/// The colors to pick from. `/look` takes these names, or any other as #rrggbb.
+pub const COLORS: [(str, str); 18] = [
+    ("red", "#d6293e"), ("orange", "#e8730c"), ("yellow", "#e0b400"), ("green", "#1f9d4d"), ("blue", "#0a6cff"), ("purple", "#8440c0"),
+    ("pink", "#e84393"), ("coral", "#ff6b57"), ("gold", "#b8860b"), ("lime", "#6fbf1a"), ("teal", "#0f9b9b"), ("violet", "#5f5fd3"),
+    ("maroon", "#8c1a2b"), ("brown", "#8a5a2b"), ("olive", "#6b7a1e"), ("navy", "#1f3a8a"), ("gray", "#7a7a7a"), ("black", "#111111"),
+]
+/// And the ones for a highlight.
+pub const MARKERS: [(str, str); 6] = [("yellow", "#ffff00"), ("green", "#9bf59b"), ("blue", "#9fd8ff"), ("pink", "#ffb3dc"), ("orange", "#ffc46b"), ("gray", "#d5d5d5")]
+
+pub const RAINBOW: str = "rainbow"
+
+/// One thing about how words look.
+@derive(Copy, std.Eq, std.Show)
+pub enum Aspect { Color, Size, Back }
+
+/// "purple" of "#8440c0", or the number itself.
+pub fn color_name(c: str) -> str {
+    for (name, hex) in COLORS { if hex == c { return name.clone() } }
+    c.clone()
+}
+
+pub fn size_name(size: Option<str>) -> str {
+    let z: str = size ?? "normal"
+    for (id, name) in SIZES { if id == z { return name.clone() } }
+    "Normal"
+}
+
+// ── our own look ────────────────────────────────────────────────────────────────────────────
+
+/// Takes on what's remembered.
+pub fn State.prefer(mut s: State, kept: Settings) {
+    s.idle_after = kept.idle_after
+    s.later = kept.later
+    s.look = tidy("", .Some(TextStyle { size: some_text(kept.size), color: some_text(kept.color) })) ?? TextStyle {}
+}
+
+/// Notes what to remember.
+pub fn State.remember(s: State, mut kept: Settings) {
+    kept.idle_after = s.idle_after
+    kept.later = s.later
+    kept.size = s.look.size.clone() ?? ""
+    kept.color = s.look.color.clone() ?? ""
+}
+
+priv fn some_text(t: str) -> Option<str> { if t.len() > 0 { .Some(t.clone()) } else { .None } }
+
+pub fn State.set_size(mut s: State, size: str) { s.look.size = if size == "normal" { .None } else { known_size(.Some(size.clone())) } }
+/// "" is the usual color.
+pub fn State.set_color(mut s: State, color: str) { s.look.color = known_color(.Some(color.clone()), true) }
+
+/// The look `text` goes out with, which is `typed` without its first `cut` bytes. `spans` are in bytes of `typed`.
+fn State.dressed(s: State, typed: str, cut: u64, text: str, spans: Vec<Span>) -> Option<TextStyle> {
+    let some: Vec<Span> = in_units(typed, spans)
+    let whole = TextStyle { spans: if some.len() > 0 { .Some(some) } else { .None }, ..s.look.clone() }
+    tidy(text, cut_style(.Some(whole), typed, cut))
+}
+
+/// Spans in bytes of `text` as the protocol has them, in UTF-16 units.
+pub fn in_units(text: str, spans: Vec<Span>) -> Vec<Span> {
+    [Span { from: units_to(text, x.from), to: units_to(text, x.to), ..x.clone() } for x in spans]
+}
+
+priv fn units_to(text: str, at: i64) -> i64 {
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && i.to_i64() < at { let d = std.text.decode_char(text, i); units += units_in(d.c); i += d.len }
+    units.to_i64()
+}
+
+// ── words in a look of their own ────────────────────────────────────────────────────────────
+
+/// Keeps spans (in bytes) on their words when typing turns `was` into `now`. What's typed right before or after
+/// one isn't in it.
+pub fn carry(spans: Vec<Span>, was: str, now: str) -> Vec<Span> {
+    let most: u64 = std.num.min(was.len(), now.len())
+    let head: u64 = 0
+    while head < most && was.byte(head) == now.byte(head) { head += 1 }
+    while !was.is_char_boundary(head) || !now.is_char_boundary(head) { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    while !was.is_char_boundary(was.len() - tail) || !now.is_char_boundary(now.len() - tail) { tail -= 1 }
+    // Bytes `head` to `gone` were replaced by those up to `come`.
+    let (from, gone, come): (i64, i64, i64) = (head.to_i64(), (was.len() - tail).to_i64(), (now.len() - tail).to_i64())
+    let out: Vec<Span> = []
+    for x in spans {
+        let a: i64 = if x.from >= gone { x.from + come - gone } else if x.from < from { x.from } else { come }
+        let b: i64 = if x.to <= from { x.to } else if x.to >= gone { x.to + come - gone } else { from }
+        if a < b { out.push(Span { from: a, to: b, ..x.clone() }) }
+    }
+    out
+}
+
+/// Sets one thing on the bytes `from` to `to`, or with `None` puts it back to the usual.
+pub fn paint_over(spans: Vec<Span>, from: u64, to: u64, what: Aspect, value: Option<str>) -> Vec<Span> {
+    let (lo, hi): (i64, i64) = (from.to_i64(), to.to_i64())
+    if lo >= hi { return spans.clone() }
+    let cuts: Vec<i64> = [lo, hi]
+    for x in spans { cuts.push(x.from); cuts.push(x.to) }
+    cuts.sort()
+    let out: Vec<Span> = []
+    for n in 1..cuts.len() {
+        let (a, b): (i64, i64) = (cuts[n - 1], cuts[n])
+        if a == b { continue }
+        let p = Span { from: a, to: b }
+        for x in spans { if x.from <= a && x.to >= b { p.color = x.color.clone(); p.size = x.size.clone(); p.back = x.back.clone() } }
+        if a >= lo && b <= hi { match what { .Color => p.color = value.clone(), .Size => p.size = value.clone(), .Back => p.back = value.clone() } }
+        if p.color is .None && p.size is .None && p.back is .None { continue }
+        let m: u64 = out.len()
+        if m > 0 && out[m - 1].to == a && out[m - 1].color == p.color && out[m - 1].size == p.size && out[m - 1].back == p.back { out[m - 1].to = b } else { out.push(p) }
+    }
+    out
+}
+
+/// What the byte at `at` has of its own.
+pub fn look_at_byte(spans: Vec<Span>, at: u64, what: Aspect) -> Option<str> {
+    for x in spans {
+        if x.from <= at.to_i64() && x.to > at.to_i64() { return match what { .Color => x.color.clone(), .Size => x.size.clone(), .Back => x.back.clone() } }
+    }
+    .None
+}
+
+/// How a message will look before it's sent. `spans` are in bytes.
+pub fn State.preview(s: State, typed: str, spans: Vec<Span>) -> Option<TextStyle> { s.dressed(typed, 0, typed, spans) }
+
+/// Whether `typed` has words that will look different from the rest of it.
+pub fn stands_out(typed: str, spans: Vec<Span>) -> bool {
+    if spans.len() > 0 { return true }
+    if is_command(typed.trim()) { return false }
+    bits(typed, .None, 0, 0).view_of().any(|b| b.marks != 0)
+}
+
+// ── the command ─────────────────────────────────────────────────────────────────────────────
+
+/// `/look`: what we write in, and changing it. False when `word` isn't that.
+fn look_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/look" { return false }
+    let to: TextStyle = s.look.clone()
+    for w in std.text.lower(rest).split(" ") {
+        if w.len() == 0 { continue }
+        if w == "plain" { to = TextStyle {}; continue }
+        if w == "big" { to.size = .Some("large"); continue }
+        if known_size(.Some(w.clone())) is .Some(z) { to.size = if z == "normal" { .None } else { .Some(z) }; continue }
+        let named: str = for (name, hex) in COLORS { if name == w { break hex.clone() } } else { w.clone() }
+        if known_color(.Some(named), true) is .Some(c) { to.color = .Some(c); continue }
+        s.note("There's no \"$w\". A look is a size (small, normal, large, larger, huge), a color, or both:")
+        s.note("${std.text.join([name.clone() for (name, _) in COLORS], ", ")}, rainbow, or any other as #rrggbb.")
+        return true
+    }
+    s.look = to
+    let parts: Vec<str> = []
+    if s.look.size is .Some(z) { parts.push(z.clone()) }
+    if s.look.color is .Some(c) { parts.push(color_name(c)) }
+    s.note(if parts.len() == 0 { "What you write looks plain. For example: /look large purple, or /look rainbow" } else { "What you write is ${std.text.join(parts, " and ")}. /look plain is back to the usual." })
+    true
+}

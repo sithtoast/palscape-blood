@@ -34,6 +34,10 @@ git apply tools/ui-icon.patch
 git apply tools/ui-display-gpu.patch
 # `ui` knows about the right mouse button, but Linux and Windows never tell it.
 git apply tools/ui-right-click.patch
+# `ui` picks a field's words with Shift and the arrows only, and doesn't tell the app. This adds the mouse,
+# and tells. The arrow keys work differently in each release.
+git apply tools/ui-select.patch
+git apply "tools/ui-select-keys-$version.patch"
 # Desktops know every window as palscape-blood. On Wayland each had its title for a name, so taskbars
 # didn't group them. Linux only, and it fits on top of ui-icon.patch.
 if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi

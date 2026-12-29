@@ -1,0 +1,65 @@
+namespace palscape
+
+priv fn hit_key(mut a: App, code: u32) { let _ = a.on_event(terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS }, "", 100, 24) }
+priv fn says(mut a: App, text: str) { a.secret = tui.TextInputState.single_line().with_text(text.clone()); hit_key(mut a, terminal.KEY_ENTER) }
+priv fn types(mut a: App, text: str) { a.input = tui.TextInputState.single_line().with_text(text.clone()); hit_key(mut a, terminal.KEY_ENTER) }
+
+priv fn guarded() -> App fails { std.json.Bad } {
+    let a = App.new("n00b", "hunter22", "localhost:5190", 0)
+    a.s.account.loud = true
+    a.s.sign_on("n00b", "hunter22")
+    a.s.apply(pal.decode("{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"twoFactor\",\"recovery\",\"safety\"]}}")?)
+    a.s.outbox.clear()
+    a
+}
+
+test "a password is asked for where nobody can read it" {
+    let a = guarded()?
+    types(mut a, "/password")
+    a.secret = tui.TextInputState.single_line().with_text("hunter22")
+    let t = tui.TestApp.new<Msg>(100, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("Your password now") && t.contains("••••••••") && !t.contains("hunter22")
+    hit_key(mut a, terminal.KEY_ENTER)
+    says(mut a, "short")
+    says(mut a, "swordfish")
+    says(mut a, "swordfist")
+    says(mut a, "swordfish")
+    assert a.s.outbox.len() == 1
+    says(mut a, "swordfish")
+    assert a.asking is .None && a.s.outbox[1].contains("\"changePassword\":{\"password\":\"hunter22\",\"newPassword\":\"swordfish\"}")
+    let id: u64 = a.s.next_id - 1
+    a.s.apply(pal.decode("{\"re\":$id,\"ok\":{}}")?)
+    a.attend()
+    assert a.form.password.text() == "swordfish"
+}
+
+test "Escape stops asking" {
+    let a = guarded()?
+    types(mut a, "/recovery")
+    assert a.asking is .Some(_)
+    hit_key(mut a, terminal.KEY_ESCAPE)
+    assert a.asking is .None && a.s.outbox.len() == 1
+}
+
+test "turning codes on shows the key once and asks for a code until one is right" {
+    let a = guarded()?
+    types(mut a, "/codes on")
+    says(mut a, "hunter22")
+    let id: u64 = a.s.next_id - 1
+    a.s.apply(pal.decode("{\"re\":$id,\"twoFactorSetup\":{\"secret\":\"ABCDEFGH\",\"link\":\"otpauth://x\"}}")?)
+    a.attend()
+    let lines: u64 = a.s.chats[0].lines.len()
+    assert a.s.chats[0].lines[lines - 2].text.contains("ABCD EFGH") && (a.asking ?? Asking { need: .New }).need == .Confirm
+    says(mut a, "000000")
+    assert a.asking is .None
+    let n: u64 = a.s.next_id - 1
+    a.s.apply(pal.decode("{\"re\":$n,\"error\":{\"code\":\"badCode\",\"message\":\"That code isn't right.\"}}")?)
+    a.attend()
+    assert a.asking is .Some(_) && a.s.chats[0].lines.len() == lines + 1
+    says(mut a, "123456")
+    let m: u64 = a.s.next_id - 1
+    a.s.apply(pal.decode("{\"re\":$m,\"twoFactor\":{\"on\":true,\"devices\":[]}}")?)
+    a.attend()
+    assert a.asking is .None && !a.keyed
+}

@@ -32,8 +32,10 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             if room {
                 // A short window keeps room for the words.
                 let scene_h: f32 = (tall * 0.46).round()
+                if a.doors is .Some(d) && d.id == chat.id { door_strip(a, p, d, mut v) }
                 scene(a, p, chat, wide, scene_h, mut v)
                 rule(p, mut v, "under-scene")
+                offered(a, p, chat, wide, mut v)
             } else if !group {
                 im_header(a, p, chat, a.s.lock(c), talk.id, mut v)
                 if talk.lock { lock_card(a, p, c, talk.id, wide, mut v) }
@@ -52,8 +54,10 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                 v.row("typing", ui.Box { pad: ui.Insets.xy(8.0, 2.0), style: white }) { mut v => v.text("t", cut(typing, 10.0, REGULAR, wide - 16.0), caption) }
             }
             rule(p, mut v, "rule")
-            v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
-                v.text_field("input", if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, talk.input, field_spec(p, mut v, talk.input, false), |move c| Msg.Edit(talk.id, move c))
+            format_bar(a, p, t, mut v)
+            preview(a, p, t, wide, mut v)
+            v.row("foot", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, gap: 8.0, align: .Center }) { mut v =>
+                v.text_field("input", if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, talk.input, message_spec(a, p, mut v, talk.input), |move c| Msg.Edit(talk.id, move c))
                 if chat.kind is .Im && a.s.can_buzz {
                     let there: bool = !(a.buddy(chat.title) is .Some(b) && a.s.buddies[b].status == "offline")
                     let round = v.style(ui.Style { radius: 5.0, hover_bg: if there { .Some(hue(p.look.hover)) } else { .None } })
@@ -220,7 +224,7 @@ priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<
 }
 
 /// A row's height: enough for the largest text on it.
-priv fn row_h(r: Row, inks: Vec<Ink>, least: f32) -> f32 {
+pub fn row_h(r: Row, inks: Vec<Ink>, least: f32) -> f32 {
     let h: f32 = least
     for p in r.pieces { h = std.num.max(h, (inks[p.ink].size * 1.3).round()) }
     h
@@ -237,7 +241,17 @@ priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
     order.sort_by { x, y => pal.name_order(chat.people[x].name, chat.people[y].name) }
     let id: u64 = chat.id
     v.col("people", ui.Box { w: .Fixed(PEOPLE_W), h: .Fill, style: white }) { mut v =>
-        header(a, p, mut v, "In room (${chat.people.len()})", "")
+        v.stack("head", ui.Box { h: .Fixed(28.0) }) { mut v =>
+            header(a, p, mut v, "In room (${chat.people.len()})", "")
+            if a.s.can_build {
+                let round = v.style(ui.Style { radius: 5.0, hover_bg: .Some(sheer(WHITE, 0.2)) })
+                v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    if chat.place.locked { icon(p, mut v, "locked", .Lock, hue(WHITE)) }
+                    v.row("more", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v => icon(p, mut v, "i", .More, hue(WHITE)) }
+                    opens(mut v, p.win, .Room(id))
+                }
+            }
+        }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
             for n in 0..order.len() {
                 let who = chat.people[order[n]]
@@ -247,7 +261,7 @@ priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
                     emoji(a, p, mut v, "face", who.avatar, 17.0)
                     v.text("name", who.name, if a.s.is_blocked(who.name) { dim } else { ink })
                 }
-                menu_for(mut v, p.win, Subject.Person(who.name.clone()))
+                menu_for(mut v, p.win, Subject.Guest(id, who.name.clone()))
             }
         }
         v.row("leave", ui.Box { pad: ui.Insets.all(8.0), justify: .Center }) { mut v => push_button(p, mut v, "go", "Leave Room", true, false, .Leave(id)) }
@@ -294,18 +308,25 @@ priv const HALF_H: f32 = 30.0
 priv fn scene(a: App, p: Pen, chat: pal.Chat, w: f32, h: f32, mut v: ui.View<Msg>) {
     let clip = v.style(ui.Style { clip_children: true })
     let id: u64 = chat.id
+    let making: Option<Doorway> = if a.doors is .Some(d) && d.id == id { .Some(d.clone()) } else { .None }
+    let editing: bool = making is .Some(_)
+    let dragging: bool = making is .Some(m) && m.from is .Some(_)
     v.stack("scene", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
         backdrop(chat.scene, w, h, mut v)
+        if making is .Some(m) { draw_doors(p, m.doors, making, w, h, mut v) } else { draw_doors(p, chat.place.doors, .None, w, h, mut v) }
         for i in 0..chat.people.len() {
             let who = chat.people[i]
             let (x, y) = spot(who, w, h)
             let half: f32 = std.num.min(60.0, std.num.min(x, w - x))
             v.col_at("person", i, ui.Box { w: .Fixed(x + half), h: .Fixed(y + HALF_H), pad: ui.Insets { left: x - half, top: y - HALF_H } }) { mut v => person(a, p, who, mut v) }
+            worn(a, p, who, x, y - HALF_H + 21.0, mut v)
         }
         for i in 0..chat.people.len() {
             let who = chat.people[i]
             if !who.balloon_up(a.s.now) { continue }
-            let (x, y) = spot(who, w, h)
+            let (x, mid_y) = spot(who, w, h)
+            // Over a hat, not on it.
+            let y: f32 = mid_y - if who.props.view_of().any(|o| o.y < -0.5) { 9.0 } else { 0.0 }
             let half: f32 = std.num.min(100.0, std.num.max(std.num.min(x, w - x), 60.0))
             let mid: f32 = std.num.min(std.num.max(x, half), w - half)
             v.col_at("balloon", i, ui.Box { w: .Fixed(mid + half), h: .Fixed(std.num.max(y - HALF_H, 24.0)), justify: .End, align: .Center, pad: ui.Insets { left: mid - half } }) { mut v =>
@@ -314,7 +335,11 @@ priv fn scene(a: App, p: Pen, chat: pal.Chat, w: f32, h: f32, mut v: ui.View<Msg
         }
     }
     v.on_input() { move e =>
-        match e.kind { .Down { .. } => .Send(.Walk(id, (e.x / w).to_f64(), (e.y / h).to_f64())), _ => .Pass }
+        let (x, y): (f64, f64) = ((e.x / w).to_f64(), (e.y / h).to_f64())
+        if editing {
+            return match e.kind { .Down { .. } => .Send(.Draw(.Down(x, y))), .Move => if dragging { .Send(.Draw(.Move(x, y))) } else { .Pass }, .Up { .. } | .Cancel => .Send(.Draw(.Up)), _ => .Pass }
+        }
+        match e.kind { .Down { .. } => .Send(.Walk(id, x, y)), _ => .Pass }
     }
 }
 
@@ -330,7 +355,10 @@ priv fn person(a: App, p: Pen, who: pal.Person, mut v: ui.View<Msg>) {
     let tag = v.style(ui.Style { bg: .Some(sheer(0, 0.55)), corners: .Capsule })
     let name = v.style(type_style(10.0, BOLD, hue(WHITE)))
     v.col("all", ui.Box { h: .Fill, align: .Center, gap: 1.0 }) { mut v =>
-        v.row("face", ui.Box { w: .Hug, pad: ui.Insets.all(2.0), style: glow }) { mut v => emoji(a, p, mut v, "e", who.avatar, 38.0) }
+        v.row("face", ui.Box { w: .Hug, pad: ui.Insets.all(2.0), style: glow }) { mut v =>
+            // Its place stays when something is worn instead of it.
+            if who.props.view_of().any(|o| o.covers == .Some(true)) { v.spacer("e", .Fixed(FACE), .Fixed(FACE)) } else { emoji(a, p, mut v, "e", who.avatar, FACE) }
+        }
         v.row("tag", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 1.0), style: tag }) { mut v => v.text("name", who.name, name) }
     }
 }
@@ -444,6 +472,7 @@ pub fn rooms(a: App, p: Pen, mut v: ui.View<Msg>) {
         rule(p, mut v, "rule")
         v.row("foot", ui.Box { pad: ui.Insets.all(8.0), gap: 8.0, align: .Center }) { mut v =>
             v.text_field("room", "Pop into a room by name…", a.room, field_spec(p, mut v, a.room, true), |move c| Msg.RoomEdit(move c))
+            if a.s.can_build { push_button(p, mut v, "new", "New Room…", true, false, .Ask(.NewRoom)) }
             push_button(p, mut v, "refresh", "Refresh", true, false, .Refresh)
         }
     }

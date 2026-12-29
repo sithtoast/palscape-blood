@@ -2,9 +2,10 @@
 /// (StatusViews.swift and BuddyViews.swift). And windows that shake when you're buzzed.
 namespace palscape.window
 
-/// What the system knows and `ui` doesn't pass on (native.c).
+/// What the system knows and `ui` doesn't pass on (native.c, idle.c and tray.c).
 pub extern service Native {
-    /// How long since anyone touched the keyboard or mouse, in milliseconds, or -1 when it won't say.
+    /// How long since anyone touched the keyboard or mouse, in any program, in milliseconds, or -1 when it won't say.
+    /// On Linux the first answer comes a moment after the first call.
     fn quiet_ms() -> i64 = "palscape_quiet_ms";
     /// Moves our window with that title sideways, from `was` to `to` points off its place. 0 when it can't.
     fn nudge(title: [u8], was: i32, to: i32) -> i32 = "palscape_nudge";
@@ -119,6 +120,7 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(Line { text: "Sounds…", msg: Msg.Pop(Popup { win: .Main, of: .Sounds, x: 44.0, y: 38.0 }) })
     out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
     out.push(Line { text: "New Versions…", msg: Msg.Pop(Popup { win: .Main, of: .Updates, x: 44.0, y: 38.0 }) })
+    if s.can_report { out.push(Line { text: "Password and Sign-In…", msg: Msg.Account(true) }) }
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
     if s.may_ask_history() { out.push(Line { text: "Get IMs from Other Devices", msg: Msg.Command("/history") }) }
     if s.is_device() { out.push(Line { text: "Remove This Computer…", msg: Msg.Ask(.Forget) }) }

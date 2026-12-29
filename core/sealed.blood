@@ -22,7 +22,7 @@ struct Ring {
 }
 
 /// An IM that isn't sent yet. Each conversation's go one at a time, in order.
-struct Letter { to: str, text: str, again: bool = false, busy: bool = false }
+struct Letter { to: str, text: str, style: Option<TextStyle> = .None, again: bool = false, busy: bool = false }
 
 /// An encrypted IM that isn't opened yet. `asked`: we've asked for its sender's devices because of it.
 struct Arrived { im: SealedIm, live: bool, asked: bool = false }
@@ -179,9 +179,9 @@ fn on_sealed(mut s: State, list: Vec<SealedIm>, live: bool) {
 }
 
 /// An IM to someone. False when it isn't for us to encrypt, now or ever.
-fn sealed_letter(mut s: State, to: str, text: str) -> bool {
+fn sealed_letter(mut s: State, to: str, text: str, style: Option<TextStyle>) -> bool {
     if s.sealing.phase is .Off || s.cut() || same_name(to, s.sealing.host) { return false }
-    s.sealing.letters.push(Letter { to: to.clone(), text: text.clone() })
+    s.sealing.letters.push(Letter { to: to.clone(), text: text.clone(), style: style.clone() })
     s.sealing.work = true
     true
 }
@@ -204,15 +204,15 @@ priv fn drop_letter(mut s: State, to: str) { if letter_at(s, to) is .Some(i) { l
 priv fn not_sent(mut s: State, to: str, text: str, why: str) { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent (\"$text\"): $why") }
 
 /// The server took one: it goes on screen, and into what's kept.
-fn on_letter_sent(mut s: State, to: str, text: str, number: u64, r: Sent) {
+fn on_letter_sent(mut s: State, to: str, text: str, number: u64, style: Option<TextStyle>, r: Sent) {
     drop_letter(mut s, to)
     let _ = s.seen.insert(r.id.clone())
     let i: u64 = open_chat(mut s, .Im, to)
     let me: str = s.me.clone()
-    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at })
+    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at, style: style.clone() })
     cue(mut s, .Sent)
     if r.stored == .Some(true) { note_in(mut s, i, "$to is offline and will get this later.") }
-    s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone() })
+    s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone(), style: style.clone() })
     s.sealing.work = true
 }
 
@@ -483,14 +483,14 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
                     d.wary = [n for n in d.wary if n != number]
                     moved = true
                     then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): $to could read encrypted IMs before, and now has no device that can. Send it again to send it without encryption."))
-                } else { then.push(.Send("im", std.json.encode(SendIm { to: to.clone(), text: l.text.clone() }), .Im { chat: to.clone(), text: l.text.clone() })) }
+                } else { then.push(.Send("im", std.json.encode(SendIm { to: to.clone(), text: l.text.clone(), style: l.style.clone() }), .Im { chat: to.clone(), text: l.text.clone(), style: l.style.clone() })) }
                 continue
             }
             let devices: Vec<(u64, DeviceKeys)> = [(s.number, k.clone()) for k in s.sealing.rings[ours].devices if k.device != d.id]
             if number != s.number { for k in s.sealing.rings[theirs].devices { devices.push((number, k.clone())) } }
             let name: str = s.sealing.rings[theirs].name.clone()
             let after: Device = d.clone()
-            let sealed: Option<SendSealed> = try { .Some(after.seal_im(me, std.json.encode(Say { text: l.text.clone() }), name, devices)?) } catch { _ => .None }
+            let sealed: Option<SendSealed> = try { .Some(after.seal_im(me, std.json.encode(Say { text: l.text.clone(), style: l.style.clone() }), name, devices)?) } catch { _ => .None }
             let .Some(m) = sealed else {
                 if l.again { drop_letter(mut s, to); then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): their keys didn't check out.")); continue }
                 s.sealing.letters[at].again = true
@@ -503,7 +503,7 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
             // Each of those is good for one session.
             for r in [ours, theirs] { for k in 0..s.sealing.rings[r].devices.len() { s.sealing.rings[r].devices[k].once = .None } }
             s.sealing.letters[at].busy = true
-            then.push(.Send("encryptedIM", std.json.encode(SendSealedBox { message: m }), .Sealed { to: to.clone(), text: l.text.clone(), number }))
+            then.push(.Send("encryptedIM", std.json.encode(SendSealedBox { message: m }), .Sealed { to: to.clone(), text: l.text.clone(), number, style: l.style.clone() }))
             break
         }
     }

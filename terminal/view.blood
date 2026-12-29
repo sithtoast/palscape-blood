@@ -70,6 +70,11 @@ pub struct App {
     filled: bool = false,
     unsave: bool = false,
     updates: pal.Updates = pal.Updates { loud: true },
+    /// A question instead of the line you type on, its answer so far, and whether the key for sign-in codes
+    /// has been shown.
+    asking: Option<Asking> = .None,
+    secret: tui.TextInputState,
+    keyed: bool = false,
     /// `kept` changed since it was last saved.
     unsaved: bool = false,
 }
@@ -91,7 +96,7 @@ pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
         code: tui.TextInputState.single_line(), confirm: tui.TextInputState.single_line(), invite: tui.TextInputState.single_line(),
         field: if name.len() > 0 { .Password } else { .Name },
     }
-    App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), place: place.clone(), zone }
+    App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), secret: tui.TextInputState.single_line(), place: place.clone(), zone }
 }
 
 /// Untrusted text on one line, with control characters and escape sequences taken out.
@@ -240,11 +245,11 @@ priv fn rules_at(place: str) -> str {
 }
 
 /// A password being typed.
-priv fn hidden_line(mut v: tui.View<Msg>, f: tui.TextInputState, focused: bool) {
+priv fn hidden_line(mut v: tui.View<Msg>, f: tui.TextInputState, focused: bool, cols: u64 = 40) {
     let secret: str = ""
     for _ in 0..f.text().char_count() { secret.push("•") }
     // The caret always sits at the end: bullets don't line up with the bytes they hide.
-    edit_line(mut v, secret, secret.len(), focused, 40)
+    edit_line(mut v, secret, secret.len(), focused, cols)
 }
 
 priv fn box_line(mut v: tui.View<Msg>, text: str, on: bool, focused: bool) {
@@ -343,6 +348,7 @@ pub fn App.max_scroll(a: App, w: u16, h: u16) -> u64 {
 }
 
 priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
+    let line: u64 = if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 }
     let c = a.s.chats[a.s.active]
     let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone, a.s.now)
     let fit: u64 = log_rows(h)
@@ -363,10 +369,11 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
         v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>
             for i in first..last { chat_row(mut v, rows[i]) }
         }
-        let below: str = if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(c.typing_now()) }
+        let below: str = if a.asking is .Some(q) { "${if q.wrong.len() > 0 { "${q.wrong} " } else { "" }}${q.need.words()}:   (Esc: never mind)" } else if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(c.typing_now()) }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
         v.row(width: .Fill, height: .fixed(3), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
-            edit_line(mut v, a.input.text(), a.input.caret(), true, if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 })
+            if a.asking is .Some(q) { if q.need.hidden() { hidden_line(mut v, a.secret, true, line) } else { edit_line(mut v, a.secret.text(), a.secret.caret(), true, line) } }
+            else { edit_line(mut v, a.input.text(), a.input.caret(), true, line) }
         }
     }
 }

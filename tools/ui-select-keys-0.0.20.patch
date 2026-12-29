@@ -1,0 +1,32 @@
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 382fc5e..3e20446 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -290,3 +290,4 @@ UI_LINUX_INTERNAL int32_t clamp_fp16(double v) {
+ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt) {
+-    push(s, (HostEvent){ .kind = kind, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
++    // With Shift and the like for presses, as on Windows.
++    push(s, (HostEvent){ .kind = kind, .mods = kind == EV_DOWN && s->xkb_st ? xkb_mods(s->xkb_st) : 0, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
+ }
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index cae4277..76fe316 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -3641,3 +3641,7 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
+ priv fn own_edit<Msg>(mut w: ui.Scene<Msg>, edit: ui.EditKey) -> (ui.engine.FrameKind, InputAction<Msg>) {
+-    if edit is ui.EditKey.Move { unit, right, extend } { return (ui.engine.step_caret_key(mut w, unit, right, extend), .Done) }
++    if edit is ui.EditKey.Move { unit, right, extend } {
++        let need = ui.engine.step_caret_key(mut w, unit, right, extend)
++        // The app hears of it too.
++        return (need, field_action(ui.engine.field_moved(w, w.eph.focus)))
++    }
+     let .Some(f) = ui.engine.focused_single_field(w) else {
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 2008e37..cd0ae0c 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1157,2 +1157,4 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 if (bp->detail == 1) {
++                    // Otherwise it's as it was before the last key.
++                    if (s->xkb_st) xkb_state_update_mask(s->xkb_st, bp->state & 0xffu, 0, 0, 0, 0, (bp->state >> 13u) & 3u);
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));

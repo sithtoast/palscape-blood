@@ -4,14 +4,14 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason, TextSize(u64), TextColor(u64), Marker(u64), Room(u64), Guest(u64, str), Topics, Scenes, Targets, Spots(u64) }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
 pub struct Popup { win: Win, of: Subject, x: f32, y: f32 }
 
 /// One choice. One with no text is a line between the others.
-pub struct Item { text: str, on: bool = true, msg: Msg }
+pub struct Item { text: str, on: bool = true, msg: Msg, tint: Option<str> = .None }
 
 /// How wide menus are.
 const MENU_W: f32 = 196.0
@@ -75,6 +75,53 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             for (code, name) in pal.COUNTRIES { out.push(Item { text: cut(name, 13.0, REGULAR, MENU_W - 30.0), on: now != code, msg: Msg.MyCountry(code.clone()) }) }
             out
         },
+        .TextSize(id) => [Item { text: name.clone(), msg: Msg.Restyle(id, .Size, size.clone()) } for (size, name) in pal.SIZES],
+        .TextColor(id) => {
+            let out: Vec<Item> = [Item { text: "Usual", msg: Msg.Restyle(id, .Color, ""), tint: .Some("") }, line.clone()]
+            for (name, hex) in pal.COLORS { out.push(Item { text: "${std.text.upper(name[0..1])}${name[1..]}", msg: Msg.Restyle(id, .Color, hex.clone()), tint: .Some(hex.clone()) }) }
+            out
+        },
+        .Marker(id) => {
+            let out: Vec<Item> = [Item { text: "No Highlight", msg: Msg.Restyle(id, .Back, "") }, line.clone()]
+            for (name, hex) in pal.MARKERS { out.push(Item { text: "${std.text.upper(name[0..1])}${name[1..]}", msg: Msg.Restyle(id, .Back, hex.clone()), tint: .Some(hex.clone()) }) }
+            out
+        },
+        .Room(id) => {
+            let .Some(c) = a.chat_ix(id) else { return [] }
+            let place = a.s.chats[c].place
+            let out: Vec<Item> = [Item { text: "My Props…", msg: Msg.Ask(.Props) }]
+            if !place.can_edit { if place.owner.len() > 0 { out.push(line.clone()); out.push(Item { text: "${cut(place.owner, 13.0, REGULAR, 110.0)}'s room", msg: Msg.Info(place.owner.clone()) }) }; return out }
+            for it in [line.clone(), Item { text: "Room Settings…", msg: Msg.Ask(.RoomSettings(id)) }, Item { text: "Who's Who…", msg: Msg.Ask(.Crew(id)) }, Item { text: "Change Doors", on: a.doors is .None, msg: Msg.Doors(id, true) }] { out.push(it.clone()) }
+            if place.mine { out.push(line.clone()); out.push(Item { text: "Delete Room…", msg: Msg.Ask(.DeleteRoom(id)) }) }
+            out
+        },
+        .Guest(id, name) => {
+            let out: Vec<Item> = items(a, .Person(name.clone()))
+            if !a.s.can_build { return out }
+            if pal.same_name(name, a.s.me) { out.push(Item { text: "My Props…", msg: Msg.Ask(.Props) }); return out }
+            out.push(line.clone())
+            out.push(Item { text: "Offer a Prop…", msg: Msg.About(.Offer(id), name.clone()) })
+            if a.chat_ix(id) is .Some(c) && a.s.chats[c].place.can_edit {
+                if a.s.chats[c].place.mine { out.push(Item { text: "Make Co-owner", msg: Msg.Access(id, name.clone(), "coOwner") }) }
+                out.push(Item { text: "Remove from Room", msg: Msg.Access(id, name.clone(), "remove") })
+            }
+            out
+        },
+        .Topics => {
+            // Everything but the rooms that go when they're empty, and the server's own.
+            let now: str = if a.plan.category.len() == 0 { pal.MEMBER_ROOMS } else { a.plan.category.clone() }
+            let all: Vec<str> = [c.clone() for c in a.s.categories if c != pal.PASSING && c != pal.MEMBER_ROOMS]
+            let out: Vec<Item> = [Item { text: pal.MEMBER_ROOMS, on: now != pal.MEMBER_ROOMS, msg: Msg.Topic(pal.MEMBER_ROOMS) }]
+            for c in all { out.push(Item { text: cut(c, 13.0, REGULAR, MENU_W - 30.0), on: now != c, msg: Msg.Topic(c.clone()) }) }
+            out
+        },
+        .Scenes => [Item { text: name.clone(), on: a.plan.scene != id, msg: Msg.Scene(id.clone()) } for (id, name) in pal.SCENES],
+        .Targets => {
+            let .Some(d) = a.doors else { return [] }
+            let .Some(c) = a.chat_ix(d.id) else { return [] }
+            [Item { text: cut(r, 13.0, REGULAR, MENU_W - 30.0), msg: Msg.Target(r.clone()) } for r in a.s.places(c)]
+        },
+        .Spots(i) => [Item { text: pal.SPOTS[n].0.clone(), on: i < a.worn.len() && a.worn[i].spot() != n, msg: Msg.Spot(i, n) } for n in 0..pal.SPOTS.len()],
         .Person(name) => {
             if pal.same_name(name, a.s.me) { return [Item { text: "Get Info", msg: Msg.Info(name.clone()) }] }
             [
@@ -125,7 +172,10 @@ pub fn popup(a: App, p: Pen, up: Popup, mut v: ui.View<Msg>) {
             v.scroll("card${a.popups}", ui.Box { w: .Fixed(MENU_W), h: .Fixed(h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
                 for i in 0..all.len() {
                     if all[i].text.len() == 0 { v.col_ix(i, ui.Box { h: .Fixed(11.0), pad: ui.Insets.xy(8.0, 5.0) }) { mut v => rule(p, mut v, "r") }; continue }
-                    v.col_ix(i, ui.Box { h: .Fixed(22.0) }) { mut v => choice(p, mut v, "c", all[i].text, all[i].on, all[i].msg.clone()) }
+                    v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets { left: if all[i].tint is .Some(_) { 7.0 } else { 0.0 } } }) { mut v =>
+                        if all[i].tint is .Some(c) { menu_swatch(p, mut v, c) }
+                        choice(p, mut v, "c", all[i].text, all[i].on, all[i].msg.clone())
+                    }
                 }
             }
         }

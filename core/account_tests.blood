@@ -1,0 +1,95 @@
+namespace pal
+
+priv fn guarded() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.secret = .Some("hunter22")
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"twoFactor\",\"recovery\",\"safety\"]}}")?
+    s.outbox.clear()
+    s.secret_due = false
+    s
+}
+
+test "a new password replaces the saved one, once the server has it" {
+    let s = guarded()?
+    s.change_password("hunter22", "swordfish", "123 456")
+    assert s.outbox[0].contains("\"changePassword\":{\"password\":\"hunter22\",\"newPassword\":\"swordfish\",\"code\":\"123456\"}")
+    assert s.fresh is .None && s.account.busy
+    answered_with(mut s, "\"error\":{\"code\":\"badCredentials\",\"message\":\"That isn't your password.\"}")?
+    assert s.fresh is .None && s.account.trouble == "That isn't your password." && !s.account.busy && s.secret == .Some("hunter22")
+    s.change_password("hunter22", "swordfish", "")
+    assert !s.outbox[1].contains("code")
+    answered_with(mut s, "\"ok\":{}")?
+    assert s.fresh == .Some("swordfish") && s.secret == .Some("swordfish") && s.secret_due && s.account.done == 1
+}
+
+test "a password that isn't saved stays that way" {
+    let s = guarded()?
+    s.secret = .Some("")
+    s.change_password("hunter22", "swordfish", "")
+    answered_with(mut s, "\"ok\":{}")?
+    assert s.fresh == .Some("swordfish") && s.secret == .Some("") && !s.secret_due
+}
+
+test "sign-in codes go on in two steps, and off with a code" {
+    let s = guarded()?
+    s.ask_codes()
+    answered_with(mut s, "\"twoFactor\":{\"on\":false,\"devices\":[]}")?
+    assert s.account.codes == .Some(false)
+    s.start_codes("hunter22")
+    answered_with(mut s, "\"twoFactorSetup\":{\"secret\":\"ABCDEFGHIJ\",\"link\":\"otpauth://totp/x\"}")?
+    assert (s.account.setup ?? CodesSetup { secret: "" }).spaced() == "ABCD EFGH IJ"
+    s.confirm_codes("000 000")
+    answered_with(mut s, "\"error\":{\"code\":\"badCode\",\"message\":\"That code isn't right.\"}")?
+    assert s.account.setup is .Some(_) && s.account.codes == .Some(false)
+    s.confirm_codes("123 456")
+    assert s.outbox[3].contains("\"confirmTwoFactor\":{\"code\":\"123456\"}")
+    answered_with(mut s, "\"twoFactor\":{\"on\":true,\"devices\":[{\"id\":\"a\",\"name\":\"Mac\",\"lastUsed\":1789999000000}]}")?
+    assert s.account.setup is .None && s.account.codes == .Some(true) && s.account.known.len() == 1
+    s.forget_known("a")
+    assert s.outbox[4].contains("\"forgetDevice\":{\"id\":\"a\"}")
+    answered_with(mut s, "\"twoFactor\":{\"on\":true,\"devices\":[]}")?
+    assert s.account.said.starts_with("Mac needs a code")
+    s.stop_codes("hunter22", "654321")
+    assert s.outbox[5].contains("\"turnOffTwoFactor\":{\"password\":\"hunter22\",\"code\":\"654321\"}")
+}
+
+test "without a recovery code it says so, and not again for a month" {
+    let s = guarded()?
+    feed(mut s, "{\"recoveryNeeded\":{}}")?
+    assert s.unsaved_way_back
+    s.put_off()
+    assert !s.unsaved_way_back
+    let kept = Settings {}
+    s.remember(mut kept)
+    let next = guarded()?
+    next.prefer(kept)
+    next.now = s.now + 86400000
+    feed(mut next, "{\"recoveryNeeded\":{}}")?
+    assert !next.unsaved_way_back
+    next.now = s.now + 86400000 * 31
+    feed(mut next, "{\"recoveryNeeded\":{}}")?
+    assert next.unsaved_way_back
+    next.new_recovery("hunter22", "")
+    answered_with(mut next, "\"recoveryCode\":{\"code\":\"AAAA-BBBB\"}")?
+    assert next.recovery == "AAAA-BBBB" && !next.unsaved_way_back && !next.account.busy
+}
+
+test "typed commands never carry a password" {
+    let s = guarded()?
+    s.submit("/password hunter22 swordfish")
+    assert s.wants == .Some(Secret.Password) && s.outbox.len() == 0
+    s.submit("/codes on")
+    assert s.wants == .Some(Secret.CodesOn) && s.outbox.len() == 0
+    s.submit("/recovery")
+    assert s.wants == .Some(Secret.Recovery)
+}
+
+test "a QR code has the size its text needs, and its corners" {
+    let q = qr_of("otpauth://totp/Palscape:n00b?secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&issuer=Palscape") ?? Qr { side: 0, dark: [] }
+    assert q.side == 37
+    assert q.at(0, 0) && q.at(6, 6) && q.at(3, 3) && !q.at(1, 1) && !q.at(7, 7) && q.at(36, 0) && q.at(0, 36)
+    assert (qr_of("hi") ?? q).side == 21
+    assert qr_of("x".repeat(287)) is .Some(_) && qr_of("x".repeat(288)) is .None
+}

@@ -20,6 +20,12 @@ pub struct Settings {
     /// Whether to look for new versions, and the one not to mention again.
     @std.Json(rename: "checkForUpdates") updates: bool = true,
     @std.Json(rename: "skipVersion") skip: str = "",
+    /// How what you write looks, or "" for the usual, and the highlight picked last.
+    @std.Json(rename: "textSize") size: str = "",
+    @std.Json(rename: "textColor") color: str = "",
+    highlight: str = "#ffff00",
+    /// When the reminder to make a recovery code was put off, in milliseconds since 1970, or 0.
+    @std.Json(rename: "recoveryPutOff") later: u64 = 0,
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.
@@ -27,6 +33,7 @@ pub fn settings_in(text: [u8]) -> Settings {
     let s: Settings = try { std.json.Cursor.new(text).decode<Settings>()? } catch { std.json.Bad { .. } => Settings {} }
     if s.idle_after > MAX_IDLE { s.idle_after = IDLE_AFTER }
     if !s.save { s.auto = false }
+    if color_of(s.highlight) is .None { s.highlight = "#ffff00" }
     s
 }
 
