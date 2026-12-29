@@ -1,0 +1,23 @@
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index b830f32..b12737c 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -3428,6 +3428,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
+             arm_leave_if_drag_cleared(mut d, mut w, had_drag)
+             let cn = ui.engine.step_caret_key(mut w, d.caret_unit, d.caret_right, d.caret_shift)
+             d.need = d.need.join(cn)
++            if field_moved(w, w.eph.focus) is .Some(p) { return apply_input_plan(mut d, mut w, .Ready { need: .Idle, action: .Edit { pending: move p } }) }
+             if finish_or_continue_input(mut d, mut w) is .Some(p) { return p }
+             d.phase = .Done
+             ui.input_finish(mut w, d.need)
+@@ -3820,7 +3821,9 @@ priv fn caret_action<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bo
+             return (.Idle, .Caret { unit, right: go_right, shift })
+         }
+     }
+-    (ui.engine.step_caret_key(mut w, unit, go_right, shift), .Done)
++    let need = ui.engine.step_caret_key(mut w, unit, go_right, shift)
++    // The app hears of it too.
++    (need, field_action(ui.engine.field_moved(w, w.eph.focus)))
+ }
+ 
+ /// Editing chords decode once through `ui.edit_key`, the table `TextField.key` reads too: arrows

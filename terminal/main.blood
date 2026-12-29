@@ -52,7 +52,7 @@ pub fn App.on_event(mut a: App, ev: terminal.Event, rx: [u8], w: u16, h: u16) ->
     let key = tui.KeyEvent { code, mods, kind }
     if !a.s.online { return if a.form.busy { Act.Stay } else { form_key(mut a, key) } }
     if code == terminal.KEY_TAB { a.s.cycle((mods & terminal.MOD_SHIFT) == 0); a.scroll = 0; return .Stay }
-    let page: u64 = log_rows(h)
+    let page: u64 = a.log_rows(h)
     if code == terminal.KEY_PAGE_UP { scroll_by(mut a, page, w, h); return .Stay }
     if code == terminal.KEY_PAGE_DOWN { a.scroll -= std.num.min(a.scroll, page); return .Stay }
     if a.asking is .Some(_) {

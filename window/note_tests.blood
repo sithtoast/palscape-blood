@@ -69,8 +69,8 @@ test "selecting works across rows, by key and by pointer" {
     let n = wrote("one\ntwo\nthree", 300.0)
     let _ = n.key(b, ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true })
     assert n.picked() == "one\ntwo\nthree"
-    n.point(b, 0.0, 5.0, 17.0, false)
-    n.point(b, 500.0, 20.0, 17.0, true)
+    n.point(b, 0.0, 5.0, false)
+    n.point(b, 500.0, 20.0, true)
     assert n.picked() == "one\ntwo"
     let _ = n.key(b, ui.KeyIn.Left, ui.Mods {})
     assert n.caret == 0 && n.picked() == ""
@@ -81,6 +81,12 @@ test "selecting works across rows, by key and by pointer" {
     n.go(2, false)
     n.word()
     assert n.picked() == "Xtwo"
+    // The word under the pointer, up to its last letter's far edge.
+    let t = wrote("alpha beta", 300.0)
+    let _ = t.take(b, .Press { x: width_of("alpha", NOTE_SIZE, REGULAR) + 1.0, y: 5.0, clicks: 2, extend: false }, 2.0)
+    assert t.picked() == "alpha"
+    let _ = t.take(b, .Press { x: 5.0, y: 5.0, clicks: 3, extend: false }, 2.0)
+    assert t.picked() == "alpha beta"
 }
 
 test "the box scrolls to the caret and stops at its ends" {

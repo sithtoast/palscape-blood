@@ -228,7 +228,9 @@ priv const FACES: [(str, str); 33] = [
 ]
 
 /// ":)" becomes 🙂, for display only and only as a whole word, though a trailing . , ! or ? is fine.
-pub fn smile(t: str) -> str {
+pub fn smile(t: str) -> str { std.text.join([smile_line(line) for line in t.split("\n")], "\n") }
+
+priv fn smile_line(t: str) -> str {
     let words: Vec<str> = []
     for word in t.split(" ") {
         let end: u64 = word.len()

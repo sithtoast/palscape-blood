@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index e703b0b..d6d0b71 100644
+index 17cd2bd..816480d 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -18,6 +18,10 @@
+@@ -19,6 +19,10 @@
  #include <errno.h>
  #include <fcntl.h>
  #include <limits.h>
@@ -14,11 +14,20 @@ index e703b0b..d6d0b71 100644
  #include <poll.h>
  #include <pthread.h>
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 13b292b..c8997b8 100644
+index e9cc922..b835815 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -748,17 +748,6 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
- static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+@@ -38,7 +38,7 @@ typedef struct {
+     LayerRequest request;
+     uint32_t requested_w, requested_h;
+     bool closed;
+-    char app_id[256]; // from the opening title: later titles do not rename the app
++    char app_id[256]; // UI_LINUX_APP_ID
+ } WaylandRegistry;
+ 
+ static WaylandRegistry *wayland_registry(const LinuxShell *s) {
+@@ -966,17 +966,6 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
+ }
  static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_remove };
  
 -// The lowercase, dash-joined title as the window's app id.
@@ -32,26 +41,23 @@ index 13b292b..c8997b8 100644
 -    out[o] = 0;
 -}
 -
- UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     wl_clip_release(s);
- #if UI_LINUX_HAS_TEXT_INPUT
-@@ -835,10 +824,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
-     s->xdg_top = xdg_surface_get_toplevel(s->xdg_surf);
-     if (!s->xdg_top) goto fail;
-     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
--    char app_id[256];
--    app_id_of(s->title, app_id, sizeof(app_id));
-     xdg_toplevel_set_title(s->xdg_top, s->title);
--    xdg_toplevel_set_app_id(s->xdg_top, app_id);
-+    xdg_toplevel_set_app_id(s->xdg_top, UI_LINUX_APP_ID);
-     if (s->deco_mgr) {
-         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
-         if (s->deco) {
+ static void destroy_toplevel(LinuxShell *s) {
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+@@ -1088,7 +1077,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+         wl_surface_set_buffer_scale(s->wl_surf, sc);
+         s->wl_buffer_scale = sc;
+     }
+-    app_id_of(s->title, reg->app_id, sizeof(reg->app_id));
++    snprintf(reg->app_id, sizeof(reg->app_id), "%s", UI_LINUX_APP_ID);
+     if (reg->manager) {
+         reg->request = has_staged_layer ? staged_layer : (LayerRequest){
+             .layer = s->is_overlay ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_TOP,
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 88e4485..1ba2db9 100644
+index 26ed0b0..304d75b 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -367,17 +367,14 @@ static void x11_set_identity(LinuxShell *s) {
+@@ -402,17 +402,14 @@ static void x11_set_identity(LinuxShell *s) {
          }
      }
      char exe_path[PATH_MAX];

@@ -1,0 +1,159 @@
+/// What we use of Windows itself, with nothing between, and one function of Blood's `ui` for Linux. Functions of
+/// Windows aren't in the Linux programs: whoever calls one leaves first if this isn't Windows.
+namespace palscape.window
+
+@repr(C) @derive(Copy)
+pub struct WinMessage { window: u64 = 0, kind: u32 = 0, w: u64 = 0, l: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, more: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct WinClass {
+    size: u32 = 80, style: u32 = 0, act: u64 = 0, extra: i32 = 0, room: i32 = 0, program: u64 = 0,
+    icon: u64 = 0, cursor: u64 = 0, back: u64 = 0, menu: u64 = 0, name: u64 = 0, small: u64 = 0,
+}
+
+@repr(C) @derive(Copy)
+pub struct WinRect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct WinPoint { x: i32 = 0, y: i32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct WinInput { size: u32 = 8, time: u32 = 0 }
+
+/// A picture's size, in rows from the top when `h` is below 0.
+@repr(C) @derive(Copy)
+pub struct WinBitmap { size: u32 = 40, w: i32 = 0, h: i32 = 0, planes: u16 = 1, bits: u16 = 32, kind: u32 = 0, bytes: u32 = 0, across: i32 = 0, down: i32 = 0, used: u32 = 0, needed: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct WinIcon { icon: i32 = 1, x: u32 = 0, y: u32 = 0, mask: u64 = 0, color: u64 = 0 }
+
+pub shareable extern service Native {
+    /// From tools/ui-lost.patch: whether a window lost its connection to the desktop.
+    @target(os: "linux")
+    fn is_lost(window: u64) -> u64 = "blood_linux_is_lost";
+
+    @target(os: "windows")
+    fn find(parent: u64, after: u64, class: u64, @ptr title: [u16]) -> u64 = "FindWindowExW";
+    @target(os: "windows")
+    fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId";
+    @target(os: "windows")
+    fn thread() -> u32 = "GetCurrentThreadId";
+    @target(os: "windows")
+    fn visible(window: u64) -> i32 = "IsWindowVisible";
+    @target(os: "windows")
+    fn zoomed(window: u64) -> i32 = "IsZoomed";
+    @target(os: "windows")
+    fn iconic(window: u64) -> i32 = "IsIconic";
+    @target(os: "windows")
+    fn dpi(window: u64) -> u32 = "GetDpiForWindow";
+    @target(os: "windows")
+    fn outer(window: u64, mut r: WinRect) -> i32 = "GetWindowRect";
+    @target(os: "windows")
+    fn place(window: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    @target(os: "windows")
+    fn show(window: u64, how: i32) -> i32 = "ShowWindow";
+    @target(os: "windows")
+    fn front(window: u64) -> i32 = "SetForegroundWindow";
+
+    @target(os: "windows")
+    fn play(wav: u64, module: u64, flags: u32) -> i32 = "PlaySoundW";
+    @target(os: "windows")
+    fn open(window: u64, @ptr verb: [u16], @ptr what: [u16], with: u64, dir: u64, show: i32) -> i64 = "ShellExecuteW";
+    @target(os: "windows")
+    fn last_input(mut last: WinInput) -> i32 = "GetLastInputInfo";
+    @target(os: "windows")
+    fn ticks() -> u32 = "GetTickCount";
+
+    /// Memory that stays where it is, and copying to and from it.
+    @target(os: "windows")
+    fn memory(flags: u32, size: u64) -> u64 = "GlobalAlloc";
+    @target(os: "windows")
+    fn free(at: u64) -> u64 = "GlobalFree";
+    @target(os: "windows")
+    fn copy_in(to: u64, from: [u8]) = "RtlMoveMemory";
+    @target(os: "windows")
+    fn copy_pixels_in(to: u64, @ptr from: [u32], size: u64) = "RtlMoveMemory";
+    @target(os: "windows")
+    fn copy_pixels(@ptr mut to: [u32], from: u64, size: u64) = "RtlMoveMemory";
+
+    @target(os: "windows")
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    @target(os: "windows")
+    fn register(c: WinClass) -> u16 = "RegisterClassExW";
+    @target(os: "windows")
+    fn create(extra: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, program: u64, data: u64) -> u64 = "CreateWindowExW";
+    @target(os: "windows")
+    fn destroy(window: u64) -> i32 = "DestroyWindow";
+    @target(os: "windows")
+    fn message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    @target(os: "windows")
+    fn next(mut m: WinMessage, window: u64, from: u32, to: u32) -> i32 = "GetMessageW";
+    @target(os: "windows")
+    fn translate(m: WinMessage) -> i32 = "TranslateMessage";
+    @target(os: "windows")
+    fn dispatch(m: WinMessage) -> i64 = "DispatchMessageW";
+    @target(os: "windows")
+    fn usual(window: u64, kind: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    @target(os: "windows")
+    fn post(window: u64, kind: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    @target(os: "windows")
+    fn quit(code: i32) = "PostQuitMessage";
+    @target(os: "windows")
+    fn set_long(window: u64, index: i32, v: i64) -> i64 = "SetWindowLongPtrW";
+    @target(os: "windows")
+    fn get_long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW";
+    /// `tray_heard` (tray_win.blood), for Windows to call.
+    @target(os: "windows") @c_symbol("palscape_tray_heard")
+    fn heard() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+
+    @target(os: "windows")
+    fn metric(which: i32) -> i32 = "GetSystemMetrics";
+    @target(os: "windows")
+    fn load(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    @target(os: "windows")
+    fn canvas(like: u64) -> u64 = "CreateCompatibleDC";
+    @target(os: "windows")
+    fn picture(dc: u64, info: WinBitmap, colors: u32, mut pixels: u64, section: u64, from: u32) -> u64 = "CreateDIBSection";
+    @target(os: "windows")
+    fn bitmap(w: i32, h: i32, planes: u32, bits: u32, data: u64) -> u64 = "CreateBitmap";
+    @target(os: "windows")
+    fn select(dc: u64, thing: u64) -> u64 = "SelectObject";
+    @target(os: "windows")
+    fn draw(dc: u64, x: i32, y: i32, icon: u64, w: i32, h: i32, step: u32, brush: u64, flags: u32) -> i32 = "DrawIconEx";
+    @target(os: "windows")
+    fn drawn() -> i32 = "GdiFlush";
+    @target(os: "windows")
+    fn icon(parts: WinIcon) -> u64 = "CreateIconIndirect";
+    @target(os: "windows")
+    fn drop_icon(icon: u64) -> i32 = "DestroyIcon";
+    @target(os: "windows")
+    fn drop_object(thing: u64) -> i32 = "DeleteObject";
+    @target(os: "windows")
+    fn drop_canvas(dc: u64) -> i32 = "DeleteDC";
+    @target(os: "windows")
+    fn notify(what: u32, @ptr data: [u32]) -> i32 = "Shell_NotifyIconW";
+
+    @target(os: "windows")
+    fn menu() -> u64 = "CreatePopupMenu";
+    @target(os: "windows")
+    fn add(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW";
+    @target(os: "windows")
+    fn usually(menu: u64, id: u32, by_place: u32) -> i32 = "SetMenuDefaultItem";
+    @target(os: "windows")
+    fn pointer(mut at: WinPoint) -> i32 = "GetCursorPos";
+    @target(os: "windows")
+    fn pick(menu: u64, flags: u32, x: i32, y: i32, zero: i32, window: u64, but: u64) -> i32 = "TrackPopupMenu";
+    @target(os: "windows")
+    fn drop_menu(menu: u64) -> i32 = "DestroyMenu";
+}
+
+/// Text as Windows has it, with the 0 that ends it.
+pub fn wide(s: str) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for c in s.chars() {
+        if c == 0 { break }
+        if c < 0x10000 { v.push(c.to_u16()) } else { v.push((0xd800 + ((c - 0x10000) >> 10)).to_u16()); v.push((0xdc00 + (c & 0x3ff)).to_u16()) }
+    }
+    v.push(0)
+    v
+}

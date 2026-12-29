@@ -96,7 +96,7 @@ pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
         code: tui.TextInputState.single_line(), confirm: tui.TextInputState.single_line(), invite: tui.TextInputState.single_line(),
         field: if name.len() > 0 { .Password } else { .Name },
     }
-    App { s: pal.State.new(), form, input: tui.TextInputState.single_line(), secret: tui.TextInputState.single_line(), place: place.clone(), zone }
+    App { s: pal.State.new(), form, input: tui.TextInputState.multiline(), secret: tui.TextInputState.single_line(), place: place.clone(), zone }
 }
 
 /// Untrusted text on one line, with control characters and escape sequences taken out.
@@ -258,8 +258,9 @@ priv fn box_line(mut v: tui.View<Msg>, text: str, on: bool, focused: bool) {
 }
 
 /// One line being typed, with its own caret, showing the end of anything too long to fit.
-priv fn edit_line(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64) {
-    let bg: tui.Color = hue(if focused { LINE } else { PAPER })
+priv fn edit_line(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64) { edit_line_on(mut v, text, caret, focused, cols, if focused { LINE } else { PAPER }) }
+priv fn edit_line_on(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64, back: u32) {
+    let bg: tui.Color = hue(back)
     let start: u64 = loop (from: u64 = 0) {
         if from >= caret || text[from..caret].str_width() + 1 <= cols { break from }
         continue(next_char(text, from))
@@ -275,6 +276,17 @@ priv fn edit_line(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, co
         }
         v.span(if after < text.len() { text[after..] } else { " " }, tui.Style { foreground: hue(INK), background: bg })
     }
+}
+
+/// The lines around the caret, as many as there's room for.
+priv fn edit_lines(mut v: tui.View<Msg>, text: str, caret: u64, rows: u64, cols: u64) {
+    let lines: Vec<str> = text.split("\n")
+    let (at, col): (u64, u64) = loop (i: u64 = 0, from: u64 = 0) {
+        if i + 1 >= lines.len() || caret <= from + lines[i].len() { break (i, caret - from) }
+        continue(i + 1, from + lines[i].len() + 1)
+    }
+    let top: u64 = if at + 1 > rows { at + 1 - rows } else { 0 }
+    for i in top..std.num.min(top + rows, lines.len()) { edit_line_on(mut v, lines[i], if i == at { col } else { 0 }, i == at, cols, LINE) }
 }
 
 priv fn next_char(s: str, at: u64) -> u64 {
@@ -333,9 +345,15 @@ priv fn side(mut v: tui.View<Msg>, a: App) {
 
 // ── the conversation ────────────────────────────────────────────────────────────────────────
 
+/// Rows the box for typing has on a screen `h` high: one for each line typed, up to 5 and to half the screen.
+pub fn App.box_rows(a: App, h: u16) -> u64 {
+    if a.asking is .Some(_) { return 1 }
+    std.num.max(std.num.min(a.input.line_count(), std.num.min(5, h.to_u64() / 2 - std.num.min(h.to_u64() / 2, 3))), 1)
+}
+
 /// Rows the conversation's log has on a screen `h` high: all but the strip, header, typing line,
-/// input and its two borders.
-pub fn log_rows(h: u16) -> u64 { if h > 7 { h.to_u64() - 6 } else { 1 } }
+/// the box for typing and its two borders.
+pub fn App.log_rows(a: App, h: u16) -> u64 { let used: u64 = 5 + a.box_rows(h); if h.to_u64() > used + 1 { h.to_u64() - used } else { 1 } }
 priv fn log_cols(w: u16) -> u64 {
     let used: u64 = if w >= 64 { SIDE_COLS.to_u64() + 2 } else { 2 }
     if w.to_u64() > used + 8 { w.to_u64() - used } else { 8 }
@@ -344,14 +362,14 @@ priv fn log_cols(w: u16) -> u64 {
 /// The furthest the conversation on screen scrolls.
 pub fn App.max_scroll(a: App, w: u16, h: u16) -> u64 {
     let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone, a.s.now).len()
-    if n > log_rows(h) { n - log_rows(h) } else { 0 }
+    if n > a.log_rows(h) { n - a.log_rows(h) } else { 0 }
 }
 
 priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
     let line: u64 = if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 }
     let c = a.s.chats[a.s.active]
     let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone, a.s.now)
-    let fit: u64 = log_rows(h)
+    let fit: u64 = a.log_rows(h)
     let most: u64 = if rows.len() > fit { rows.len() - fit } else { 0 }
     let first: u64 = most - std.num.min(a.scroll, most)
     let last: u64 = std.num.min(first + fit, rows.len())
@@ -371,9 +389,9 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
         }
         let below: str = if a.asking is .Some(q) { "${if q.wrong.len() > 0 { "${q.wrong} " } else { "" }}${q.need.words()}:   (Esc: never mind)" } else if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(c.typing_now()) }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
-        v.row(width: .Fill, height: .fixed(3), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
+        v.col(width: .Fill, height: .fixed((a.box_rows(h) + 2).to_u16()), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
             if a.asking is .Some(q) { if q.need.hidden() { hidden_line(mut v, a.secret, true, line) } else { edit_line(mut v, a.secret.text(), a.secret.caret(), true, line) } }
-            else { edit_line(mut v, a.input.text(), a.input.caret(), true, line) }
+            else { edit_lines(mut v, a.input.text(), a.input.caret(), a.box_rows(h), line) }
         }
     }
 }

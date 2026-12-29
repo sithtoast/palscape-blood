@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index f9b36dd..25820a8 100644
+index 3d807a5..5d0bcb8 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -330,6 +330,25 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
+@@ -365,6 +365,25 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
      return a;
  }
  
@@ -28,7 +28,7 @@ index f9b36dd..25820a8 100644
  static void x11_set_identity(LinuxShell *s) {
      // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
      char host[256];
-@@ -352,6 +371,7 @@ static void x11_set_identity(LinuxShell *s) {
+@@ -387,6 +406,7 @@ static void x11_set_identity(LinuxShell *s) {
      ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1u);
      if (n > 0) {
          exe_path[n] = '\0';
@@ -37,7 +37,7 @@ index f9b36dd..25820a8 100644
          const char *base = slash ? slash + 1 : exe_path;
          if (base[0] != '\0') inst = base;
 diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
-index d1e0ae4..29221f4 100755
+index d1e0ae4..29221f4 100644
 --- a/pkg/ui/win/shell_win.c
 +++ b/pkg/ui/win/shell_win.c
 @@ -199,6 +199,10 @@ static BOOL CALLBACK win_global_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx

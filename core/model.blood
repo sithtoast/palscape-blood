@@ -830,7 +830,8 @@ priv fn is_command(t: str) -> bool { t.starts_with("/") && !t.starts_with("//") 
 pub fn State.submit(mut s: State, typed: str, spans: Vec<Span> = []) {
     let t: str = typed.trim().clone()
     if t.len() == 0 { return }
-    if is_command(t) { command(mut s, t); return }
+    // A command is one line, whatever it's typed as. What someone writes about themselves can be more.
+    if is_command(t) { command(mut s, if t.starts_with("/profile ") { t } else { t.replace("\n", " ") }); return }
     if t.len() > MAX_TEXT { s.note("Messages can be at most $MAX_TEXT characters."); return }
     let doubled: bool = t.starts_with("//")
     let text: str = if doubled { t[1..].clone() } else { t }
@@ -1411,7 +1412,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 31] = [
+priv const HELP: [str; 32] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1443,6 +1444,7 @@ priv const HELP: [str; 31] = [
     "/look large red   what you write in  /me waves     do something",
     "/quit         sign off",
     "Tab (Ctrl-Tab in the window) switches conversations. Page Up scrolls.",
+    "Shift-Enter starts a new line. Alt-Enter or Ctrl-J do in terminals that can't tell.",
 ]
 
 /// What the terminal says about the recovery code.

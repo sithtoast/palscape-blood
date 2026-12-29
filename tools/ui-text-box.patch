@@ -1,0 +1,47 @@
+diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
+index 91a83c7..1009a5f 100644
+--- a/pkg/ui/slab/field.blood
++++ b/pkg/ui/slab/field.blood
+@@ -219,4 +219,11 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
+     shown.field_preedit_node = ui.NO_NODE
+     shown.ime_cursor = ui.ImeCursor.inactive()
++    for mk in decl.marks {
++        let i = mk.node.to_u64()
++        if mk.caret is .Some(c) && i < decl.len() && i < shown.presented.len() && decl.id[i] == eph.focus {
++            let at = shown.presented[i]
++            shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(at.x + c.x, at.y + c.y, c.w, c.h), 0u32, 0u32)
++        }
++    }
+     if fields.len == 0 { return }
+     let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 7132fbf..ac8f956 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2943,4 +2943,6 @@ pub struct Mark {
+     draggable: bool = false
+     input_handler: bool = false
++    /// Where the caret is in a node that's a text box of its own, from its top left corner.
++    caret: Option<ui.Rect> = Option.None
+     flags: u8
+     value_at: u32
+@@ -2972,4 +2974,19 @@ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
+ }
+ 
++/// Makes the target node a text box to screen readers, holding `value`, for a view that takes its own text with
++/// `View.on_input`. `caret`, from the node's top left corner, is where input methods show themselves while the
++/// node has the keyboard. Without one they're off.
++pub fn View.text_box_of<Msg>(mut v: ui.View<Msg>, label: str, value: str, caret: Option<ui.Rect>) {
++    let .Some(node) = last_scoped_node(v) else { return }
++    let at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, label)
++    let value_at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, value)
++    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
++        node, field_label: .Some((at, label.len().to_u32())), caret, flags: 0u8, value_at, value_len: value.len().to_u32()
++    })
++    v.memo_edit(node.to_u64())
++}
++
+ priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value_at: u32, value_len: u32) {
+     ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, flags, value_at, value_len })

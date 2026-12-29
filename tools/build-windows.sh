@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds palscape-blood.exe from WSL with Blood's Windows compiler, into DIR/app.
 # Everything it downloads (about 370 MB, once) stays in DIR/tools; delete DIR to undo it all.
-# It needs Python 3.14 here, and Visual Studio's C++ Build Tools with a Windows SDK on Windows.
+# It needs `pkg` and `lib` as the README's Build section makes them, Python 3.14 here, and Visual
+# Studio's C++ Build Tools with a Windows SDK on Windows.
 # Usage: tools/build-windows.sh [DIR, on a Windows drive]
 set -eu
 cd "$(dirname "$0")/.."
-BLOOD=0.0.21
-BLOOD_SUM=14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664
+BLOOD=0.0.22
+BLOOD_SUM=52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
 LLVM=23.1.7
 LLVM_SUM=525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
 dir=${1:-$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' | tr -d '\r')")/src/palscape-blood}
@@ -18,6 +19,7 @@ if [ ! -x "$dir/tools/blood/bin/blood.exe" ]; then
     get "$tmp/blood.zip" "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-windows-x86_64.zip" $BLOOD_SUM
     mkdir -p "$dir/tools/blood"; unzip -qo "$tmp/blood.zip" -d "$dir/tools/blood"
 fi
+"$dir/tools/blood/bin/blood.exe" --version | grep -q "^blood $BLOOD " || { echo "$dir/tools/blood isn't Blood $BLOOD: move it away" >&2; exit 1; }
 if [ ! -x "$dir/tools/llvm/bin/clang.exe" ]; then
     get "$tmp/llvm.tar.zst" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/clang%2Bllvm-$LLVM-x86_64-pc-windows-msvc.tar.zst" $LLVM_SUM
     # Only Clang, its headers and the linker: 265 MB of several GB.
@@ -36,16 +38,9 @@ with zstd.open(sys.argv[1], options=wide) as z, tarfile.open(fileobj=z, mode="r|
 PY
 fi
 
-# The source, with the packages that match this compiler.
 mkdir "$tmp/src"
-cp -r core pq terminal window workspace.blood vendor.sh "$tmp/src/"
-mkdir "$tmp/src/tools"; cp tools/ui-icon.patch tools/ui-display-gpu.patch tools/ui-right-click.patch tools/ui-select.patch "tools/ui-select-keys-$BLOOD.patch" tools/add-icon.ps1 icon/palscape-blood.ico "$tmp/src/tools/"
-BLOOD_VERSION=$BLOOD "$tmp/src/vendor.sh"
-# 0.0.21 refuses this flag even in a build that isn't for Linux.
-sed -i '/linux: Link { ld_flags/d' "$tmp/src/window/package.blood"
-# The sign-on window names the compiler, which a program can't ask for.
-sed -i "s/^pub const BLOOD: str = .*/pub const BLOOD: str = \"$BLOOD\"/" "$tmp/src/window/app.blood"
-grep -q "BLOOD: str = \"$BLOOD\"" "$tmp/src/window/app.blood"
+cp -r core pq terminal window pkg workspace.blood "$tmp/src/"
+mkdir "$tmp/src/tools"; cp tools/add-icon.ps1 icon/palscape-blood.ico "$tmp/src/tools/"
 rm -rf "$dir/src"; cp -r "$tmp/src" "$dir/src"
 
 export BLOOD_CC="$dir/tools/llvm/bin/clang.exe" WSLENV="${WSLENV:-}:BLOOD_CC/p"

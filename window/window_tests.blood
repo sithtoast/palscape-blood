@@ -66,9 +66,9 @@ test "a dropped connection shows a banner, and a typed message stays in its box"
     assert drawn(.Main, a).rect_of(ui.key("root").child("page").child("lost")) is .Some(_)
     assert drawn(.Chat(id), a).rect_of(ui.key("root").child("page").child("main").child("typing")) is .Some(_)
     assert a.windows().len() == 2
-    a.talks[0].input.set("you there?")
+    a.talks[0].input.set(a.book, "you there?")
     on(mut a, .Submit(id), mut cmds)
-    assert a.talks[0].input.value == "you there?" && a.s.outbox.len() == 0
+    assert a.talks[0].input.text == "you there?" && a.s.outbox.len() == 0
     on(mut a, .Command("/signoff"), mut cmds)
     assert a.s.quit
 }
@@ -111,12 +111,12 @@ test "each window sends its own line, empties its field and goes to the newest l
     let cmds = ui.Cmds.new<Msg>()
     let one: u64 = im(mut a, "sk8rgrrl")
     let two: u64 = im(mut a, "DialUpDave")
-    a.talks[0].input.set("lol")
+    a.talks[0].input.set(a.book, "lol")
     a.talks[0].scroll = 50.0
-    a.talks[1].input.set("still typing")
+    a.talks[1].input.set(a.book, "still typing")
     on(mut a, .Submit(one), mut cmds)
-    assert a.talks[0].input.value == "" && a.talks[0].scroll == 0.0
-    assert a.talks[1].id == two && a.talks[1].input.value == "still typing"
+    assert a.talks[0].input.text == "" && a.talks[0].scroll == 0.0
+    assert a.talks[1].id == two && a.talks[1].input.text == "still typing"
     assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"to\":\"sk8rgrrl\"") && a.s.outbox[0].contains("\"text\":\"lol\"")
     assert a.s.active == 0
 }
@@ -125,10 +125,10 @@ test "typed commands open windows" {
     let a = online()
     let cmds = ui.Cmds.new<Msg>()
     let id: u64 = im(mut a, "sk8rgrrl")
-    a.talks[0].input.set("/rooms")
+    a.talks[0].input.set(a.book, "/rooms")
     on(mut a, .Submit(id), mut cmds)
     assert a.windows().contains(Win.Rooms)
-    a.talks[0].input.set("/im DialUpDave")
+    a.talks[0].input.set(a.book, "/im DialUpDave")
     on(mut a, .Submit(id), mut cmds)
     assert a.talks.len() == 2 && a.talks[1].open
 }
@@ -357,7 +357,7 @@ test "typing /find in a conversation opens the window" {
     let cmds = ui.Cmds.new<Msg>()
     a.s.can_find = true
     let id: u64 = im(mut a, "sk8rgrrl")
-    a.talks[0].input.set("/find hamsters")
+    a.talks[0].input.set(a.book, "/find hamsters")
     on(mut a, .Submit(id), mut cmds)
     assert a.find_open && a.query.value == "hamsters"
 }
@@ -404,7 +404,7 @@ test "the profile editor copies through the clipboard and won't save too much" {
     assert a.s.outbox.len() == 1
     on(mut a, .Write(.Key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true })), mut cmds)
     on(mut a, .Write(.Key(ui.KeyIn.Char { ch: 'x' }, ui.Mods { cmd: true })), mut cmds)
-    assert a.clip == .Some(Clip.Cut) && a.edit is .Some(e) && e.about.picked().len() == 1025
+    assert a.clip == .Some((Win.Edit, Clip.Cut)) && a.edit is .Some(e) && e.about.picked().len() == 1025
     on(mut a, .Write(.Text("short")), mut cmds)
     on(mut a, .SaveMe, mut cmds)
     assert a.s.outbox.len() == 2 && a.s.outbox[1].contains("\"about\":\"short\"")
@@ -417,7 +417,7 @@ test "/profile in a conversation opens Edit My Profile" {
     let a = online()
     let cmds = ui.Cmds.new<Msg>()
     let id: u64 = im(mut a, "sk8rgrrl")
-    a.talks[0].input.set("/profile")
+    a.talks[0].input.set(a.book, "/profile")
     on(mut a, .Submit(id), mut cmds)
     assert a.windows().contains(Win.Edit)
 }
@@ -427,14 +427,14 @@ test "typing in an IM's window tells them, until it's sent or shut" {
     let cmds = ui.Cmds.new<Msg>()
     let id: u64 = im(mut a, "sk8rgrrl")
     a.s.outbox.clear()
-    a.talks[0].input.set("he")
-    on(mut a, .Edit(id, ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }), mut cmds)
+    a.talks[0].input.set(a.book, "he")
+    on(mut a, .Type(id, .Key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true })), mut cmds)
     assert a.s.outbox.len() == 0
-    on(mut a, .Edit(id, ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 2, caret: 2 }, text: "y" }), mut cmds)
+    on(mut a, .Type(id, .Text("hey")), mut cmds)
     assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"typing\":{\"to\":\"sk8rgrrl\",\"isTyping\":true}")
     on(mut a, .Submit(id), mut cmds)
     assert a.s.outbox.len() == 3 && a.s.outbox[1].contains("\"isTyping\":false") && a.s.outbox[2].contains("\"im\":{")
-    on(mut a, .Edit(id, ui.FieldChange { operation: .Type, selection: ui.FieldSelection { anchor: 0, caret: 0 }, text: "um" }), mut cmds)
+    on(mut a, .Type(id, .Text("um")), mut cmds)
     on(mut a, .Shut(id), mut cmds)
     assert a.s.outbox.len() == 5 && a.s.outbox[4].contains("\"isTyping\":false")
 }
@@ -637,4 +637,42 @@ test "the tray shows how you are and what's unread" {
     a.kept.tray = true
     a.s.online = false
     assert a.tray_look().0 < 0 && a.picked(4) is .Never && a.picked(5) is .Quit
+}
+
+priv fn box_height(a: App, id: u64) -> f32 { if drawn(.Chat(id), a).rect_of(input_id()) is .Some(r) { r.h } else { 0.0 } }
+
+test "Shift and Enter start a new line, which the box grows for, and Enter sends them all" {
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    let cmds = ui.Cmds.new<Msg>()
+    a.s.outbox.clear()
+    on(mut a, .Type(id, .Focus(true)), mut cmds)
+    on(mut a, .Type(id, .Text("one :)")), mut cmds)
+    let one: f32 = box_height(a, id)
+    assert wants(ui.KeyIn.Enter, ui.Mods { shift: true }, true) && !wants(ui.KeyIn.Enter, ui.Mods {}, true) && wants(ui.KeyIn.Enter, ui.Mods {}, false)
+    on(mut a, .Type(id, .Key(ui.KeyIn.Enter, ui.Mods { shift: true })), mut cmds)
+    on(mut a, .Type(id, .Text("two")), mut cmds)
+    assert a.talks[0].input.text == "one :)\ntwo" && box_height(a, id) == one + 18.0
+    for _ in 0..9 { on(mut a, .Type(id, .Key(ui.KeyIn.Enter, ui.Mods { shift: true })), mut cmds) }
+    assert a.talks[0].input.rows.len() == 11 && box_height(a, id) == one + 72.0
+    on(mut a, .Submit(id), mut cmds)
+    assert a.s.outbox[a.s.outbox.len() - 1].contains("\"text\":\"one :)\\ntwo\"") && box_height(a, id) == one
+    assert smile("one :)\n:( two") == "one 🙂\n🙁 two"
+}
+
+test "what an input method composes shows but isn't sent, and the box knows where to put it" {
+    let a = online()
+    let id: u64 = im(mut a, "amy")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut a, .Type(id, .Text("ab")), mut cmds)
+    on(mut a, .Type(id, .Key(ui.KeyIn.Left, ui.Mods {})), mut cmds)
+    on(mut a, .Type(id, .Composing("にほ", 6)), mut cmds)
+    assert a.talks[0].input.shown() == "aにほb" && a.talks[0].input.text == "ab" && a.talks[0].input.caret_at() == 7
+    let _ = drawn(.Chat(id), a)
+    on(mut a, .Type(id, .Composing("", 0)), mut cmds)
+    on(mut a, .Type(id, .Text("日本")), mut cmds)
+    assert a.talks[0].input.text == "a日本b" && a.talks[0].input.shown() == "a日本b"
+    on(mut a, .Type(id, .Composing("x", 1)), mut cmds)
+    on(mut a, .Type(id, .Focus(false)), mut cmds)
+    assert a.talks[0].input.shown() == "a日本b"
 }

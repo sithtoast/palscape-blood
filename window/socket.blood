@@ -1,0 +1,50 @@
+/// A Unix socket that never keeps anyone waiting: what's to go out goes when there's room, and what has come
+/// is there to take. The tray, the time without input and the sounds on Linux go through these.
+namespace palscape.window
+
+pub struct Socket { priv fd: Option<std.os.Fd> = .None, priv out: std.bytes.Bytes = std.bytes.Bytes.new(), priv sent: u64 = 0, pub got: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+/// Goes to the socket at `path`. It's shut when there's nobody there.
+pub fn Socket.open(mut s: Socket, path: str) needs { std.sys.Unix, std.sys.Net } {
+    s.shut()
+    if !(std.os.target() is .Linux) || path.len() == 0 { return }
+    let fd: std.os.Fd = try { std.sys.Unix.connect(path)? } catch { _ => return }
+    let calm: bool = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { _ => false }
+    if !calm { std.sys.Net.close_quiet(move fd); return }
+    if std.mem.replace(mut s.fd, .Some(move fd)) is .Some(old) { std.sys.Net.close_quiet(move old) }
+}
+
+/// The last of it.
+pub fn Socket.close(move s: Socket) needs { std.sys.Net } {
+    let Socket { fd, .. } = s
+    if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
+}
+
+pub fn Socket.is_open(s: Socket) -> bool { s.fd is .Some(_) }
+
+pub fn Socket.shut(mut s: Socket) needs { std.sys.Net } {
+    if std.mem.replace(mut s.fd, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    s.out.clear()
+    s.got.clear()
+    s.sent = 0
+}
+
+pub fn Socket.put(mut s: Socket, b: [u8]) { if s.is_open() { s.out.push_bytes(b) } }
+
+/// Sends and takes in what it can. Whether the socket is still open.
+pub fn Socket.pump(mut s: Socket) -> bool needs { std.sys.Net } {
+    let gone: bool = false
+    if s.fd is .Some(fd) {
+        while s.sent < s.out.len() {
+            try { s.sent += std.sys.Net.send_from(fd, s.out, s.sent)? } catch { e => { if !(e.kind is .WouldBlock) { gone = true }; break } }
+        }
+        if s.sent == s.out.len() { s.out.clear(); s.sent = 0 }
+        // Nobody has this much to say to us.
+        while !gone && s.got.len() < 4000000 {
+            try { if std.sys.Net.recv_upto(fd, mut s.got, 65536)? == 0 { gone = true } } catch { e => { if !(e.kind is .WouldBlock) { gone = true }; break } }
+        }
+    } else { return false }
+    // What came before it closed is still worth reading.
+    if gone && s.got.len() == 0 { s.shut() }
+    !gone
+}

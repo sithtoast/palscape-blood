@@ -9,6 +9,22 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.15.0] - 2026-12-29
+
+### Added
+- **Several lines in a message** (both). Shift-Enter starts a new line, and Enter still sends. The box grows as you
+  write, up to five rows, and scrolls after that; in the window long lines wrap too. Pasted text keeps its lines. In a
+  terminal that can't tell Shift-Enter from Enter, use Alt-Enter or Ctrl-J.
+
+### Changed
+- Built with Blood 0.0.22 on both systems, instead of 0.0.20 on Linux and 0.0.21 on Windows.
+- The tray, telling when you're idle, sounds, opening links and shaking windows are Blood now, and no longer C (window).
+  On Linux they no longer need `libdbus`, `libpulse-simple` or `libXss`. The post-quantum encryption is still two C
+  libraries.
+
+### Fixed
+- Double-clicking near a word's edge picks that word, and not the space beside it (window).
+
 ## [0.14.0] - 2026-12-29
 
 ### Added

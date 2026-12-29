@@ -1,0 +1,184 @@
+namespace palscape.window
+
+test "a D-Bus message comes back as it went out" {
+    let body: Vec<u8> = []
+    put_text(mut body, "org.kde.StatusNotifierWatcher")
+    put_i32(mut body, -5)
+    let b: Vec<u8> = letter(CALL, 2, 7, 0, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "", "si", body)
+    // The first bytes as the standard has them: little-endian, a call, no starting programs, version 1.
+    assert b[0] == 'l' && b[1] == 1 && b[2] == 2 && b[3] == 1 && b.len() % 8 == body.len() % 8
+    let .Some((m, size)) = unletter(b) else { assert false; return }
+    assert size == b.len() && m.serial == 7 && m.path == "/org/freedesktop/DBus" && m.iface == "org.freedesktop.DBus" && m.member == "GetNameOwner" && m.sign == "si"
+    let r = m.reader()
+    assert r.text() == "org.kde.StatusNotifierWatcher" && r.int() == -5 && r.done()
+    // Cut short it waits for the rest, and nonsense is known for what it is.
+    for n in 0..b.len() { assert unletter(b[0..n]) is .None }
+    b[0] = 'x'
+    let .Some((_, none)) = unletter(b) else { assert false; return }
+    assert none == 0
+}
+
+test "nothing sent to us can break the reader" (seed: u64, mut random: std.Tape) {
+    let b: Vec<u8> = letter(CALL, 0, 9, 3, "a.b", "/MenuBar", DBUSMENU, "EventGroup", "", "a(isvu)", [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    for _ in 0..random.pick(8) { b[4 + random.pick(b.len() - 4)] = random.pick(256).to_u8() }
+    if unletter(b) is .Some((m, _)) { for what in ["EventGroup", "GetGroupProperties", "GetLayout", "Event"] { m.member = what.clone(); m.iface = DBUSMENU; let _ = tray_answer(m, (0, "x"), [], 1) } }
+}
+
+test "where the session's bus is" {
+    assert bus_path("unix:path=/run/user/1000/bus") == "/run/user/1000/bus"
+    assert bus_path("tcp:host=x;unix:guid=12,path=/tmp/a%2db%20c;unix:path=/no") == "/tmp/a-b c"
+    assert bus_path("unix:abstract=/tmp/x") == "" && bus_path("") == ""
+}
+
+priv fn asked(iface: str, member: str, sign: str, body: Vec<u8>) -> Mail { Mail { kind: CALL, silent: false, serial: 1, path: "/MenuBar", iface: iface.clone(), member: member.clone(), sign: sign.clone(), body: body.clone() } }
+
+test "the tray's menu is as the desktop wants it, with a mark for how you are" {
+    let b: Vec<u8> = []
+    put_i32(mut b, 0); put_i32(mut b, -1); put_u32(mut b, 0)
+    let (got, pick) = tray_answer(asked(DBUSMENU, "GetLayout", "iias", b), (1, "tip"), [], 4)
+    let .Some((sign, body)) = got else { assert false; return }
+    assert sign == "u(ia{sv}av)" && pick == 0
+    let r = Reader { b: body }
+    assert r.number() == 4
+    r.even(8)
+    assert r.int() == 0
+    let i: u64 = 0
+    r.skip("a{sv}", mut i)
+    assert i == 5
+    let end: u64 = r.number().to_u64() + r.at
+    let seen: Vec<str> = []
+    while r.at < end {
+        assert r.sign() == "(ia{sv}av)"
+        r.even(8)
+        let id: i32 = r.int()
+        let stop: u64 = r.number().to_u64()
+        r.even(8)
+        stop += r.at
+        let line: str = "$id"
+        while r.at < stop { r.even(8); let _ = r.text(); line.push(if r.sign() == "s" { " ${r.text()}" } else { " ${r.int()}" }) }
+        seen.push(line)
+        assert r.number() == 0
+    }
+    assert r.done()
+    assert seen == ["1 Open Buddy List", "2 separator", "3 Available checkmark 0", "4 Away… checkmark 1", "5 separator", "6 Sign Off", "7 Quit Palscape Blood"]
+}
+
+test "clicks on the tray's icon and its menu are picked up" {
+    let (_, pick) = tray_answer(asked(ITEM, "Activate", "ii", [0, 0, 0, 0, 0, 0, 0, 0]), (0, ""), [], 1)
+    assert pick == 1
+    let b: Vec<u8> = []
+    put_i32(mut b, 7); put_text(mut b, "clicked"); put_sign(mut b, "s"); put_text(mut b, ""); put_u32(mut b, 0)
+    let (_, pick) = tray_answer(asked(DBUSMENU, "Event", "isvu", b), (0, ""), [], 1)
+    assert pick == 5
+    // Several at once, of which the first only says it was pointed at.
+    let b: Vec<u8> = []
+    let all = begin_list(mut b, 8)
+    for (id, what) in [(6i32, "hovered"), (3i32, "clicked")] { even(mut b, 8); put_i32(mut b, id); put_text(mut b, what); put_sign(mut b, "ai"); put_u32(mut b, 4); put_u32(mut b, 1); put_u32(mut b, 5) }
+    end_list(mut b, all)
+    let (_, pick) = tray_answer(asked(DBUSMENU, "EventGroup", "a(isvu)", b), (0, ""), [], 1)
+    assert pick == 2
+    let (none, _) = tray_answer(asked(PROPS, "Get", "ss", []), (0, ""), [], 1)
+    assert none is .None
+}
+
+test "the icon gets a dot in its corner, in the status's color" {
+    let px: Vec<u32> = std.Vec.filled(16 * 16, 0u32)
+    badge(mut px, 16, 1)
+    assert px[0] == 0 && px[11 * 16 + 11] == 0xFFF5A623
+    let art: Vec<u32> = [2, 2, 0xFF112233, 0, 0, 0, 1, 1, 0x80445566]
+    let b: Vec<u8> = []
+    put_text(mut b, ITEM); put_text(mut b, "IconPixmap")
+    let (got, _) = tray_answer(asked(PROPS, "Get", "ss", b), (0, ""), art, 1)
+    let .Some((_, body)) = got else { assert false; return }
+    let r = Reader { b: body }
+    assert r.sign() == "a(iiay)"
+    let end: u64 = r.number().to_u64()
+    r.even(8)
+    end += r.at
+    assert r.int() == 2 && r.int() == 2 && r.number() == 16
+    r.at += 16
+    r.even(8)
+    assert r.int() == 1 && r.int() == 1 && r.number() == 4 && r.at + 4 == end
+}
+
+test "where Wayland, X11 and the sounds are" {
+    assert wayland_path("wayland-0", "/run/user/1") == "/run/user/1/wayland-0" && wayland_path("/tmp/w", "") == "/tmp/w" && wayland_path("", "/run") == ""
+    assert display_number(":0") == "0" && display_number("unix:12.1") == "12" && display_number("far:0") == ""
+    assert pulse_path("unix:/mnt/wslg/PulseServer", "", "/run/u") == "/mnt/wslg/PulseServer" && pulse_path("{ab12}unix:/tmp/p tcp:x", "", "") == "/tmp/p"
+    assert pulse_path("", "", "/run/u") == "/run/u/pulse/native" && pulse_path("", "/own", "/run/u") == "/own/native" && pulse_path("", "", "") == ""
+}
+
+test "the key for an X display" {
+    let b: Vec<u8> = []
+    for (at, n, key) in [("host", "1", "wrong"), ("host", "0", "right"), ("host", "", "any")] {
+        b.push(1); b.push(0)
+        for part in [at.clone(), n.clone(), "MIT-MAGIC-COOKIE-1", key.clone()] { b.push(0); b.push(part.len().to_u8()); put(mut b, part) }
+    }
+    assert std.text.from_utf8_lossy(x_key(b, "0")) == "right" && std.text.from_utf8_lossy(x_key(b, "7")) == "any"
+    assert x_key(b[0..b.len() - 3], "7").len() == 0 && x_key([], "0").len() == 0
+}
+
+test "only web pages are opened, and a window shakes by whole dots" {
+    assert is_page("https://palscape.chat") && is_page("HTTP://a") && !is_page("file:///etc") && !is_page("C:\\x.exe") && !is_page("")
+    assert dots(-12, 144) == -18 && dots(12, 144) == 18 && dots(7, 120) == 9 && dots(-7, 120) == -9 && dots(0, 96) == 0
+}
+
+test "what the tray says fits, without half letters" {
+    assert tip_of("hi").len() == 3
+    let long: str = "x"
+    for _ in 0..100 { long.push("🐸") }
+    let t: Vec<u16> = tip_of(long)
+    assert t.len() <= 128 && t[t.len() - 1] == 0 && t[t.len() - 2] >= 0xdc00
+}
+
+test "what a Wayland desktop has" {
+    provide { std.sys.Host } {
+        let w = Wayland {}
+        let last: i64 = -1
+        for (name, is, version) in [(4u32, "wl_output", 4u32), (9u32, "wl_seat", 9u32), (12u32, "ext_idle_notifier_v1", 3u32)] {
+            let b: Vec<u8> = []
+            put_u32(mut b, name)
+            put_u32(mut b, is.len().to_u32() + 1)
+            put(mut b, is)
+            b.push(0)
+            put_u32(mut b, version)
+            let r = Reader { b }
+            w.hear(9000, 2, 0, mut r, mut last)
+            assert r.done()
+        }
+        assert w.seat == 9 && w.notifier == 12 && w.version == 2 && !w.on
+        let none = Reader { b: [] }
+        w.hear(9000, 7, 0, mut none, mut last)
+        assert w.on && last == 0
+        w.hear(9000, 6, 0, mut none, mut last)
+        assert last == 9000 - QUIET
+        w.hear(9001, 6, 1, mut none, mut last)
+        assert last == 0
+        let Wayland { line, .. } = w
+        line.close()
+    }
+}
+
+// Windows' own functions, for real. The sound is a silent one.
+test "Windows says how long nobody has touched it, plays a sound, and has a window for the tray" {
+    if std.os.target() is .Windows {
+        provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+            let d = Desk.new([])
+            assert d.quiet_ms() >= 0
+            let wav: Vec<u8> = wav_of([(440, 60)], .Sine, 0.0)
+            // A computer without speakers can't.
+            let one: bool = d.play(wav)
+            assert d.play(wav) == one
+            let made: std.sync.Channel<u64> = std.sync.Channel.new(1)
+            scope {
+                let t = fork { tray_tend(made) }
+                d.meet(made, true)
+                assert d.window != 0 && !tray_shown(d.window) && tray_picked(d.window) == 0
+                assert ours("no such window") == 0 && !minimized("no such window") && !nudge("no such window", 0, 5)
+                d.close()
+                std.tasks.Task.join_ok(move t)
+            }
+            std.sync.Channel.release(move made)
+        }
+    }
+}

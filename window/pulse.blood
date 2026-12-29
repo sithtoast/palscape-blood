@@ -1,0 +1,125 @@
+/// Sounds on Linux: a PulseAudio server or what stands in for it, which is PipeWire on most systems and WSL's own
+/// there, by its own protocol. Version 14 of that is old enough to be simple, and every server still takes it.
+/// Without one there's no sound.
+namespace palscape.window
+
+priv const PULSE_VERSION: u32 = 14
+priv const CONTROL: u32 = 0xffff_ffff
+priv const NONE: u32 = 0xffff_ffff
+
+/// A sound on its way to the speakers.
+pub struct Voice { priv line: Socket = Socket {}, priv samples: Vec<u8> = [], priv until: u64 = 0, pub over: bool = true }
+
+priv fn be(mut b: Vec<u8>, n: u32) { for sh in [24u32, 16, 8, 0] { b.push((n >> sh & 255).to_u8()) } }
+priv fn tag_u32(mut b: Vec<u8>, n: u32) { b.push('L'); be(mut b, n) }
+priv fn tag_text(mut b: Vec<u8>, t: str) { b.push('t'); put(mut b, t); b.push(0) }
+priv fn tag_flags(mut b: Vec<u8>, t: str) { put(mut b, t) }
+/// What the server can show about us.
+priv fn tag_about(mut b: Vec<u8>, name: str, is: str) {
+    b.push('P')
+    tag_text(mut b, name)
+    tag_u32(mut b, is.len().to_u32() + 1)
+    b.push('x')
+    be(mut b, is.len().to_u32() + 1)
+    put(mut b, is)
+    b.push(0)
+    b.push('N')
+}
+
+/// Begins an order. An answer has the number of its question, for which the order's own will do.
+priv fn order(command: u32) -> Vec<u8> { let b: Vec<u8> = []; tag_u32(mut b, command); tag_u32(mut b, command); b }
+
+/// Before each packet: how long it is, what it's for, and three numbers that sound sent in order doesn't need.
+priv fn packet(channel: u32, body: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    be(mut b, body.len().to_u32())
+    be(mut b, channel)
+    for _ in 0..3 { be(mut b, 0) }
+    for x in body { b.push(x) }
+    b
+}
+
+/// Where the server's socket is.
+pub fn pulse_path(server: str, own: str, run: str) -> str {
+    if server.contains("unix:") {
+        let i: u64 = server.find("unix:") ?? 0
+        let rest: str = server[i + 5..].clone(); return rest[..rest.find(" ") ?? rest.len()].clone()
+    }
+    if server.starts_with("/") { return server.clone() }
+    if own.len() > 0 { "$own/native" } else if run.len() > 0 { "$run/pulse/native" } else { "" }
+}
+
+/// Plays a WAV file's samples: 16 bits, one channel, at `RATE`. It's `over` at once when there's no server.
+pub fn Voice.open(mut v: Voice, wav: Vec<u8>, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    // The samples come after the file's 44 bytes of heading.
+    if wav.len() <= 44 { return }
+    v.line.open(pulse_path(std.sys.Env.var("PULSE_SERVER") ?? "", std.sys.Env.var("PULSE_RUNTIME_PATH") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""))
+    if !v.line.is_open() { return }
+    // The key that some servers want to see. Zeros do for one of your own.
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let key: Vec<u8> = try { std.sys.Fs.read(std.sys.Env.var("PULSE_COOKIE") ?? "$home/.config/pulse/cookie")? } catch { _ => [] }
+    if key.len() != 256 { key = std.Vec.filled(256, 0u8) }
+    let b: Vec<u8> = order(8)
+    tag_u32(mut b, PULSE_VERSION)
+    b.push('x')
+    be(mut b, 256)
+    for c in key { b.push(c) }
+    v.line.put(packet(CONTROL, b))
+    let b: Vec<u8> = order(9)
+    tag_about(mut b, "application.name", "Palscape Blood")
+    v.line.put(packet(CONTROL, b))
+    // A stream: its samples (16 bits, the lowest byte first) and where its one channel goes, on the usual output.
+    let b: Vec<u8> = order(3)
+    b.push('a'); b.push(3); b.push(1); be(mut b, RATE.to_u32())
+    b.push('m'); b.push(1); b.push(0)
+    tag_u32(mut b, NONE)
+    tag_flags(mut b, "N")
+    // How much to keep waiting is up to the server.
+    tag_u32(mut b, NONE); tag_flags(mut b, "0"); tag_u32(mut b, NONE); tag_u32(mut b, NONE); tag_u32(mut b, NONE); tag_u32(mut b, 0)
+    b.push('v'); b.push(1); be(mut b, 0x10000)
+    // Nine choices about changing the format, following the output's own and starting silent: none wanted.
+    tag_flags(mut b, "000000000")
+    tag_about(mut b, "media.name", "Sounds")
+    // The volume above doesn't count, so that the one set on the desktop does.
+    tag_flags(mut b, "00")
+    v.line.put(packet(CONTROL, b))
+    let _ = v.line.pump()
+    v.samples = wav[44..].to_vec()
+    v.until = now + 10000
+    v.over = false
+}
+
+/// Goes on with it. `over` once it has been heard, or can't be.
+pub fn Voice.step(mut v: Voice, now: u64) needs { std.sys.Net } {
+    if v.over { return }
+    let open: bool = v.line.pump()
+    loop {
+        let b: [u8] = v.line.got
+        if b.len() < 20 { break }
+        let size: u64 = std.bytes.load_u32_be(b, 0).to_u64()
+        if size > 1000000 { v.over = true; break }
+        if b.len() < 20 + size { break }
+        let p: Vec<u8> = b[20..20 + size].to_vec()
+        let control: bool = std.bytes.load_u32_be(b, 4) == CONTROL
+        v.line.got.consume(20 + size)
+        if !control || size < 10 { continue }
+        let (what, to): (u32, u32) = (std.bytes.load_u32_be(p, 1), std.bytes.load_u32_be(p, 6))
+        // It refused something, or ended the stream.
+        if what == 0 || what == 64 { v.over = true; break }
+        if what != 2 { continue }
+        if to == 3 && size >= 15 {
+            // The stream's number. Now it can have the samples, and is to say when they've been heard.
+            let channel: u32 = std.bytes.load_u32_be(p, 11)
+            let at: u64 = 0
+            while at < v.samples.len() { let end: u64 = std.num.min(at + 32768, v.samples.len()); v.line.put(packet(channel, v.samples[at..end])); at = end }
+            let b: Vec<u8> = order(12)
+            tag_u32(mut b, channel)
+            v.line.put(packet(CONTROL, b))
+        }
+        if to == 12 { v.over = true }
+    }
+    if !open || now >= v.until { v.over = true }
+    if v.over { v.line.shut() } else { let _ = v.line.pump() }
+}
+
+pub fn Voice.close(move v: Voice) needs { std.sys.Net } { let Voice { line, .. } = v; line.close() }

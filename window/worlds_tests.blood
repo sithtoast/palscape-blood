@@ -3,6 +3,7 @@ namespace palscape.window
 
 priv fn learns(mut a: App, line: str) fails { std.json.Bad } { a.s.apply(pal.decode(line)?); a.settle() }
 priv fn acts(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, move m, mut cmds) }
+priv fn pick(mut n: Note, from: u64, to: u64) { n.go(from, false); n.go(to, true) }
 priv fn last_id(a: App) -> u64 { a.s.next_id - 1 }
 
 /// In "Attic", which is ours, with Bob.
@@ -21,13 +22,13 @@ priv fn home() -> App fails { std.json.Bad } {
 test "picked words get the look, or else everything does" {
     let a = online()
     let id: u64 = im(mut a, "amy")
-    a.talks[0].input.set("one two six")
-    a.talks[0].input.select(4, 7)
+    a.talks[0].input.set(a.book, "one two six")
+    pick(mut a.talks[0].input, 4, 7)
     acts(mut a, .Restyle(id, .Color, "#d6293e"))
     assert a.talks[0].spans.len() == 1 && a.s.look.color is .None
     // Typing in front of them takes them along.
-    a.talks[0].input.select(0, 0)
-    acts(mut a, .Edit(id, typed(a.talks[0].input, "No ")))
+    pick(mut a.talks[0].input, 0, 0)
+    acts(mut a, .Type(id, .Text("No ")))
     assert a.talks[0].spans[0].from == 7 && a.talks[0].spans[0].to == 10
     acts(mut a, .Restyle(id, .Size, "huge"))
     assert a.s.look.size == .Some("huge")
@@ -35,7 +36,7 @@ test "picked words get the look, or else everything does" {
     acts(mut a, .Submit(id))
     let sent: str = a.s.outbox[a.s.outbox.len() - 1].clone()
     assert sent.contains("\"text\":\"No one two six\"") && sent.contains("\"size\":\"huge\"") && sent.contains("{\"from\":7,\"to\":10,\"color\":\"#d6293e\"}")
-    assert a.talks[0].spans.len() == 0 && a.talks[0].input.value == ""
+    assert a.talks[0].spans.len() == 0 && a.talks[0].input.text == ""
     acts(mut a, .Unstyle(id))
     assert a.s.look == (pal.TextStyle {})
 }
@@ -43,20 +44,20 @@ test "picked words get the look, or else everything does" {
 test "markers go around the picked words, which stay picked" {
     let a = online()
     let id: u64 = im(mut a, "amy")
-    a.talks[0].input.set("so good")
-    a.talks[0].input.select(3, 7)
+    a.talks[0].input.set(a.book, "so good")
+    pick(mut a.talks[0].input, 3, 7)
     acts(mut a, .Wrap(id, "__"))
-    assert a.talks[0].input.value == "so __good__" && a.talks[0].input.selection.start() == 5 && a.talks[0].input.selection.end() == 9
-    a.talks[0].input.set("")
+    assert a.talks[0].input.text == "so __good__" && a.talks[0].input.from() == 5 && a.talks[0].input.to() == 9
+    a.talks[0].input.set(a.book, "")
     acts(mut a, .Wrap(id, "*"))
-    assert a.talks[0].input.value == "**" && a.talks[0].input.selection.start() == 1 && a.talks[0].input.selection.empty()
+    assert a.talks[0].input.text == "**" && a.talks[0].input.from() == 1 && a.talks[0].input.picked().len() == 0
 }
 
 test "a highlight is for picked words, and the last one is remembered" {
     let a = online()
     let id: u64 = im(mut a, "amy")
-    a.talks[0].input.set("hey you")
-    a.talks[0].input.select(4, 7)
+    a.talks[0].input.set(a.book, "hey you")
+    pick(mut a.talks[0].input, 4, 7)
     acts(mut a, .Restyle(id, .Back, "#9fd8ff"))
     assert a.talks[0].spans[0].back == .Some("#9fd8ff") && a.kept.highlight == "#9fd8ff"
     let w = drawn(.Chat(id), a)

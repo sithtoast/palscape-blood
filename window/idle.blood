@@ -1,0 +1,297 @@
+/// How long since anyone touched the keyboard or mouse, in any program, so that idle means away from the
+/// computer and not just from our windows. Windows says so when asked (win.blood). Each Linux desktop has its
+/// own way, so these are asked in turn, as Palscape's own Linux app does (idle.rs):
+/// - GNOME: Mutter, over D-Bus.
+/// - Other Wayland desktops (KDE Plasma, Sway, Hyprland, COSMIC): the ext-idle-notify protocol, which says when
+///   input stops for a while and when it starts again.
+/// - X11: its screen saver extension.
+/// - The org.freedesktop.ScreenSaver service, for whatever else has one. It's last because KDE on Wayland
+///   answers 0 or an error.
+namespace palscape.window
+
+/// Who we've asked, and wait for.
+@derive(Copy, std.Eq, std.Show)
+enum Asked { Nobody, Mutter, Wayland, X11, Saver }
+
+/// Times are in milliseconds, on a clock that only runs forward.
+pub struct Idle {
+    /// When there was input last. Below 0 is unknown, and 0 is that there's some right now.
+    pub last: i64 = -1
+    priv bus: Bus = Bus {}
+    priv way: Wayland = Wayland {}
+    priv x: XSaver = XSaver {}
+    priv asked: Asked = .Nobody
+    priv mail: u32 = 0
+    /// When to begin again, when to give up on whoever was asked, and when to look for Wayland's or X11's way again.
+    priv next: i64 = 0
+    priv until: i64 = 0
+    /// Turns since then. A program that was held up, as while it opens its windows, hasn't given anyone time to answer.
+    priv turns: u64 = 0
+    priv look: i64 = 0
+    priv missed: u64 = 0
+}
+
+/// How long there has been no input, or -1 when nobody says.
+pub fn Idle.quiet(i: Idle, now: i64) -> i64 { if i.last <= 0 { i.last } else { now - i.last } }
+
+pub fn Idle.close(move i: Idle) needs { std.sys.Net } {
+    let Idle { bus, way, x, .. } = i
+    let Wayland { line, .. } = way
+    line.close()
+    let XSaver { line, .. } = x
+    line.close()
+    bus.close()
+}
+
+/// Takes in what has been answered, and asks again every second.
+pub fn Idle.step(mut i: Idle, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if !(std.os.target() is .Linux) { return }
+    i.turns += 1
+    if i.way.line.is_open() {
+        let was: bool = i.way.on
+        i.way.step(now, mut i.last)
+        if i.way.on { i.asked = .Nobody; i.missed = 0; i.next = now; return }
+        // The desktop went away, or starts again.
+        if was { i.last = -1; i.look = 0 }
+    }
+    while i.bus.mail() is .Some(m) {
+        if (i.asked is .Mutter || i.asked is .Saver) && m.re == i.mail && i.mail != 0 {
+            let r = m.reader()
+            if m.kind == ANSWER { i.hear(now, if m.sign == "t" { r.wide() } else { r.number().to_u64() }) } else { i.pass(now) }
+        }
+    }
+    if i.asked is .X11 { if i.x.step() is .Some(ms) { i.hear(now, ms) } }
+    let shut: bool = match i.asked { .Nobody => false, .Mutter | .Saver => !i.bus.is_open(), .Wayland => !i.way.line.is_open(), .X11 => !i.x.line.is_open() }
+    if shut || !(i.asked is .Nobody) && now >= i.until && i.turns > 20 { i.pass(now) }
+    if i.asked is .Nobody && now >= i.next {
+        i.next = now + 1000
+        i.ask(now, .Mutter, "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "GetIdletime")
+    }
+}
+
+priv fn Idle.hear(mut i: Idle, now: i64, ms: u64) {
+    i.asked = .Nobody
+    i.missed = 0
+    // Never 0, which means something else.
+    i.last = std.num.max(now - std.num.min(ms, 1 << 60).to_i64(), 1)
+}
+
+priv fn Idle.ask(mut i: Idle, now: i64, who: Asked, name: str, path: str, method: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    if !i.bus.is_open() { i.bus.open() }
+    i.asked = who
+    i.until = now + 1000
+    i.turns = 0
+    i.mail = i.bus.call(name, path, name, method, "", [])
+}
+
+/// Whoever was asked doesn't know: on to the next.
+priv fn Idle.pass(mut i: Idle, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let was: Asked = i.asked
+    if was is .Mutter {
+        // X11's stand-in on Wayland only sees input that goes to X11 windows, so it isn't asked there.
+        let wayland: bool = (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").len() > 0
+        i.until = now + 1000
+        i.turns = 0
+        // Not every second where there's no answer to be had.
+        if wayland {
+            if now >= i.look { i.look = now + 30000; i.way.open(); i.asked = .Wayland; return }
+        } else {
+            if !i.x.line.is_open() && now >= i.look { i.look = now + 30000; i.x.open() }
+            if i.x.line.is_open() { i.x.ask(); i.asked = .X11; return }
+        }
+    }
+    if was is .Wayland { i.way.shut() }
+    if was is .X11 { i.x.line.shut() }
+    if !(was is .Saver) { i.ask(now, .Saver, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "GetSessionIdleTime"); return }
+    i.asked = .Nobody
+    // A desktop that's busy for a moment doesn't make you idle: what it said last still holds.
+    i.missed += 1
+    if i.missed >= 10 { i.last = -1 }
+}
+
+// ── Wayland ─────────────────────────────────────────────────────────────────────────────────
+
+/// How long without input before we're told, in milliseconds. Until then it looks as if there's some.
+const QUIET: i64 = 5000
+
+/// A connection to the desktop for ext-idle-notify-v1. Its objects: 1 is the display, 2 the list of what there
+/// is, 3 says when that's complete, 4 the seat, 5 the notifier, 6 what it tells us, and 7 says that's set up.
+struct Wayland { line: Socket = Socket {}, on: bool = false, seat: u32 = 0, notifier: u32 = 0, version: u32 = 0 }
+
+fn wayland_path(display: str, run: str) -> str { if display.starts_with("/") { display.clone() } else if display.len() == 0 || run.len() == 0 { "" } else { "$run/$display" } }
+
+fn Wayland.open(mut w: Wayland) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    w.shut()
+    w.seat = 0
+    w.notifier = 0
+    w.line.open(wayland_path(std.sys.Env.var("WAYLAND_DISPLAY") ?? "", std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""))
+    w.send(1, 1, [2])
+    w.send(1, 0, [3])
+    let _ = w.line.pump()
+}
+
+fn Wayland.shut(mut w: Wayland) needs { std.sys.Net } { w.line.shut(); w.on = false }
+
+/// Request number `op` to an object.
+priv fn Wayland.send(mut w: Wayland, to: u32, op: u32, words: [u32]) {
+    let b: Vec<u8> = []
+    put_u32(mut b, to)
+    put_u32(mut b, (8 + words.len().to_u32() * 4) << 16 | op)
+    for x in words { put_u32(mut b, x) }
+    w.line.put(b)
+}
+
+/// Asks for object number `name` as `id`.
+priv fn Wayland.bind(mut w: Wayland, name: u32, is: str, version: u32, id: u32) {
+    let t: Vec<u8> = []
+    put(mut t, is)
+    t.push(0)
+    even(mut t, 4)
+    let words: Vec<u32> = [name, is.len().to_u32() + 1]
+    for i in 0..t.len() / 4 { words.push(std.bytes.load_u32_le(t, i * 4)) }
+    words.push(version)
+    words.push(id)
+    w.send(2, 0, words)
+}
+
+/// Hears what the desktop says, and keeps `last` by it.
+fn Wayland.step(mut w: Wayland, now: i64, mut last: i64) needs { std.sys.Net } {
+    let open: bool = w.line.pump()
+    loop {
+        let b: [u8] = w.line.got
+        if b.len() < 8 { break }
+        let (from, head): (u32, u32) = (std.bytes.load_u32_le(b, 0), std.bytes.load_u32_le(b, 4))
+        let size: u64 = (head >> 16).to_u64()
+        if size < 8 { w.shut(); return }
+        if b.len() < size { break }
+        let r = Reader { b: b[8..size].to_vec() }
+        w.line.got.consume(size)
+        w.hear(now, from, head & 65535, mut r, mut last)
+    }
+    if !open || w.line.pump() == false { w.shut() }
+}
+
+fn Wayland.hear(mut w: Wayland, now: i64, from: u32, what: u32, mut r: Reader, mut last: i64) needs { std.sys.Net } {
+    match from {
+        // An error.
+        1 => if what == 0 { w.shut() },
+        // One of the things there are: its number, what it is and its version.
+        2 => if what == 0 {
+            let name: u32 = r.number()
+            // Its length counts the 0 at the end, which D-Bus's don't.
+            let n: u64 = r.number().to_u64()
+            let is: str = r.words(n - std.num.min(n, 1))
+            r.even(4)
+            let version: u32 = r.number()
+            if is == "wl_seat" && w.seat == 0 { w.seat = name }
+            if is == "ext_idle_notifier_v1" { w.notifier = name; w.version = std.num.min(version, 2) }
+        },
+        3 => {
+            if w.seat == 0 || w.notifier == 0 { w.shut(); return }
+            w.bind(w.seat, "wl_seat", 1, 4)
+            w.bind(w.notifier, "ext_idle_notifier_v1", w.version, 5)
+            // Version 2 can go by input alone. Version 1 also waits while a program keeps the screen on, as for a film.
+            w.send(5, w.version, [6, QUIET.to_u32(), 4])
+            w.send(1, 0, [7])
+        },
+        6 => last = if what == 0 { std.num.max(now - QUIET, 1) } else { 0 },
+        7 => { w.on = true; last = 0 },
+        _ => (),
+    }
+}
+
+// ── X11 ─────────────────────────────────────────────────────────────────────────────────────
+
+/// A connection to the X server for its screen saver extension.
+struct XSaver { line: Socket = Socket {}, met: bool = false, root: u32 = 0, op: u8 = 0, asked: bool = false }
+
+/// The number of a display on this machine: ":0", "unix:0.0" or ":0.1".
+fn display_number(name: str) -> str {
+    let rest: str = if name.starts_with("unix:") { name[5..].clone() } else if name.starts_with(":") { name[1..].clone() } else { "" }
+    let end: u64 = rest.find(".") ?? rest.len()
+    rest[..end].clone()
+}
+
+/// The key for display `n` out of an Xauthority file, or nothing: each is a family and four fields, which are an
+/// address, the display, the key's kind and the key.
+fn x_key(d: [u8], n: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 <= d.len() {
+        let parts: Vec<Vec<u8>> = []
+        at += 2
+        for _ in 0..4 {
+            if at + 2 > d.len() { return [] }
+            let len: u64 = std.bytes.load_u16_be(d, at).to_u64()
+            if at + 2 + len > d.len() { return [] }
+            parts.push(d[at + 2..at + 2 + len].to_vec())
+            at += 2 + len
+        }
+        if (parts[1].len() == 0 || std.text.from_utf8_lossy(parts[1]) == n) && std.text.from_utf8_lossy(parts[2]) == "MIT-MAGIC-COOKIE-1" { return parts[3].clone() }
+    }
+    []
+}
+
+fn XSaver.open(mut x: XSaver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let n: str = display_number(std.sys.Env.var("DISPLAY") ?? "")
+    x.line.shut()
+    x.met = false
+    x.op = 0
+    if n.len() == 0 { return }
+    x.line.open("/tmp/.X11-unix/X$n")
+    let file: str = std.sys.Env.var("XAUTHORITY") ?? "${std.sys.Env.var("HOME") ?? ""}/.Xauthority"
+    let keys: Vec<u8> = try { std.sys.Fs.read(file)? } catch { _ => [] }
+    let key: Vec<u8> = x_key(keys, n)
+    let b: Vec<u8> = []
+    let kind: str = if key.len() > 0 { "MIT-MAGIC-COOKIE-1" } else { "" }
+    b.push('l'); b.push(0)
+    le(mut b, 11, 2); le(mut b, 0, 2); le(mut b, kind.len(), 2); le(mut b, key.len(), 2); le(mut b, 0, 2)
+    put(mut b, kind)
+    even(mut b, 4)
+    for c in key { b.push(c) }
+    even(mut b, 4)
+    x.line.put(b)
+}
+
+/// Asks when there was input last.
+fn XSaver.ask(mut x: XSaver) { x.asked = true; if x.op != 0 { x.query() } }
+
+priv fn XSaver.query(mut x: XSaver) {
+    x.asked = false
+    let b: Vec<u8> = [x.op, 1]
+    le(mut b, 2, 2)
+    put_u32(mut b, x.root)
+    x.line.put(b)
+}
+
+/// How long ago that was, once it's answered. The connection is shut when it can't say.
+fn XSaver.step(mut x: XSaver) -> Option<u64> needs { std.sys.Net } {
+    let open: bool = x.line.pump()
+    let found: Option<u64> = .None
+    loop {
+        let b: [u8] = x.line.got
+        if b.len() < 32 { break }
+        let more: u64 = if !x.met { std.bytes.load_u16_le(b, 6).to_u64() * 4 } else if b[0] == 1 { std.bytes.load_u32_le(b, 4).to_u64() * 4 } else { 0 }
+        let size: u64 = if x.met { 32 + more } else { 8 + more }
+        if b.len() < size { break }
+        let p: Vec<u8> = b[0..size].to_vec()
+        x.line.got.consume(size)
+        if !x.met {
+            // The first screen comes after the maker's name and the kinds of picture.
+            let at: u64 = if size >= 40 { 40 + (std.bytes.load_u16_le(p, 24).to_u64() + 3) / 4 * 4 + p[29].to_u64() * 8 } else { size }
+            if p[0] != 1 || at + 4 > size { x.line.shut(); return .None }
+            x.met = true
+            x.root = std.bytes.load_u32_le(p, at)
+            let q: Vec<u8> = [98, 0]
+            le(mut q, 6, 2); le(mut q, 16, 2); le(mut q, 0, 2)
+            put(mut q, "MIT-SCREEN-SAVER")
+            x.line.put(q)
+        } else if p[0] == 1 && x.op == 0 {
+            if p[8] == 0 { x.line.shut(); return .None }
+            x.op = p[9]
+            if x.asked { x.query() }
+        } else if p[0] == 1 { found = .Some(std.bytes.load_u32_le(p, 16).to_u64()) }
+        else if p[0] == 0 { x.line.shut(); return .None }
+    }
+    if !open || !x.line.pump() { x.line.shut() }
+    found
+}

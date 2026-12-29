@@ -1,8 +1,10 @@
 diff --git a/pkg/ui/routing/ephemera.blood b/pkg/ui/routing/ephemera.blood
-index 0d2f22e..bf38de9 100644
+index 4feefde..908e66c 100644
 --- a/pkg/ui/routing/ephemera.blood
 +++ b/pkg/ui/routing/ephemera.blood
-@@ -127,3 +127,18 @@ pub fn InputClickTracker.reset(mut t: InputClickTracker) {
+@@ -125,7 +125,22 @@ pub fn InputClickTracker.reset(mut t: InputClickTracker) {
+     t.count = 0u32
+ }
  
 +/// Presses on a single-line field: how many in a row, and what the first of a drag selected.
 +@derive(Copy)
@@ -21,11 +23,15 @@ index 0d2f22e..bf38de9 100644
  pub struct Ephemera {
 +    field_click: ui.engine.FieldClick = ui.engine.FieldClick {}
      hover: ui.Id
+     /// The button a press landed on, until it is released.
+     press: ui.Id
 diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
 index 9e6a44f..91a83c7 100644
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -1006 +1006,55 @@ fn collapse_field_selection<Msg>(mut w: ui.Scene<Msg>) -> ui.engine.FrameKind {
+@@ -1004,3 +1004,57 @@ fn collapse_field_selection<Msg>(mut w: ui.Scene<Msg>) -> ui.engine.FrameKind {
+     if sel.field != value.field || sel.anchor == sel.head { return .Idle }
+     if w.eph.caret_to(value.field, sel.head) { .Paint } else { .Idle }
  }
 +
 +/// The app's copy of a field's selection, when keys or the pointer have moved it since.
@@ -82,15 +88,21 @@ index 9e6a44f..91a83c7 100644
 +    was.anchor != sel.anchor || was.caret != sel.caret
 +}
 diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
-index 903f08e..cae4277 100644
+index 01980e5..b830f32 100644
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -2450,2 +2450,4 @@ fn InputDriver.begin_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, s
+@@ -2650,6 +2650,8 @@ fn InputDriver.begin_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, s
+ }
+ 
  fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>) {
 +    w.eph.field_click.now = if meta.time_ns != 0u64 { meta.time_ns } else { w.now_ns }
 +    w.eph.field_click.shift = meta.mods.shift
      w.input_stashed = .None
-@@ -3628,3 +3630,6 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
+     w.input_pending_msg.clear()
+     w.input_pending_grip = .None
+@@ -3865,7 +3867,10 @@ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mo
+             if !std.os.macos() || ui.engine.focused_single_field(w) is .None { return (.Idle, .Done) }
+             caret_action(mut w, .Line, key is ui.KeyIn.Down, mods.shift)
          }
 -        ui.KeyIn.Escape => (ui.engine.collapse_field_selection(mut w), .Done)
 +        ui.KeyIn.Escape => {
@@ -98,25 +110,43 @@ index 903f08e..cae4277 100644
 +            (need, field_action(ui.engine.field_moved(w, w.eph.focus)))
 +        }
          _ => (ui.engine.FrameKind.Idle, .Done)
-@@ -3776,2 +3781,3 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+     }
+ }
+@@ -4014,6 +4019,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             w.eph.pointer_x = x
+             w.eph.pointer_y = y
              let held = w.eph.grip
 +            let field = w.eph.press
              let active_drag = w.eph.drag
-@@ -3800,3 +3806,3 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             w.eph.drag = .None
+             let released = w.eph.press_to(ui.Id.none())
+@@ -4038,7 +4044,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+                 }
+             }
              let flushed = ui.engine.flush_deferred_selection(mut w)
 -            return .Ready { need: paint_if(released || flushed), action: .Done }
 +            return .Ready { need: paint_if(released || flushed), action: field_action(ui.engine.field_moved(w, field)) }
          }
-@@ -3843,3 +3849,5 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+         ui.Input.Activate { id } => {
+             let act: InputAction<Msg> = if w.control(id) is .Some(p) {
+@@ -4080,7 +4086,9 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+                 if rel { w.hover_only_paint = false }
+                 (hover_need.join(paint_if(rel)), .Done)
              } else {
 -                (hover_need, .Done)
 +                let picked = ui.engine.drag_field(mut w, x)
 +                if picked { w.hover_only_paint = false }
 +                (hover_need.join(paint_if(picked)), .Done)
              }
-@@ -3864,3 +3872,4 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+         }
+         ui.Input.Down { x, y } => {
+@@ -4101,7 +4109,8 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
+             w.eph.pointer_focus = !id.is_none()
+             let modality = w.eph.pointer_focus != was_ptr
              let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep) }
 -            let down_need = paint_if(pressed || focused || modality || placed)
 +            let words = if id.is_none() { false } else { ui.engine.press_field(mut w, id, x, keep) }
 +            let down_need = paint_if(pressed || focused || modality || placed || words)
              let next_grip: Option<ui.engine.DragGrip> = if picked is .Some(p)
+                 && std.f32.is_finite(x) && std.f32.is_finite(y)
+                 && w.drag_rect_for(id.bits) is .Some(rect) {

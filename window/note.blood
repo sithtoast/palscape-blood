@@ -1,5 +1,5 @@
 /// A box for writing more than one line. `ui` only edits single lines in windows it runs, so this keeps
-/// the text, the caret and the rows itself. No drawing: `write.blood` has that.
+/// the text, the caret and the rows itself. No drawing: write.blood has that.
 namespace palscape.window
 
 /// Where one wrapped row's bytes are. The space or new line that ended it belongs to no row.
@@ -23,6 +23,16 @@ pub struct Note {
     redo: Vec<Before> = [],
     /// The last change was a letter typed here, so the next one joins it: a word is one step to undo.
     typing: Option<u64> = .None,
+    size: f32 = NOTE_SIZE,
+    row_h: f32 = 17.0,
+    /// With this it's as tall as its rows, up to so many. Without, it's `tall`.
+    grows: Option<u64> = .None,
+    /// It has the keyboard, and the pointer is down in it.
+    writing: bool = false,
+    dragging: bool = false,
+    /// What an input method is still composing. It shows where the selection is, with the caret `mark_at` bytes in.
+    mark: str = "",
+    mark_at: u64 = 0,
 }
 
 pub const NOTE_SIZE: f32 = 13.0
@@ -40,8 +50,61 @@ pub fn Note.set(mut n: Note, b: Book, text: str) {
     n.undo = []
     n.redo = []
     n.typing = .None
-    n.rows = spans(b, n.text, n.wide)
+    n.mark = ""
+    n.lay(b)
     n.top = 0
+}
+
+/// The text as it shows, with what's being composed.
+pub fn Note.shown(n: Note) -> str { if n.mark.len() == 0 { n.text.clone() } else { "${n.text[..n.from()]}${n.mark}${n.text[n.to()..]}" } }
+/// Where the caret shows, in bytes of that.
+pub fn Note.caret_at(n: Note) -> u64 { if n.mark.len() == 0 { n.caret } else { n.from() + n.mark_at } }
+
+priv fn Note.lay(mut n: Note, b: Book) {
+    n.rows = spans(b, n.shown(), n.wide, n.size)
+    if n.grows is .Some(most) { n.tall = std.num.min(n.rows.len(), most) }
+    n.top = std.num.min(n.top, n.last_top())
+}
+
+/// Fits it to a width, and to a size of text. True when that changed how it looks.
+pub fn Note.fit(mut n: Note, b: Book, wide: f32, size: f32, row_h: f32, most: u64) -> bool {
+    if (n.wide - wide).abs() < 0.5 && n.size == size && n.row_h == row_h && n.grows == .Some(most) { return false }
+    n.wide = wide
+    n.size = size
+    n.row_h = row_h
+    n.grows = .Some(most)
+    let was: u64 = n.tall
+    n.lay(b)
+    n.follow()
+    n.text.len() > 0 || n.tall != was
+}
+
+/// Shows what an input method is composing. An empty `text` is the end of it.
+pub fn Note.compose(mut n: Note, b: Book, text: str, at: u64) {
+    n.mark = tidy(text).replace("\n", " ")
+    n.mark_at = std.num.min(at, n.mark.len())
+    while !n.mark.is_char_boundary(n.mark_at) { n.mark_at -= 1 }
+    n.lay(b)
+    n.follow()
+}
+
+/// Has `text` instead, with the selection from `anchor` to `caret`. That can be undone.
+pub fn Note.put(mut n: Note, b: Book, text: str, anchor: u64, caret: u64) {
+    n.keep()
+    n.text = text.clone()
+    n.anchor = anchor
+    n.caret = caret
+    n.typing = .None
+    n.mark = ""
+    n.lay(b)
+    n.follow()
+}
+
+/// Notes how it is, to undo to.
+priv fn Note.keep(mut n: Note) {
+    if n.undo.len() >= STEPS { let _ = n.undo.try_remove(0) }
+    n.undo.push(Before { text: n.text.clone(), caret: n.caret })
+    n.redo = []
 }
 
 pub fn Note.from(n: Note) -> u64 { std.num.min(n.anchor, n.caret) }
@@ -64,16 +127,16 @@ pub fn Note.row_of(n: Note, at: u64) -> u64 {
 }
 
 /// How wide a stretch of a row is, as it's drawn.
-pub fn Note.width(n: Note, b: Book, from: u64, to: u64) -> f32 { if to > from { wide_of(b, n.text[from..to]) } else { 0.0 } }
-priv fn wide_of(b: Book, t: str) -> f32 {
+pub fn Note.width(n: Note, b: Book, from: u64, to: u64) -> f32 { if to > from { wide_of(b, n.shown()[from..to], n.size) } else { 0.0 } }
+priv fn wide_of(b: Book, t: str, size: f32) -> f32 {
     let w: f32 = 0.0
-    for p in pieces(b, t) { w += if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(p.text, NOTE_SIZE, REGULAR) } }
+    for p in pieces(b, t) { w += if p.emoji { emoji_side(size) } else { width_of(p.text, size, REGULAR) } }
     w
 }
 
 /// Wraps like `wrap`, but keeps every byte's place: a row ends at a space or a new line, or anywhere
 /// in a word that's wider than a row.
-pub fn spans(b: Book, t: str, wide: f32) -> Vec<Span> {
+pub fn spans(b: Book, t: str, wide: f32, size: f32) -> Vec<Span> {
     let out: Vec<Span> = []
     let from: u64 = 0
     let used: f32 = 0.0
@@ -89,7 +152,7 @@ pub fn spans(b: Book, t: str, wide: f32) -> Vec<Span> {
             let here: u64 = at + i
             i = next
             if g == "\n" { out.push(Span { from, to: here }); from = here + 1; used = 0.0; gap = .None; continue }
-            let w: f32 = if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(g, NOTE_SIZE, REGULAR) }
+            let w: f32 = if p.emoji { emoji_side(size) } else { width_of(g, size, REGULAR) }
             // A space past the edge can hang there.
             if g == " " { gap = .Some(here); used += w; after = 0.0; continue }
             if used + w > wide && here > from {
@@ -119,7 +182,7 @@ pub fn Note.scroll(mut n: Note, rows: i64) {
 
 /// Brings the caret's row into view.
 priv fn Note.follow(mut n: Note) {
-    let r: u64 = n.row_of(n.caret)
+    let r: u64 = n.row_of(n.caret_at())
     if r < n.top { n.top = r }
     if r >= n.top + n.tall { n.top = r + 1 - n.tall }
     n.top = std.num.min(n.top, n.last_top())
@@ -141,14 +204,14 @@ pub fn Note.replace(mut n: Note, b: Book, with: str) {
     if n.text.len() - (to - from) + clean.len() > MOST { return }
     let letter: bool = clean.len() > 0 && clean != "\n" && clean.next_grapheme(0) == clean.len()
     if !(letter && clean != " " && from == to && n.typing == .Some(from)) {
-        if n.undo.len() >= STEPS { let _ = n.undo.try_remove(0) }
-        n.undo.push(Before { text: n.text.clone(), caret: n.caret })
+        n.keep()
     }
     n.redo = []
     n.text = "${n.text[..from]}$clean${n.text[to..]}"
     n.caret = from + clean.len()
     n.anchor = n.caret
-    n.rows = spans(b, n.text, n.wide)
+    n.mark = ""
+    n.lay(b)
     n.typing = if letter { .Some(n.caret) } else { .None }
     n.follow()
 }
@@ -172,7 +235,10 @@ priv fn Note.back(mut n: Note, b: Book, redo: bool) {
     let .Some(to) = got else { return }
     if redo { n.undo.push(was) } else { n.redo.push(was) }
     n.text = to.text.clone()
-    n.rows = spans(b, n.text, n.wide)
+    n.mark = ""
+    n.anchor = to.caret
+    n.caret = to.caret
+    n.lay(b)
     n.go(to.caret, false)
 }
 
@@ -182,8 +248,8 @@ priv fn Note.step(n: Note, at: u64, right: bool, unit: ui.CaretUnit) -> u64 {
     ui.edit_step(std.bytes.of_str(n.text).view_of(), 0, n.text.len(), at, right, unit)
 }
 
-/// The place in row `r` nearest to `x` points from its left.
-pub fn Note.near(n: Note, b: Book, r: u64, x: f32) -> u64 {
+/// The place in row `r` nearest to `x` points from its left, or with `under` the start of the letter there.
+pub fn Note.near(n: Note, b: Book, r: u64, x: f32, under: bool = false) -> u64 {
     let s: Span = n.rows[std.num.min(r, n.rows.len() - 1)]
     let i: u64 = s.from
     let used: f32 = 0.0
@@ -191,8 +257,8 @@ pub fn Note.near(n: Note, b: Book, r: u64, x: f32) -> u64 {
         let j: u64 = 0
         while j < p.text.len() {
             let next: u64 = if p.emoji { p.text.len() } else { p.text.next_grapheme(j) }
-            let w: f32 = if p.emoji { emoji_side(NOTE_SIZE) } else { width_of(p.text[j..next], NOTE_SIZE, REGULAR) }
-            if x < used + w / 2.0 { return i }
+            let w: f32 = if p.emoji { emoji_side(n.size) } else { width_of(p.text[j..next], n.size, REGULAR) }
+            if x < used + (if under { w } else { w / 2.0 }) { return i }
             used += w
             i += next - j
             j = next
@@ -202,15 +268,25 @@ pub fn Note.near(n: Note, b: Book, r: u64, x: f32) -> u64 {
 }
 
 /// The caret at a point in the box. Dragging past an edge scrolls.
-pub fn Note.point(mut n: Note, b: Book, x: f32, y: f32, row_h: f32, extend: bool) {
-    let down: i64 = (y / row_h).floor().to_i64()
+pub fn Note.point(mut n: Note, b: Book, x: f32, y: f32, extend: bool, under: bool = false) {
+    let down: i64 = (y / n.row_h).floor().to_i64()
     let r: i64 = std.num.min(std.num.max(n.top.to_i64() + down, 0), n.rows.len().to_i64() - 1)
-    n.go(n.near(b, r.to_u64(), x), extend)
+    n.go(n.near(b, r.to_u64(), x, under), extend)
 }
 
 /// Picks the word at the caret.
 pub fn Note.word(mut n: Note) {
     let (from, to) = ui.edit_run(std.bytes.of_str(n.text).view_of(), 0, n.text.len(), n.caret)
+    n.anchor = from
+    n.caret = to
+}
+
+/// Picks the whole line at the caret, however many rows it takes.
+pub fn Note.line(mut n: Note) {
+    let from: u64 = n.caret
+    while from > 0 && n.text.byte(from - 1) != '\n' { from -= 1 }
+    let to: u64 = n.caret
+    while to < n.text.len() && n.text.byte(to) != '\n' { to += 1 }
     n.anchor = from
     n.caret = to
 }

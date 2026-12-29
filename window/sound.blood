@@ -9,7 +9,7 @@ pub enum Wave { Square, Triangle, Sine }
 pub const PACKS: [(str, str); 3] = [("chiptune", "Chiptune"), ("soft", "Soft"), ("off", "None")]
 
 /// Samples a second.
-priv const RATE: u64 = 22050
+const RATE: u64 = 22050
 
 /// A cue's notes, each a pitch in hertz and a length in milliseconds, what makes them, and how loud.
 pub fn notes_of(pack: str, c: pal.Cue) -> (Vec<(u64, u64)>, Wave, f32) {
@@ -83,16 +83,16 @@ pub fn wav_of(notes: Vec<(u64, u64)>, w: Wave, loud: f32) -> Vec<u8> {
     out
 }
 
-priv fn put(mut out: Vec<u8>, t: str) { for i in 0..t.len() { out.push(t.byte(i)) } }
+fn put(mut out: Vec<u8>, t: str) { for i in 0..t.len() { out.push(t.byte(i)) } }
 
 /// Lowest byte first.
-priv fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let x: u64 = n; for _ in 0..bytes { out.push((x % 256).to_u8()); x /= 256 } }
+fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let x: u64 = n; for _ in 0..bytes { out.push((x % 256).to_u8()); x /= 256 } }
 
 /// Plays what just happened. When it's several things, the last one.
-pub fn sound(mut a: App) needs { Native } {
+pub fn sound(mut a: App, mut d: Desk) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let all: Vec<pal.Cue> = std.mem.take(mut a.s.cues)
     let n: u64 = all.len()
     if n == 0 || a.kept.sounds == "off" { return }
     let (notes, w, loud) = notes_of(a.kept.sounds, all[n - 1])
-    let _ = Native.play(wav_of(notes, w, loud))
+    let _ = d.play(wav_of(notes, w, loud))
 }

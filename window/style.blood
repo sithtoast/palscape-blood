@@ -8,8 +8,7 @@ pub fn bar_id() -> ui.Id { ui.key("root").child("page").child("main").child("bar
 
 /// The words picked in a conversation's field, as bytes from and to, if there are any.
 priv fn Talk.picked(t: Talk) -> Option<(u64, u64)> {
-    let s = t.input.selection
-    if s.empty() || s.end() > t.input.value.len() { .None } else { .Some((s.start(), s.end())) }
+    if t.input.from() == t.input.to() { .None } else { .Some((t.input.from(), t.input.to())) }
 }
 
 /// What the picked words have, or else everything.
@@ -20,7 +19,7 @@ priv fn App.now(a: App, t: u64, what: pal.Aspect) -> Option<str> {
 }
 
 /// What typing did to the words with a look of their own.
-pub fn Talk.typed(mut t: Talk, was: str) { t.spans = pal.carry(t.spans, was, t.input.value) }
+pub fn Talk.typed(mut t: Talk, was: str) { t.spans = pal.carry(t.spans, was, t.input.text) }
 
 /// One of the bar's choices, for the conversation with that id.
 pub fn restyle(mut a: App, id: u64, what: pal.Aspect, value: str) {
@@ -50,38 +49,42 @@ pub fn unstyle(mut a: App, id: u64) {
 /// Puts markers such as `*` around the picked words, or a pair of them where the caret is.
 pub fn wrap_in(mut a: App, id: u64, mark: str) {
     let .Some(t) = a.talk_ix(id) else { return }
-    let s = a.talks[t].input.selection
-    let text: str = a.talks[t].input.value.clone()
-    let (from, to): (u64, u64) = (std.num.min(s.start(), text.len()), std.num.min(s.end(), text.len()))
+    let text: str = a.talks[t].input.text.clone()
+    let (from, to): (u64, u64) = (a.talks[t].input.from(), a.talks[t].input.to())
     // The later one first, so the first one's place is still right.
     let half: str = "${text[0..to]}$mark${text[to..]}"
     let whole: str = "${half[0..from]}$mark${half[from..]}"
     let spans: Vec<pal.Span> = pal.carry(pal.carry(a.talks[t].spans, text, half), half, whole)
-    a.talks[t].input.set(whole)
-    a.talks[t].input.select(from + mark.len(), to + mark.len())
+    a.talks[t].input.put(a.book, whole, from + mark.len(), to + mark.len())
     a.talks[t].spans = spans
 }
+
+pub fn App.my_size(a: App) -> f32 { 13.0 * pal.scale_of(a.s.look.size) }
 
 /// Every message's own look, on the page behind it.
 pub fn App.my_ink(a: App, p: Pen) -> (f32, u32) {
     let color: u32 = if a.s.look.color is .Some(c) && pal.color_of(c) is .Some(n) { pal.readable(n, p.look.page) } else { p.look.ink }
-    (13.0 * pal.scale_of(a.s.look.size), color)
+    (a.my_size(), color)
 }
 
-/// The field itself is in it too. Rainbows only show over it.
-pub fn message_spec(a: App, p: Pen, mut v: ui.View<Msg>, f: ui.TextField) -> ui.FieldSpec {
-    let (size, color) = a.my_ink(p)
-    let look = v.style(ui.Style {
-        font: ui.Font.sized(size, REGULAR), color: .Some(hue(if f.value.len() == 0 { p.look.faint } else { color }))
-        caret_ink: .Some(hue(p.look.ink)), pad: ui.Insets.xy(0.0, 2.0), bg: .Some(ui.Color.clear())
-    })
-    ui.FieldSpec { h: .Fixed(std.num.max((size * 1.4 + 4.0).round(), 22.0)), style: look }
+/// The box for a message, which is in that look too. Rainbows only show over it. It grows with what's typed.
+pub fn message_box(a: App, p: Pen, t: u64, hint: str, mut v: ui.View<Msg>) {
+    let (_, color) = a.my_ink(p)
+    let clip = v.style(ui.Style { clip_children: true })
+    writing_box(a, p, "input", a.talks[t].input, hint, color, clip, 2.0, .Some(a.talks[t].id), mut v)
+}
+
+/// Fits a conversation's box to its place in the window, and to the size we write in. True when it has to be drawn again.
+pub fn App.fit_box(mut a: App, t: u64, wide: f32) -> bool {
+    let size: f32 = a.my_size()
+    let row_h: f32 = std.num.max((size * 1.4).round(), 18.0)
+    a.talks[t].input.fit(a.book, std.num.max(wide - 6.0, 40.0), size, row_h, std.num.max((100.0 / row_h).floor().to_u64(), 2))
 }
 
 /// The message as it will look, when some of it won't look like the rest.
 pub fn preview(a: App, p: Pen, t: u64, wide: f32, mut v: ui.View<Msg>) {
     let talk = a.talks[t]
-    let typed: str = talk.input.value.clone()
+    let typed: str = talk.input.text.clone()
     if !pal.stands_out(typed, talk.spans) && !(a.s.look.color == .Some(pal.RAINBOW) && typed.trim().len() > 0) { return }
     let plain = Ink { size: 13.0, face: REGULAR, color: p.look.ink }
     let (runs, inks): (Vec<(str, u64)>, Vec<Ink>) = ([], [plain.clone()])
@@ -91,7 +94,8 @@ pub fn preview(a: App, p: Pen, t: u64, wide: f32, mut v: ui.View<Msg>) {
     let rows: Vec<Row> = wrap_inked(a.book, runs, inks, wide - 20.0, 0.0)
     let clip = v.style(ui.Style { clip_children: true })
     // The end of it is what's being typed.
-    let from: u64 = if rows.len() > 2 { rows.len() - 2 } else { 0 }
+    let most: u64 = std.num.max(talk.input.tall, 2)
+    let from: u64 = if rows.len() > most { rows.len() - most } else { 0 }
     v.col("preview", ui.Box { pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0 }, style: clip }) { mut v =>
         for r in from..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(row_h(rows[r], inks, 17.0)), align: .Center }) { mut v => put_inked(a, p, mut v, rows[r].pieces, inks) } }
     }

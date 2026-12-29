@@ -6,7 +6,6 @@ namespace palscape.window
 priv const FORM_W: f32 = 408.0
 priv const LABEL_W: f32 = 70.0
 priv const PAD: f32 = 6.0
-priv const ROW_H: f32 = 17.0
 pub const ABOUT_W: f32 = 390.0
 pub const ABOUT_ROWS: u64 = 6
 
@@ -35,33 +34,8 @@ pub fn write_in(mut a: App, w: Writing) {
     let .Some(was) = a.edit else { return }
     if !was.loaded { return }
     let e: Edit = was.clone()
-    match w {
-        .Text(t) => e.about.replace(a.book, t),
-        .Key(key, mods) => match ui.edit_key(key, mods) {
-            .Copy => a.clip = .Some(Clip.Copy),
-            .Cut => a.clip = .Some(Clip.Cut),
-            .Paste => a.clip = .Some(Clip.Paste),
-            _ => { let _ = e.about.key(a.book, key, mods) },
-        },
-        .Press { x, y, clicks, extend } => {
-            e.dragging = true
-            e.about.point(a.book, x - PAD, y - PAD, ROW_H, extend)
-            if clicks == 2 { e.about.word() }
-        },
-        .Drag { x, y } => e.about.point(a.book, x - PAD, y - PAD, ROW_H, true),
-        .Let => e.dragging = false,
-        .Wheel(dy) => e.about.scroll(if dy > 0.0 { 1 } else { -1 }),
-        .Focus(on) => e.writing = on,
-        .Start => (),
-    }
+    if e.about.take(a.book, w, PAD) is .Some(c) { a.clip = .Some((Win.Edit, c)) }
     a.edit = .Some(e)
-}
-
-/// Whether the writing box wants a key. The rest are the window's: Tab, Escape, and letters, which
-/// come again as text.
-priv fn wants(key: ui.KeyIn, mods: ui.Mods) -> bool {
-    if !(ui.edit_key(key, mods) is .Pass) { return true }
-    !mods.cmd && !mods.ctrl && !mods.opt && key is ui.KeyIn.Enter | ui.KeyIn.Space | ui.KeyIn.Up | ui.KeyIn.Down | ui.KeyIn.PageUp | ui.KeyIn.PageDown
 }
 
 pub fn edit(a: App, p: Pen, mut v: ui.View<Msg>) {
@@ -145,66 +119,6 @@ priv fn switch(p: Pen, mut v: ui.View<Msg>, ix: u64, e: Edit, text: str, which: 
 
 /// The box for writing about yourself.
 priv fn about(a: App, p: Pen, e: Edit, mut v: ui.View<Msg>) {
-    let n: Note = e.about.clone()
-    let sheet = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(if e.writing { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 4.0, clip_children: true })
-    let faint = v.style(type_style(NOTE_SIZE, REGULAR, hue(p.look.faint)))
-    let dragging: bool = e.dragging
-    v.col("about", ui.Box { h: .Fixed(ROW_H * n.tall.to_f32() + PAD * 2.0), pad: ui.Insets.all(PAD), style: sheet }) { mut v =>
-        for r in n.top..std.num.min(n.top + n.tall, n.rows.len()) {
-            v.row_ix(r, ui.Box { h: .Fixed(ROW_H), align: .Center }) { mut v =>
-                written(a, p, n, r, e.writing, mut v)
-                if n.text.len() == 0 { v.text("hint", "Tell people a little about yourself.", faint) }
-            }
-        }
-    }
-    v.on_input() { move i => match i.kind {
-        .Down { button, clicks } => if button == ui.Button.Left { .Send(.Write(.Press { x: i.x, y: i.y, clicks, extend: i.mods.shift })) } else { .Pass },
-        .Move => if dragging { .Send(.Write(.Drag { x: i.x, y: i.y })) } else { .Pass },
-        .Up { .. } | .Cancel => .Send(.Write(.Let)),
-        .Wheel { dy, .. } => if n.rows.len() > n.tall { .Send(.Write(.Wheel(dy))) } else { .Pass },
-        .Key { key, .. } => if wants(key, i.mods) { .Send(.Write(.Key(key, i.mods))) } else { .Pass },
-        .Text { text } => .Send(.Write(.Text(text))),
-        .Focus => .Send(.Write(.Focus(true))),
-        .Blur => .Send(.Write(.Focus(false))),
-        _ => .Pass,
-    } }
-}
-
-/// One row of it, with the caret and whatever is selected.
-priv fn written(a: App, p: Pen, n: Note, r: u64, caret: bool, mut v: ui.View<Msg>) {
-    let s: Span = n.rows[r]
-    let ink = v.style(type_style(NOTE_SIZE, REGULAR, hue(p.look.ink)))
-    let picked = v.style(ui.Style { bg: .Some(sheer(BLUE, 0.35)) })
-    let bar = v.style(ui.Style { bg: .Some(hue(p.look.ink)) })
-    let from: u64 = std.num.min(std.num.max(n.from(), s.from), s.to)
-    let to: u64 = std.num.max(std.num.min(n.to(), s.to), from)
-    let here: bool = caret && n.row_of(n.caret) == r
-    let parts: [(u64, u64, bool); 3] = [(s.from, from, false), (from, to, true), (to, s.to, false)]
-    for i in 0..3 {
-        let (x, y, on): (u64, u64, bool) = parts[i]
-        // The caret takes no room, so the letters stay put.
-        if here && n.from() == n.to() && i == 2 || here && n.from() != n.to() && ((i == 1 && n.caret == n.from()) || (i == 2 && n.caret == n.to())) {
-            v.stack("caret", ui.Box { w: .Fixed(0.0), h: .Fixed(ROW_H) }) { mut v => v.rect("bar", ui.Box { w: .Fixed(1.5), h: .Fixed(ROW_H), style: bar }) }
-        }
-        if y > x { v.row_ix(i, if on { ui.Box { w: .Hug, h: .Fixed(ROW_H), align: .Center, style: picked } } else { ui.Box { w: .Hug, h: .Fixed(ROW_H), align: .Center } }) { mut v => stretch(a, p, mut v, n.text[x..y], ink) } }
-    }
-    // A selected new line shows as a sliver.
-    if n.from() <= s.to && n.to() > s.to { v.rect("end", ui.Box { w: .Fixed(4.0), h: .Fixed(ROW_H), style: picked }) }
-}
-
-/// Text just as it's written. Text at a row's edge drops its spaces, so those are gaps.
-priv fn stretch(a: App, p: Pen, mut v: ui.View<Msg>, text: str, ink: ui.StyleId) {
-    let parts: Vec<Piece> = pieces(a.book, text)
-    let space: f32 = width_of(" ", NOTE_SIZE, REGULAR)
-    for i in 0..parts.len() {
-        if parts[i].emoji { v.stack_at("e", i, ui.Box.hug()) { mut v => emoji(a, p, mut v, "i", parts[i].text, emoji_side(NOTE_SIZE)) }; continue }
-        let t: str = parts[i].text.clone()
-        let before: u64 = 0
-        while before < t.len() && t.byte(before) == ' ' { before += 1 }
-        let end: u64 = t.len()
-        while end > before && t.byte(end - 1) == ' ' { end -= 1 }
-        if before > 0 { v.stack_at("a", i, ui.Box { w: .Fixed(space * before.to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
-        if end > before { v.stack_at("t", i, ui.Box.hug()) { mut v => v.text("t", t[before..end], ink) } }
-        if t.len() > end { v.stack_at("b", i, ui.Box { w: .Fixed(space * (t.len() - end).to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
-    }
+    let sheet = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(if e.about.writing { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 4.0, clip_children: true })
+    writing_box(a, p, "about", e.about, "Tell people a little about yourself.", p.look.ink, sheet, PAD, .None, mut v)
 }

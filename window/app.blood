@@ -12,7 +12,7 @@ pub enum Msg {
     Joining(bool), ConfirmEdit(ui.FieldChange), InviteEdit(ui.FieldChange), Agree(bool), Save(bool), Auto(bool), Page(str),
     /// The recovery code is on the clipboard, or somewhere safe.
     CopyCode, SavedCode,
-    Edit(u64, ui.FieldChange), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
+    Type(u64, Writing), Submit(u64), Scroll(u64, f32), Walk(u64, f64, f64), Shut(u64), Leave(u64),
     OpenIm(str), Fold(str), Menu(bool), Command(str), Dark(bool), Hush, Own(bool), Approve(bool),
     Ask(Ask), AnswerEdit(ui.FieldChange), Answer, Never,
     Rooms(bool), Refresh, RoomEdit(ui.FieldChange), Enter(str), EnterTyped,
@@ -61,11 +61,11 @@ pub enum Dragging { Down(f64, f64), Move(f64, f64), Up }
 @derive(Copy, std.Eq, std.Show)
 pub enum Setting { LastSeen, Listed, RandomChat, HideNames, BuddiesOnly, AskMe }
 
-/// What happens in the box for writing about yourself. Points are from its top left corner.
+/// What happens in a box for writing (write.blood). Points are from its top left corner.
 @derive(std.Eq, std.Show)
-pub enum Writing { Text(str), Key(ui.KeyIn, ui.Mods), Press { x: f32, y: f32, clicks: u32, extend: bool }, Drag { x: f32, y: f32 }, Let, Wheel(f32), Focus(bool), Start }
+pub enum Writing { Text(str), Key(ui.KeyIn, ui.Mods), Press { x: f32, y: f32, clicks: u32, extend: bool }, Drag { x: f32, y: f32 }, Let, Wheel(f32), Focus(bool), Start, Composing(str, u64) }
 
-/// What the main loop does with the clipboard for that box.
+/// What the main loop does with the clipboard for such a box.
 @derive(Copy, std.Eq, std.Show)
 pub enum Clip { Copy, Cut, Paste }
 
@@ -81,9 +81,6 @@ pub struct Edit {
     about: Note,
     country: str = "",
     set: Vec<Setting> = [],
-    /// The box for writing has the keyboard, and the pointer is down in it.
-    writing: bool = false,
-    dragging: bool = false,
 }
 
 /// Where the program is with its connection.
@@ -104,7 +101,7 @@ pub struct Talk {
     open: bool = false,
     /// `Chat.heard` when it was last looked at: more than that opens the window.
     heard: u64 = 0,
-    input: ui.TextField,
+    input: Note,
     /// Its words with a look of their own, in bytes.
     spans: Vec<pal.Span> = [],
     /// What the lock means is showing.
@@ -174,7 +171,7 @@ pub struct App {
     country: str = "",
     interest: ui.TextField,
     edit: Option<Edit> = .None,
-    clip: Option<Clip> = .None,
+    clip: Option<(Win, Clip)> = .None,
     menu: bool = false,
     ask: Option<Ask> = .None,
     /// The window `ask` is over.
@@ -222,7 +219,7 @@ pub struct App {
 }
 
 /// The compiler it's built with. tools/build-windows.sh puts its own here.
-pub const BLOOD: str = "0.0.20"
+pub const BLOOD: str = "0.0.22"
 
 pub const AVATARS: [str; 10] = ["😎", "👾", "🐸", "🦊", "🤖", "👻", "🐱", "🌵", "🍕", "💾"]
 pub const ASLEEP: str = "💤"
@@ -303,7 +300,7 @@ pub fn App.settle(mut a: App) {
         if a.talk_ix(id) is .Some(t) {
             if heard > a.talks[t].heard { a.talks[t].open = true; a.talks[t].heard = heard }
         } else {
-            a.talks.push(Talk { id, input: ui.TextField {}, open: room || heard > 0 || c == a.s.active, heard })
+            a.talks.push(Talk { id, input: Note { grows: .Some(5), row_h: 18.0, ..Note.new(200.0, 1) }, open: room || heard > 0 || c == a.s.active, heard })
         }
         // What's in an open window is read.
         if !(a.s.chats[c].kind is .Room) && a.talk_ix(id) is .Some(t) && a.talks[t].open { a.s.look_at(c) }
@@ -460,7 +457,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
             for p in a.s.chats[c].people { out.push(p.avatar.clone()); for o in p.props { out.push(o.emoji.clone()) } }
             for o in a.s.offers { out.push(o.emoji.clone()) }
             out.push(RAINBOW.clone())
-            if a.talk_ix(id) is .Some(t) && a.talks[t].input.value.len() > 0 { collect(a.book, smile(a.talks[t].input.value), mut out) }
+            if a.talk_ix(id) is .Some(t) && a.talks[t].input.text.len() > 0 { collect(a.book, a.talks[t].input.text, mut out); collect(a.book, smile(a.talks[t].input.text), mut out) }
             if a.s.chats[c].kind is .Group {
                 for e in [ASLEEP, LETTER, HUSHED] { out.push(e.clone()) }
                 for m in a.s.chats[c].group.members { out.push(m.avatar.clone()) }

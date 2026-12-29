@@ -1,7 +1,7 @@
 # Palscape in Blood
 
 A proof of concept: two clients for [Palscape](https://palscape.chat) written in
-[Blood](https://github.com/anomalyco/blood) 0.0.20, one for the terminal and one in native
+[Blood](https://github.com/anomalyco/blood) 0.0.22, one for the terminal and one in native
 windows that look like the Mac app. They share everything but the drawing, and speak protocol 2 to an unmodified `palscaped`.
 
 ![The windows](docs/window.png)
@@ -80,8 +80,7 @@ tools/build-windows.sh
 ```
 
 This runs from WSL and leaves `palscape-blood.exe` and its `lib` in `src/palscape-blood/app` in your
-Windows home folder, or in the folder you name. It uses Blood 0.0.21, the first release with a Windows
-compiler, while the Linux programs stay on 0.0.20, the only one `tools/ui-gpu.patch` fits. It needs
+Windows home folder, or in the folder you name. It needs
 Visual Studio's C++ Build Tools with a Windows SDK, and `lib` from the steps above; the script
 downloads the rest. `tools/pack-windows.sh` then makes the release's zip from it, and
 `tools/setup-windows.sh` the installer from the zip's folder, with [Inno Setup](https://jrsoftware.org/isinfo.php). `ui` draws with Direct3D 12 and DirectWrite there, on the primary display's card.
@@ -92,6 +91,9 @@ The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./pals
 `--host <server>` picks another. A self-signed server also needs `--cert <its cert.pem>`.
 
 `./palscape` takes the same options and runs in the terminal. `/help` lists the commands in both.
+
+Enter sends, and Shift-Enter starts a new line. A terminal has to tell the two apart for that, as Windows Terminal
+1.25, kitty, Ghostty, WezTerm and foot do; Alt-Enter and Ctrl-J work in the rest.
 
 `./palscape-blood --dark` starts in [dark mode](docs/window-dark.png); the menu under your name switches
 too. Closing an IM or a group chat keeps its conversation, and closing a room leaves it. Closing the buddy list
@@ -180,7 +182,7 @@ is Blood's own, which its authors say isn't for production.
 | `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`) and TCP and TLS (`net`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, asking for passwords (`ask`), and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`), right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), how long you've been idle (`idle.c`), the tray's icon (`tray.c`), and the rest of what `ui` can't do (`native.c`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over its own sockets (`socket`, `bus`), and on Windows they call it directly (`win`) |
 
 ## Not here
 
@@ -220,9 +222,11 @@ In the window, on Linux:
 - The buddy list, the directory, an IM and a room together take about 300 MB of memory on the GPU, and
   500 to 600 MB on the CPU.
 - You're idle when nobody has touched the computer for a while, if the desktop says so: GNOME, KDE Plasma, Sway,
-  Hyprland and others with `ext-idle-notify` do, and so does X11 if `libXss` is installed. WSL doesn't, so there only
+  Hyprland and others with `ext-idle-notify` do, and so does X11. WSL doesn't, so there only
   typing and clicking in Palscape counts. The terminal client counts its own keys everywhere.
-- Sounds need PulseAudio, or PipeWire's stand-in for it (`libpulse-simple.so.0`). Without it there are none.
+- Sounds need PulseAudio, or PipeWire's stand-in for it. Without it there are none.
+- On Linux you can't write with an input method, as for Chinese or Japanese: Blood's `ui` comes without the part of
+  Wayland for it.
 - A buzz shakes what's in the window, not the window, since Wayland doesn't let a program move its own.
 - `ui` can't watch a socket, so the client checks it every 20 ms.
 - `ui` only picked a field's words with the keyboard, and didn't say which. `tools/ui-select.patch` adds the mouse, on

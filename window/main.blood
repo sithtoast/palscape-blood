@@ -80,12 +80,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             a.turn += 1
             a.stage = .Asked
         },
-        .Edit(id, c) => if a.talk_ix(id) is .Some(t) {
-            let was: str = a.talks[t].input.value.clone()
-            let _ = a.talks[t].input.apply_change(c)
-            // Selecting comes here too, and isn't typing.
-            if a.talks[t].input.value != was { a.talks[t].typed(was); drafting(mut a, id) }
-        },
+        .Type(id, w) => type_on(mut a, id, w),
         .Submit(id) => submit(mut a, id),
         .Scroll(id, dy) => if a.talk_ix(id) is .Some(t) {
             a.talks[t].scroll = std.num.min(std.num.max(a.talks[t].scroll + dy, 0.0), a.talks[t].most())
@@ -341,18 +336,27 @@ pub fn App.ready(a: App, what: Ask) -> bool {
     match what { .Forget => true, .NewChat | .Invite(_) => a.asked().len() > 0, .RenameChat(_) => true, _ => a.answer.value.trim().len() > 0 }
 }
 
+/// Typing and pointing in a conversation's box.
+priv fn type_on(mut a: App, id: u64, w: Writing) {
+    let .Some(t) = a.talk_ix(id) else { return }
+    let was: str = a.talks[t].input.text.clone()
+    if a.talks[t].input.take(a.book, w, 2.0) is .Some(c) { a.clip = .Some((Win.Chat(id), c)) }
+    // Picking words isn't typing.
+    if a.talks[t].input.text != was { a.talks[t].typed(was); drafting(mut a, id) }
+}
+
 /// Lets them know whether we're typing.
 priv fn drafting(mut a: App, id: u64) {
-    if a.talk_ix(id) is .Some(t) && a.chat_ix(id) is .Some(c) { let draft: str = a.talks[t].input.value.clone(); a.s.drafting(c, draft) }
+    if a.talk_ix(id) is .Some(t) && a.chat_ix(id) is .Some(c) { let draft: str = a.talks[t].input.text.clone(); a.s.drafting(c, draft) }
 }
 
 /// Sends what's typed in a conversation's window. Commands work there as they do in the terminal.
 priv fn submit(mut a: App, id: u64) {
     let .Some(t) = a.talk_ix(id) else { return }
-    let typed: str = a.talks[t].input.value.clone()
+    let typed: str = a.talks[t].input.text.clone()
     let spans: Vec<pal.Span> = a.talks[t].spans.clone()
     if a.chat_ix(id) is .Some(c) && a.s.holds(c, typed) { return }
-    a.talks[t].input.set("")
+    a.talks[t].input.set(a.book, "")
     a.talks[t].spans = []
     drafting(mut a, id)
     a.talks[t].scroll = 0.0
@@ -400,14 +404,17 @@ priv fn measure(mut r: ui.app.Runner<Win, Msg>, mut a: App, t: u64) -> bool {
     let n: u64 = std.num.min(a.s.chats[c].lines.len(), a.talks[t].shown)
     let lines_h: f32 = 0.0
     let log_h: f32 = a.talks[t].log_h
+    let box_w: f32 = 0.0
     if move leased is .Some(slot) {
         if slot.session.scene.rect_of(log_id()) is .Some(log) { log_h = log.h }
+        if slot.session.scene.rect_of(input_id()) is .Some(b) { box_w = b.w }
         if n > 0 && slot.session.scene.rect_of(row_id(0)) is .Some(top) && slot.session.scene.rect_of(row_id(n - 1)) is .Some(end) {
             lines_h = end.y + end.h - top.y
         }
         r.restore_slot(ix, move slot)
     }
     let changed: bool = (lines_h - a.talks[t].lines_h).abs() > 0.5 || (log_h - a.talks[t].log_h).abs() > 0.5
+    if box_w > 0.0 && a.fit_box(t, box_w) { changed = true }
     a.talks[t].lines_h = lines_h
     a.talks[t].log_h = log_h
     a.talks[t].scroll = std.num.min(a.talks[t].scroll, a.talks[t].most())
@@ -450,17 +457,14 @@ priv fn focus_new(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut met: Vec<Win>)
 }
 
 /// Keeps the tray's icon as it should be and does what was picked there. Whether the windows change.
-priv fn tray(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut pinned: (i32, str)) -> bool needs { ui.WindowHost, Native } {
+priv fn tray(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut d: Desk) -> bool needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let was: bool = a.tucked
     let title: str = a.title(.Main)
-    if a.raise && !a.tucked { a.raise = false; let _ = Native.raise(title) }
-    let look: (i32, str) = a.tray_look()
-    if look.0 != pinned.0 || look.1 != pinned.1 { Native.tray(look.0, look.1); pinned = look }
-    let up: bool = Native.tray_up() != 0
+    if a.raise && !a.tucked { a.raise = false; raise(title) }
+    let (up, pick) = d.step(a.tray_look())
     let changed: bool = up != a.tray_up
     a.tray_up = up
-    if up && a.kept.tray && !a.tucked && !a.raise && Native.minimized(title) != 0 { a.tucked = true }
-    let pick: i32 = Native.tray_pick()
+    if up && a.kept.tray && !a.tucked && !a.raise && minimized(title) { a.tucked = true }
     if pick != 0 { let msg: Msg = a.picked(pick); let _ = r.send(mut a, .Main, msg, on) }
     // It mustn't be left where nobody can get at it.
     if a.tucked && (!up || !a.s.online) { a.tucked = false; a.raise = true }
@@ -608,26 +612,23 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
     exchange(mut a, move c)
 }
 
-/// Copies from the box for writing, or pastes into it.
-priv fn clipboard(mut a: App, window: u64, what: Clip) needs { ui.WindowHost } {
-    let .Some(was) = a.edit else { return }
-    let e: Edit = was.clone()
-    if what is .Paste {
-        let .Some(text) = ui.engine.host_clipboard_read(window) else { return }
-        e.about.replace(a.book, text)
-    } else {
-        let picked: str = e.about.picked()
-        if picked.len() == 0 || !ui.engine.host_clipboard_write(window, picked) || what is .Copy { return }
-        e.about.replace(a.book, "")
+/// Copies from the box for writing in `win`, or pastes into it.
+priv fn clipboard(mut a: App, win: Win, window: u64, what: Clip) needs { ui.WindowHost } {
+    let picked: str = match win {
+        .Chat(id) => if a.talk_ix(id) is .Some(t) { a.talks[t].input.picked() } else { return },
+        _ => if a.edit is .Some(e) { e.about.picked() } else { return },
     }
-    a.edit = .Some(e)
+    let to: str = if what is .Paste { ui.engine.host_clipboard_read(window) ?? "" } else { "" }
+    if what is .Paste && to.len() == 0 { return }
+    if !(what is .Paste) && (picked.len() == 0 || !ui.engine.host_clipboard_write(window, picked) || what is .Copy) { return }
+    match win { .Chat(id) => type_on(mut a, id, .Text(to)), _ => write_in(mut a, .Text(to)) }
     a.touched = true
 }
 
 /// Opens or copies the link someone chose to.
-priv fn follow(mut a: App, window: u64) needs { ui.WindowHost, Native } {
+priv fn follow(mut a: App, window: u64) needs { ui.WindowHost, Native, std.sys.Process } {
     let to: str = std.mem.take(mut a.browse)
-    if to.len() > 0 && Native.browse(to) == 0 {
+    if to.len() > 0 && !browse(to) {
         let why: str = "Couldn't open a browser for $to"
         if a.s.online { a.s.alert = why } else { a.s.problem = why }
         a.touched = true
@@ -711,8 +712,9 @@ pub fn main() -> u8 {
         let waiting: str = ""
         // When we last asked how long nobody has touched the computer.
         let checked: u64 = 0
-        // What the tray's icon last showed.
-        let pinned: (i32, str) = (-1, "")
+        let desk = Desk.new(try { std.sys.Fs.read("$lib/icon.argb")? } catch { std.sys.IoError { .. } => [] })
+        let hidden: std.sync.Channel<u64> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move hidden) }
         let asks: std.sync.Channel<pal.Target> = std.sync.Channel.new(1)
         defer { std.sync.Channel.release(move asks) }
         let line: std.sync.Channel<pal.Dialed> = std.sync.Channel.new(1)
@@ -727,17 +729,19 @@ pub fn main() -> u8 {
         // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
         scope {
         let looker = fork { pal.look_for_updates(looks, answers) }
+        let tender = fork { tray_tend(hidden) }
         let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
-            r.set_idle_wait_ms(if soon || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
+            r.set_idle_wait_ms(if soon || desk.sounding() || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
-                Native.tray(-1, "")
+                desk.meet(hidden, false)
+                desk.take_away()
                 if move conn is .Some(c) { c.close() }
                 // It would hold the program up until it connects or gives up.
                 if a.updates.busy { std.sys.Process.exit(0) }
                 if move call is .Some(k) { let Call { job, .. } = k; std.sys.Process.exit(0); std.tasks.Task.join_ok(move job) }
                 break 0
             }
-            if a.clip is .Some(what) { a.clip = .None; clipboard(mut a, r.window_handle(.Edit), what); r.invalidate_all(); r.wake_now() }
+            if a.clip is .Some((win, what)) { let at: Win = win.clone(); a.clip = .None; clipboard(mut a, at, r.window_handle(at), what); r.invalidate_all(); r.wake_now() }
             if a.browse.len() > 0 || a.copy.len() > 0 { let from: Win = a.copy_from.clone() ?? a.ask_win.clone(); a.copy_from = .None; follow(mut a, r.window_handle(from)) }
             soon = focus_new(mut r, mut a, mut met)
             let was: u64 = a.s.now
@@ -777,19 +781,20 @@ pub fn main() -> u8 {
             if shake(mut a, met) { redraw = true }
             if a.s.now >= checked + 1000 || a.s.now < checked {
                 checked = a.s.now
-                let ms: i64 = Native.quiet_ms()
+                let ms: i64 = desk.quiet_ms()
                 let still: u64 = if ms >= 0 { ms.to_u64() } else if a.s.now > a.touched_at { a.s.now - a.touched_at } else { 0 }
                 a.s.quiet(still)
                 if still < THERE_MS { read_front(r, mut a) }
             }
             // Nobody could get it back from the tray, or see it.
-            if Native.lost(r.window_handle(.Main)) != 0 { r.request_quit() }
-            if tray(mut r, mut a, mut pinned) { redraw = true }
+            if lost(r.window_handle(.Main)) { r.request_quit() }
+            desk.meet(hidden, false)
+            if tray(mut r, mut a, mut desk) { redraw = true }
             let seen: bool = a.updates.shown(a.kept)
             match latest.try_recv() { .Ok(v) => { a.updates.hear(mut a.s, mut a.kept, a.s.now, v); redraw = true }, .Err(_) => () }
             if a.updates.tick(mut a.s, mut a.kept, a.s.now) { let _ = looks.try_send(true); redraw = true }
             if seen != a.updates.shown(a.kept) { redraw = true }
-            sound(mut a)
+            sound(mut a, mut desk)
             let blank: u64 = a.password.value.len()
             recall(mut a)
             if a.password.value.len() != blank { redraw = true }
@@ -802,6 +807,9 @@ pub fn main() -> u8 {
         }
         std.sync.Channel.close(looks)
         std.tasks.Task.join_ok(move looker)
+        desk.meet(hidden, true)
+        desk.close()
+        std.tasks.Task.join_ok(move tender)
         code
         }
     }

@@ -56,8 +56,8 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             rule(p, mut v, "rule")
             format_bar(a, p, t, mut v)
             preview(a, p, t, wide, mut v)
-            v.row("foot", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, gap: 8.0, align: .Center }) { mut v =>
-                v.text_field("input", if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, talk.input, message_spec(a, p, mut v, talk.input), |move c| Msg.Edit(talk.id, move c))
+            v.row("foot", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, gap: 8.0, align: if talk.input.tall > 1 { .End } else { .Center } }) { mut v =>
+                message_box(a, p, t, if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, mut v)
                 if chat.kind is .Im && a.s.can_buzz {
                     let there: bool = !(a.buddy(chat.title) is .Some(b) && a.s.buddies[b].status == "offline")
                     let round = v.style(ui.Style { radius: 5.0, hover_bg: if there { .Some(hue(p.look.hover)) } else { .None } })
@@ -66,7 +66,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                         icon(p, mut v, "i", .Bell, hue(if there { p.look.muted } else { p.look.off }))
                     }
                 }
-                push_button(p, mut v, "send", "Send", talk.input.value.trim().len() > 0, false, .Submit(talk.id))
+                push_button(p, mut v, "send", "Send", talk.input.text.trim().len() > 0, false, .Submit(talk.id))
             }
         }
         if room {

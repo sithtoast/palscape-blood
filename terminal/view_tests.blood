@@ -27,7 +27,7 @@ test "a dropped connection shows, and a typed message stays put" {
     let t = tui.TestApp.new<Msg>(100, 24)
     let _ = t.draw { v => draw(mut v, a) }
     assert t.contains("not connected") && t.contains("Lost the connection to the server. Trying again in 1s")
-    a.input = tui.TextInputState.single_line().with_text("you there?")
+    a.input = tui.TextInputState.multiline().with_text("you there?")
     let enter = terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_PRESS }
     let _ = a.on_event(enter, "", 100, 24)
     assert a.input.text() == "you there?"
@@ -310,4 +310,26 @@ test "a new version shows under the sign-on card, even in a small window, and tu
     a.s.submit("/update off")
     let _ = a.look(1)
     assert !a.kept.updates && a.remember() && !a.remember()
+}
+
+test "Shift, Alt or Ctrl-J start a new line, the box grows for them, and Enter sends them all" {
+    let a = app()?
+    a.s.submit("/im amy")
+    let log: u64 = a.log_rows(24)
+    let keys: [(u32, u8); 7] = [('a', 0), (terminal.KEY_ENTER, terminal.MOD_SHIFT), ('b', 0), (terminal.KEY_ENTER, terminal.MOD_ALT), ('c', 0), ('j', terminal.MOD_CTRL), ('d', 0)]
+    for (code, mods) in keys {
+        let _ = a.on_event(terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS }, "", 80, 24)
+    }
+    assert a.input.text() == "a\nb\nc\nd" && a.box_rows(24) == 4 && a.log_rows(24) == log - 3 && a.box_rows(8) == 1
+    let _ = a.input.paste("\n1\n2\n3")
+    assert a.box_rows(24) == 5 && a.box_rows(60) == 5
+    let t = tui.TestApp.new<Msg>(80, 24)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("│ d") && t.contains("│ 3") && !t.contains("│ a")
+    let _ = press(mut a, terminal.KEY_UP)
+    let _ = a.on_event(terminal.Event.Key { code: terminal.KEY_BACKSPACE, mods: 0, kind: terminal.KEY_PRESS }, "", 80, 24)
+    assert a.input.text() == "a\nb\nc\nd\n1\n\n3"
+    a.s.outbox.clear()
+    let _ = press(mut a, terminal.KEY_ENTER)
+    assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("a\\nb\\nc\\nd\\n1\\n\\n3") && a.box_rows(24) == 1
 }

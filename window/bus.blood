@@ -1,0 +1,228 @@
+/// D-Bus, by which a Linux desktop's programs talk to each other: as much of its protocol as the tray's icon
+/// and the time without input need.
+namespace palscape.window
+
+/// The session's bus, on a connection of our own.
+pub struct Bus { pub line: Socket = Socket {}, priv met: bool = false, priv serial: u32 = 0, pub me: str = "" }
+
+/// What someone on the bus says: a call, an answer (to our message number `re`), an error or a signal.
+pub struct Mail { pub kind: u8, pub silent: bool, pub serial: u32, pub re: u32 = 0, pub path: str = "", pub iface: str = "", pub member: str = "", pub from: str = "", pub sign: str = "", pub body: Vec<u8> = [] }
+
+pub const CALL: u8 = 1
+pub const ANSWER: u8 = 2
+pub const TROUBLE: u8 = 3
+pub const SIGNAL: u8 = 4
+
+// ── writing ─────────────────────────────────────────────────────────────────────────────────
+
+/// Fills up to a multiple of `n`, as each kind of value starts on one.
+pub fn even(mut b: Vec<u8>, n: u64) { while b.len() % n != 0 { b.push(0) } }
+pub fn put_u32(mut b: Vec<u8>, v: u32) { even(mut b, 4); le(mut b, v.to_u64(), 4) }
+pub fn put_i32(mut b: Vec<u8>, v: i32) { put_u32(mut b, v.to_u32()) }
+/// A string, or the path of an object, which looks the same.
+pub fn put_text(mut b: Vec<u8>, t: str) { put_u32(mut b, t.len().to_u32()); put(mut b, t); b.push(0) }
+pub fn put_sign(mut b: Vec<u8>, t: str) { b.push(t.len().to_u8()); put(mut b, t); b.push(0) }
+/// Begins a list of things that each start on a multiple of `n`. `end_list` wants what this answers.
+pub fn begin_list(mut b: Vec<u8>, n: u64) -> (u64, u64) { put_u32(mut b, 0); let at: u64 = b.len(); even(mut b, n); (at, b.len()) }
+pub fn end_list(mut b: Vec<u8>, from: (u64, u64)) {
+    let n: Vec<u8> = []
+    le(mut n, b.len() - from.1, 4)
+    for i in 0..4 { b[from.0 - 4 + i] = n[i] }
+}
+
+// ── reading ─────────────────────────────────────────────────────────────────────────────────
+
+/// Reads values one after another. Past the end, or where there's something else, they're empty.
+pub struct Reader { pub b: Vec<u8>, pub at: u64 = 0 }
+
+pub fn Reader.even(mut r: Reader, n: u64) { while r.at % n != 0 { r.at += 1 } }
+pub fn Reader.done(r: Reader) -> bool { r.at >= r.b.len() }
+pub fn Reader.byte(mut r: Reader) -> u8 { r.at += 1; if r.at <= r.b.len() { r.b[r.at - 1] } else { 0 } }
+pub fn Reader.number(mut r: Reader) -> u32 { r.even(4); r.at += 4; if r.at <= r.b.len() { std.bytes.load_u32_le(r.b, r.at - 4) } else { 0 } }
+pub fn Reader.int(mut r: Reader) -> i32 { r.number().to_i32() }
+pub fn Reader.wide(mut r: Reader) -> u64 { r.even(8); let low: u64 = r.number().to_u64(); low | r.number().to_u64() << 32 }
+fn Reader.words(mut r: Reader, n: u64) -> str {
+    let from: u64 = r.at
+    if n > r.b.len() || from + n + 1 > r.b.len() { r.at = r.b.len() + 1; return "" }
+    r.at = from + n + 1
+    std.text.from_utf8_lossy(r.b[from..from + n])
+}
+pub fn Reader.text(mut r: Reader) -> str { let n: u64 = r.number().to_u64(); r.words(n) }
+pub fn Reader.sign(mut r: Reader) -> str { let n: u64 = r.byte().to_u64(); r.words(n) }
+
+/// Goes past the value whose kind is at `i` in `sign`, which is then after it.
+pub fn Reader.skip(mut r: Reader, sign: str, mut i: u64) {
+    if i >= sign.len() { return }
+    let c: u8 = sign.byte(i)
+    i += 1
+    match c {
+        'y' => { let _ = r.byte() },
+        'n' | 'q' => { r.even(2); r.at += 2 },
+        'b' | 'i' | 'u' | 'h' => { let _ = r.number() },
+        'x' | 't' | 'd' => { let _ = r.wide() },
+        's' | 'o' => { let _ = r.text() },
+        'g' => { let _ = r.sign() },
+        'v' => { let of: str = r.sign(); let at: u64 = 0; r.skip(of, mut at) },
+        'a' => {
+            let n: u64 = r.number().to_u64()
+            if i < sign.len() && (sign.byte(i) == '(' || sign.byte(i) == '{' || sign.byte(i) == 'x' || sign.byte(i) == 't' || sign.byte(i) == 'd') { r.even(8) }
+            r.at += n
+            // Past what it's a list of, without a value for it.
+            let none = Reader { b: [] }
+            none.skip(sign, mut i)
+        },
+        '(' | '{' => {
+            r.even(8)
+            while i < sign.len() && sign.byte(i) != ')' && sign.byte(i) != '}' { r.skip(sign, mut i) }
+            i += 1
+        },
+        _ => (),
+    }
+}
+
+pub fn Mail.reader(m: Mail) -> Reader { Reader { b: m.body.clone() } }
+
+// ── messages ────────────────────────────────────────────────────────────────────────────────
+
+/// The bytes of a message. `to` is who it's for, and `name` an error's name.
+pub fn letter(kind: u8, flags: u8, serial: u32, re: u32, to: str, path: str, iface: str, member: str, name: str, sign: str, body: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push('l'); b.push(kind); b.push(flags); b.push(1)
+    put_u32(mut b, body.len().to_u32())
+    put_u32(mut b, serial)
+    let all = begin_list(mut b, 8)
+    field(mut b, 1, "o", path)
+    field(mut b, 2, "s", iface)
+    field(mut b, 3, "s", member)
+    field(mut b, 4, "s", name)
+    if re != 0 { even(mut b, 8); b.push(5); put_sign(mut b, "u"); put_u32(mut b, re) }
+    field(mut b, 6, "s", to)
+    field(mut b, 8, "g", sign)
+    end_list(mut b, all)
+    even(mut b, 8)
+    for x in body { b.push(x) }
+    b
+}
+
+priv fn field(mut b: Vec<u8>, n: u8, is: str, v: str) {
+    if v.len() == 0 { return }
+    even(mut b, 8)
+    b.push(n)
+    put_sign(mut b, is)
+    if is == "g" { put_sign(mut b, v) } else { put_text(mut b, v) }
+}
+
+/// The first message in `b` and how long it is, or nothing while it isn't all there. A length of 0 is for what isn't one.
+pub fn unletter(b: [u8]) -> Option<(Mail, u64)> {
+    if b.len() < 16 { return .None }
+    let body: u64 = std.bytes.load_u32_le(b, 4).to_u64()
+    let head: u64 = std.bytes.load_u32_le(b, 12).to_u64()
+    let m = Mail { kind: b[1], silent: b[2] & 1 != 0, serial: std.bytes.load_u32_le(b, 8) }
+    if b[0] != 'l' || b[3] != 1 || body > 2000000 || head > 100000 { return .Some((m, 0)) }
+    let from: u64 = 16 + (head + 7) / 8 * 8
+    if b.len() < from + body { return .None }
+    let r = Reader { b: b[0..16 + head].to_vec(), at: 16 }
+    loop {
+        r.even(8)
+        if r.done() { break }
+        let n: u8 = r.byte()
+        let is: str = r.sign()
+        if is == "u" { let v: u32 = r.number(); if n == 5 { m.re = v }; continue }
+        let v: str = if is == "g" { r.sign() } else if is == "s" || is == "o" { r.text() } else { return .Some((m, 0)) }
+        match n { 1 => m.path = v, 2 => m.iface = v, 3 => m.member = v, 7 => m.from = v, 8 => m.sign = v, _ => () }
+    }
+    m.body = b[from..from + body].to_vec()
+    .Some((m, from + body))
+}
+
+// ── the connection ──────────────────────────────────────────────────────────────────────────
+
+/// Where the session's bus is, from DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus,guid=…", and maybe more
+/// after a semicolon.
+pub fn bus_path(address: str) -> str {
+    for one in address.split(";") {
+        if !one.starts_with("unix:") { continue }
+        let rest: str = one[5..].clone()
+        for part in rest.split(",") { if part.starts_with("path=") { return unescaped(part[5..]) } }
+    }
+    ""
+}
+
+/// "%2d" is a "-".
+priv fn unescaped(t: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) == '%' && i + 2 < t.len() { out.push(hex(t.byte(i + 1)) * 16 + hex(t.byte(i + 2))); i += 3 } else { out.push(t.byte(i)); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hex(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 } }
+
+/// Joins the bus. What's asked before it has let us in goes along with that.
+pub fn Bus.open(mut b: Bus) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let run: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let path: str = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+    b.shut()
+    b.serial = 0
+    b.me = ""
+    b.line.open(if path.len() > 0 { path } else if run.len() > 0 { "$run/bus" } else { "" })
+    // It knows who we are from the socket.
+    b.line.put(b"\x00AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
+    let _ = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", [])
+}
+
+pub fn Bus.is_open(b: Bus) -> bool { b.line.is_open() }
+pub fn Bus.shut(mut b: Bus) needs { std.sys.Net } { b.line.shut(); b.met = false }
+pub fn Bus.close(move b: Bus) needs { std.sys.Net } { let Bus { line, .. } = b; line.close() }
+
+priv fn Bus.next(mut b: Bus) -> u32 { b.serial += 1; b.serial }
+
+/// Asks for something without starting the program that would know. The answer has this number as its `re`.
+pub fn Bus.call(mut b: Bus, to: str, path: str, iface: str, member: str, sign: str, body: [u8]) -> u32 {
+    let n: u32 = b.next()
+    b.line.put(letter(CALL, 2, n, 0, to, path, iface, member, "", sign, body))
+    n
+}
+
+pub fn Bus.answer(mut b: Bus, m: Mail, sign: str, body: [u8]) {
+    if !m.silent { let n: u32 = b.next(); b.line.put(letter(ANSWER, 1, n, m.serial, m.from, "", "", "", "", sign, body)) }
+}
+
+pub fn Bus.refuse(mut b: Bus, m: Mail) {
+    if m.silent { return }
+    let why: Vec<u8> = []
+    put_text(mut why, "Not here")
+    let n: u32 = b.next()
+    b.line.put(letter(TROUBLE, 1, n, m.serial, m.from, "", "", "", "org.freedesktop.DBus.Error.UnknownMethod", "s", why))
+}
+
+pub fn Bus.tell(mut b: Bus, path: str, iface: str, member: str, sign: str, body: [u8]) {
+    let n: u32 = b.next()
+    b.line.put(letter(SIGNAL, 1, n, 0, "", path, iface, member, "", sign, body))
+}
+
+/// The next message that has come. Closes the connection when it's no use any more.
+pub fn Bus.mail(mut b: Bus) -> Option<Mail> needs { std.sys.Net } {
+    if !b.is_open() { return .None }
+    let on: bool = b.line.pump()
+    while !b.met {
+        // "DATA", then "OK" and a number, or "REJECTED".
+        let .Some(end) = std.bytes.find_byte_opt(b.line.got, '\n') else { if !on || b.line.got.len() > 4096 { b.shut() }; return .None }
+        let said: str = std.text.from_utf8_lossy(b.line.got.view_range(0, end))
+        b.line.got.consume(end + 1)
+        if said.starts_with("OK") { b.met = true } else if !said.starts_with("DATA") { b.shut(); return .None }
+    }
+    let found: Option<(Mail, u64)> = unletter(b.line.got.view_range(0, b.line.got.len()))
+    match move found {
+        .None => { if !on { b.shut() }; .None },
+        .Some((m, size)) => {
+            if size == 0 { b.shut(); return .None }
+            b.line.got.consume(size)
+            // The answer to Hello is our name.
+            if m.kind == ANSWER && m.re == 1 { let r = m.reader(); b.me = r.text() }
+            .Some(move m)
+        },
+    }
+}

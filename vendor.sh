@@ -4,11 +4,11 @@
 # workspace that uses it (https://github.com/anomalyco/blood/issues/229).
 # It also gets two C libraries for end-to-end encryption, which pq/ builds.
 # Usage: ./vendor.sh [an existing Blood checkout at that release]
-# BLOOD_VERSION picks another release: tools/build-windows.sh needs 0.0.21.
+# BLOOD_VERSION picks another release, to try it.
 set -eu
 cd "$(dirname "$0")"
 src=${1:-}
-version=${BLOOD_VERSION:-0.0.20}
+version=${BLOOD_VERSION:-0.0.22}
 if [ -z "$src" ]; then
     src=$(mktemp -d); src_tmp=$src; trap 'rm -rf "$src"' EXIT
     git -c advice.detachedHead=false clone -q --depth 1 -b "v$version" https://github.com/anomalyco/blood "$src"
@@ -23,31 +23,22 @@ rm -rf pkg/abi/export_tests
 rm -rf pkg/http/h3 pkg/http/tls
 find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
-# Draws on the GPU under WSL, where Blood's `ui` only finds the CPU. It fits 0.0.20 only.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-gpu.patch; fi
-# On Linux each window had its own Vulkan, and NVIDIA's driver can crash the others when one closes.
-# It fits on top of ui-gpu.patch.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-one-instance.patch; fi
-# `ui` has no way to set a window's icon.
-git apply tools/ui-icon.patch
-# On Windows `ui` draws on the lowest-power card, which wastes memory when the display is on another.
-git apply tools/ui-display-gpu.patch
-# `ui` knows about the right mouse button, but Linux and Windows never tell it.
-git apply tools/ui-right-click.patch
-# `ui` picks a field's words with Shift and the arrows only, and doesn't tell the app. This adds the mouse,
-# and tells. The arrow keys work differently in each release.
-git apply tools/ui-select.patch
-git apply "tools/ui-select-keys-$version.patch"
-# Desktops know every window as palscape-blood. On Wayland each had its title for a name, so taskbars
-# didn't group them. Linux only, and it fits on top of ui-icon.patch.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-app-id.patch; fi
-# On Wayland the icon goes to the desktop another way. Linux only, and it fits on top of ui-app-id.patch.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-wayland-icon.patch; fi
-# GNOME leaves title bars on Wayland to each program, and `ui` drew none. Linux only, and it fits on top of
-# ui-wayland-icon.patch.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-title-bar.patch; fi
-# The buddy list hides in the tray when it's closed, but not when the desktop has gone. Linux only.
-if [ "$version" = 0.0.20 ]; then git apply tools/ui-lost.patch; fi
+# What Blood's `ui` and `terminal` don't do, or not for us. Each fits on top of the ones before it.
+patches="
+    ui-gpu           draws on the GPU under WSL, where ui only finds the CPU
+    ui-icon          windows have an icon
+    ui-display-gpu   on Windows, draws on the card the display is on: the lowest-power one wastes memory
+    ui-right-click   Linux and Windows tell of the right mouse button
+    ui-select        the mouse picks a field's words, and the app is told
+    ui-select-keys   and of the ones picked with the keyboard
+    ui-app-id        Linux desktops know every window as palscape-blood, so taskbars group them
+    ui-wayland-icon  the icon on Wayland, where it goes to the desktop another way
+    ui-title-bar     a title bar on Wayland desktops that leave it to the program, as GNOME does
+    ui-lost          tells whether the desktop has gone, for the buddy list that hides in the tray
+    ui-text-box      input methods and screen readers know our own box for writing
+    terminal-ctrl-j  a terminal's Ctrl-J isn't Enter: it starts a new line
+"
+echo "$patches" | while read -r name _; do [ -z "$name" ] || git apply "tools/$name.patch"; done
 
 # ML-KEM and ML-DSA: each release's exact commit, and only the library itself.
 native() {

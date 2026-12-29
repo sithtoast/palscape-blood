@@ -1,0 +1,164 @@
+/// What the system does for us and `ui` has no call for: the tray, how long nobody has touched the computer,
+/// sounds, web pages, and moving our windows.
+namespace palscape.window
+
+pub struct Desk {
+    priv item: TrayItem = TrayItem {}
+    priv idle: Idle = Idle {}
+    /// Up to three sounds at once on Linux.
+    priv one: Voice = Voice {}
+    priv two: Voice = Voice {}
+    priv three: Voice = Voice {}
+    /// Windows plays a sound from here, so it stays until the next one.
+    priv playing: u64 = 0
+    /// The window that looks after the icon on Windows, once it's there, and what it was last told to show.
+    pub window: u64 = 0
+    priv met: bool = false
+    priv told: Option<(i32, str)> = .None
+}
+
+/// `icon` is the program's, in all its sizes, for the tray on Linux.
+pub fn Desk.new(icon: Vec<u8>) -> Desk {
+    let art: Vec<u32> = []
+    for i in 0..icon.len() / 4 { art.push(std.bytes.load_u32_le(icon, i * 4)) }
+    Desk { item: TrayItem { art } }
+}
+
+/// Hears from `tray_tend` which window it made. At the end it's worth waiting for: that window has to be told to go.
+pub fn Desk.meet(mut d: Desk, made: std.sync.Channel<u64>, wait: bool) {
+    if d.met || !(std.os.target() is .Windows) { return }
+    if wait { d.window = made.recv() ?? 0; d.met = true; return }
+    match made.try_recv() { .Ok(w) => { d.window = w; d.met = true }, .Err(_) => () }
+}
+
+/// Takes the icon away and leaves everyone be.
+pub fn Desk.close(move d: Desk) needs { Native, std.sys.Net } {
+    tray_show(d.window, (-1, ""))
+    tray_end(d.window)
+    let Desk { item, idle, one, two, three, .. } = d
+    item.close()
+    idle.close()
+    one.close()
+    two.close()
+    three.close()
+}
+
+/// Takes the icon away, at once.
+pub fn Desk.take_away(mut d: Desk) needs { Native } { tray_show(d.window, (-1, "")) }
+
+/// Milliseconds on a clock that only runs forward.
+priv fn steady() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// Keeps the tray's icon as `look` says and goes on with everything else. Whether there's an icon, and what was picked
+/// (`App.picked`). It wants to be called often, but nothing here waits.
+pub fn Desk.step(mut d: Desk, look: (i32, str)) -> (bool, i32) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if std.os.target() is .Windows {
+        let same: bool = if d.told is .Some(t) { t.0 == look.0 && t.1 == look.1 } else { look.0 < 0 }
+        if d.window != 0 && !same { tray_show(d.window, look); d.told = .Some((look.0, look.1.clone())) }
+        return (tray_shown(d.window), tray_picked(d.window))
+    }
+    let now: u64 = steady()
+    d.idle.step(now.to_i64())
+    d.one.step(now)
+    d.two.step(now)
+    d.three.step(now)
+    let pick: i32 = d.item.step(now, look)
+    (d.item.up, pick)
+}
+
+/// Whether a sound still has to get to the speakers.
+pub fn Desk.sounding(d: Desk) -> bool { !(d.one.over && d.two.over && d.three.over) }
+
+/// How long since anyone touched the keyboard or mouse, in any program, in milliseconds, or -1 when it won't say.
+@overflow(wrap)
+pub fn Desk.quiet_ms(d: Desk) -> i64 needs { Native, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return d.idle.quiet(steady().to_i64()) }
+    let last = WinInput {}
+    // Both wrap around after 49 days, and so does the difference.
+    if Native.last_input(mut last) != 0 { (Native.ticks() - last.time).to_i64() } else { -1 }
+}
+
+/// Plays a WAV file's bytes, without waiting. False when it can't.
+pub fn Desk.play(mut d: Desk, wav: Vec<u8>) -> bool needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if !(std.os.target() is .Windows) {
+        let now: u64 = steady()
+        if d.one.over { d.one.open(wav, now); return !d.one.over }
+        if d.two.over { d.two.open(wav, now); return !d.two.over }
+        if d.three.over { d.three.open(wav, now); return !d.three.over }
+        return false
+    }
+    let next: u64 = Native.memory(0, wav.len())
+    if next == 0 { return false }
+    Native.copy_in(next, wav)
+    // This stops the last one.
+    let _ = Native.play(0, 0, 0)
+    if d.playing != 0 { let _ = Native.free(d.playing) }
+    d.playing = next
+    // From memory, without waiting, and no beep when it can't.
+    Native.play(next, 0, 7) != 0
+}
+
+/// Only web pages: a system would run a program just as well.
+pub fn is_page(link: str) -> bool { let t: str = std.text.ascii_lower_str(link); link.len() <= 8192 && (t.starts_with("http://") || t.starts_with("https://")) }
+
+/// Opens a web page in the browser. False when it can't.
+pub fn browse(link: str) -> bool needs { Native, std.sys.Process } {
+    if !is_page(link) { return false }
+    if std.os.target() is .Windows { return Native.open(0, wide("open"), wide(link), 0, 0, 1) > 32 }
+    // The shell leaves at once and the browser stays, on its own. The last two are WSL's.
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, "for with in xdg-open wslview explorer.exe; do command -v $$with >/dev/null || continue; $$(command -v setsid) $$with \"$$1\" </dev/null >/dev/null 2>&1 & exit 0; done; exit 1")
+    std.sys.arg(mut c, "sh")
+    std.sys.arg(mut c, link)
+    c.stdout = .Null
+    c.stderr = .Null
+    try { std.sys.Process.run_status(c)?.status is .Code { code: 0 } } catch { _ => false }
+}
+
+/// Our window with that title, on Windows, or 0.
+priv fn ours(title: str) -> u64 needs { Native } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let name: Vec<u16> = wide(title)
+    let me: u32 = Native.thread()
+    let w: u64 = 0
+    loop {
+        w = Native.find(0, w, 0, name)
+        if w == 0 || Native.thread_of(w, 0) == me && Native.visible(w) != 0 { break w }
+    }
+}
+
+/// Moves our window with that title sideways, from `was` to `to` points off its place. False when it can't, or when it
+/// fills the screen. Wayland doesn't let a program move its windows, so on Linux the window's contents shake instead.
+pub fn nudge(title: str, was: i32, to: i32) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let w: u64 = ours(title)
+    let r = WinRect {}
+    if w == 0 || Native.zoomed(w) != 0 || Native.iconic(w) != 0 || Native.outer(w, mut r) == 0 { return false }
+    // Each place is rounded, not each step, so it ends up where it began.
+    let dpi: i32 = Native.dpi(w).to_i32()
+    Native.place(w, 0, r.left + dots(to, dpi) - dots(was, dpi), r.top, 0, 0, 0x15) != 0
+}
+
+/// Points as dots, to the nearest.
+pub fn dots(points: i32, dpi: i32) -> i32 { let n: i32 = points.abs() * dpi; let d: i32 = (n + 48) / 96; if points < 0 { -d } else { d } }
+
+/// Whether our window with that title is minimized. A Linux desktop doesn't tell.
+pub fn minimized(title: str) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let w: u64 = ours(title)
+    w != 0 && Native.iconic(w) != 0
+}
+
+/// Brings it in front. On Linux a window that's shown again comes up in front by itself.
+pub fn raise(title: str) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    let w: u64 = ours(title)
+    if w == 0 { return }
+    if Native.iconic(w) != 0 { let _ = Native.show(w, 9) }
+    let _ = Native.front(w)
+}
+
+/// Whether the desktop behind our window (`Runner.window_handle`) has gone, as when you log out. Windows ends a program
+/// itself, or says so to the tray's window.
+pub fn lost(window: u64) -> bool needs { Native } { if std.os.target() is .Linux { Native.is_lost(window) != 0 } else { false } }

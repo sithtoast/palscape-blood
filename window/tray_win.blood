@@ -1,0 +1,205 @@
+/// The tray's icon on Windows. A hidden window looks after it on a thread of its own, so an open menu holds
+/// nothing up. The two sides share what's kept with that window: the status wanted, whether the icon is
+/// there, and what was picked, which waits until the program asks.
+namespace palscape.window
+
+priv const WANTED: i32 = 0
+priv const UP: i32 = 8
+priv const PICKED: i32 = 16
+/// What the tray says when Explorer starts again.
+priv const AGAIN: i32 = 24
+/// What the icon says when you point at it: memory of the window's.
+priv const TIP: i32 = 32
+
+/// Messages to it: something about the icon, another look (with memory for the words, which is its to free), and the end.
+priv const ON_ICON: u32 = 0x8001
+priv const CHANGED: u32 = 0x8002
+priv const END: u32 = 0x8003
+
+/// The words fit in this many letters, the 0 at the end included.
+priv const TIP_ROOM: u64 = 128
+
+/// Makes the window, says which it is, and looks after it until `tray_end`.
+pub fn tray_tend(made: std.sync.Channel<u64>) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    let title: Vec<u16> = wide("PalscapeBloodTray")
+    let name: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in title { name.push_u16_le(c) }
+    let at: u64 = Native.memory(0x40, name.len())
+    Native.copy_in(at, name)
+    let program: u64 = Native.module(0)
+    let _ = Native.register(WinClass { act: Native.heard().raw(), room: 40, program, name: at })
+    // A tool window that's never shown.
+    let window: u64 = Native.create(0x80, title, title, 0x80000000, 0, 0, 0, 0, 0, 0, program, 0)
+    if window != 0 {
+        let _ = Native.set_long(window, WANTED, -1)
+        let _ = Native.set_long(window, AGAIN, Native.message(wide("TaskbarCreated")).to_i64())
+    }
+    let _ = made.try_send(window)
+    if window == 0 { return }
+    let m = WinMessage {}
+    while Native.next(mut m, 0, 0, 0) > 0 {
+        let _ = Native.translate(m)
+        let _ = Native.dispatch(m)
+    }
+}
+
+/// Shows the icon with `look` (`App.tray_look`), or takes it away.
+pub fn tray_show(window: u64, look: (i32, str)) needs { Native } {
+    if !(std.os.target() is .Windows) || window == 0 { return }
+    let _ = Native.set_long(window, WANTED, look.0.to_i64())
+    if look.0 < 0 {
+        // At once: the program may be about to end, and the icon would stay behind.
+        let _ = Native.notify(2, icon_data(window, 0, 0, []))
+        let _ = Native.set_long(window, UP, 0)
+        return
+    }
+    let words: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in tip_of(look.1) { words.push_u16_le(c) }
+    let at: u64 = Native.memory(0x40, TIP_ROOM * 2)
+    if at != 0 { Native.copy_in(at, words) }
+    if Native.post(window, CHANGED, 0, at.to_i64()) == 0 && at != 0 { let _ = Native.free(at) }
+}
+
+/// As much as the icon has room for, and no half letters.
+pub fn tip_of(t: str) -> Vec<u16> {
+    let v: Vec<u16> = wide(t)
+    if v.len() <= TIP_ROOM { return v }
+    let n: u64 = TIP_ROOM - 1
+    if v[n - 1] >= 0xd800 && v[n - 1] < 0xdc00 { n -= 1 }
+    let out: Vec<u16> = v[0..n].to_vec()
+    out.push(0)
+    out
+}
+
+pub fn tray_shown(window: u64) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) || window == 0 { return false }
+    Native.get_long(window, UP) != 0
+}
+
+/// What was picked since the last time, or 0.
+pub fn tray_picked(window: u64) -> i32 needs { Native } {
+    if !(std.os.target() is .Windows) || window == 0 { return 0 }
+    if Native.get_long(window, PICKED) == 0 { return 0 }
+    Native.set_long(window, PICKED, 0).to_i32()
+}
+
+/// Ends the window and its thread, which are held up by nothing but an open menu.
+pub fn tray_end(window: u64) needs { Native } {
+    if !(std.os.target() is .Windows) || window == 0 { return }
+    let _ = Native.post(window, END, 0, 0)
+}
+
+/// NOTIFYICONDATAW, as 32-bit words: 976 bytes, the words to show from the 40th on.
+priv fn icon_data(window: u64, flags: u32, icon: u64, tip: [u32]) -> Vec<u32> {
+    let d: Vec<u32> = std.Vec.filled(244, 0u32)
+    d[0] = 976
+    d[2] = (window & 0xffff_ffff).to_u32()
+    d[3] = (window >> 32).to_u32()
+    d[4] = 1
+    d[5] = flags
+    d[6] = ON_ICON
+    d[8] = (icon & 0xffff_ffff).to_u32()
+    d[9] = (icon >> 32).to_u32()
+    for i in 0..std.num.min(tip.len, TIP_ROOM / 2) { d[10 + i] = tip[i] }
+    d
+}
+
+/// The program's own icon with a dot for the status.
+priv fn icon_for(status: i32) -> u64 needs { Native } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let side: i32 = Native.metric(49)
+    let plain: u64 = Native.load(Native.module(0), 1, 1, side, side, 0)
+    if plain == 0 || side <= 0 { return plain }
+    let pixels: u64 = 0
+    let dc: u64 = Native.canvas(0)
+    let color: u64 = Native.picture(dc, WinBitmap { w: side, h: -side }, 0, mut pixels, 0, 0)
+    let mask: u64 = Native.bitmap(side, side, 1, 1, 0)
+    let out: u64 = 0
+    if dc != 0 && color != 0 && mask != 0 && pixels != 0 {
+        let was: u64 = Native.select(dc, color)
+        let _ = Native.draw(dc, 0, 0, plain, side, side, 0, 0, 3)
+        let _ = Native.drawn()
+        let _ = Native.select(dc, was)
+        let n: u64 = side.to_u64()
+        let px: Vec<u32> = std.Vec.filled(n * n, 0u32)
+        Native.copy_pixels(mut px, pixels, n * n * 4)
+        badge(mut px, n, status)
+        Native.copy_pixels_in(pixels, px, n * n * 4)
+        out = Native.icon(WinIcon { mask, color })
+    }
+    if color != 0 { let _ = Native.drop_object(color) }
+    if mask != 0 { let _ = Native.drop_object(mask) }
+    if dc != 0 { let _ = Native.drop_canvas(dc) }
+    if out == 0 { return plain }
+    let _ = Native.drop_icon(plain)
+    out
+}
+
+/// The icon as it should be now.
+priv fn show_icon(window: u64) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    let status: i32 = Native.get_long(window, WANTED).to_i32()
+    if status < 0 { let _ = Native.notify(2, icon_data(window, 0, 0, [])); let _ = Native.set_long(window, UP, 0); return }
+    let tip: Vec<u32> = std.Vec.filled(TIP_ROOM / 2, 0u32)
+    let at: u64 = Native.get_long(window, TIP).to_u64()
+    if at != 0 { Native.copy_pixels(mut tip, at, TIP_ROOM * 2) }
+    let icon: u64 = icon_for(status)
+    let d: Vec<u32> = icon_data(window, 7, icon, tip)
+    let ok: bool = Native.notify(1, d) != 0 || Native.notify(0, d) != 0
+    if icon != 0 { let _ = Native.drop_icon(icon) }
+    let _ = Native.set_long(window, UP, if ok { 1 } else { 0 })
+    // It may have been told to go meanwhile.
+    if Native.get_long(window, WANTED) < 0 { let _ = Native.notify(2, d); let _ = Native.set_long(window, UP, 0) }
+}
+
+priv fn show_menu(window: u64) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    let m: u64 = Native.menu()
+    if m == 0 { return }
+    let status: i32 = Native.get_long(window, WANTED).to_i32()
+    for (pick, label) in TRAY_MENU {
+        let _ = Native.add(m, if pick == 0 { 0x800 } else if marked(pick, status) { 8 } else { 0 }, pick.to_u64(), wide(label))
+    }
+    let _ = Native.usually(m, 1, 0)
+    let at = WinPoint {}
+    let _ = Native.pointer(mut at)
+    // Otherwise it stays up when you click somewhere else.
+    let _ = Native.front(window)
+    let pick: i32 = Native.pick(m, 0x102 | (if Native.metric(40) != 0 { 8 } else { 0 }), at.x, at.y, 0, window, 0)
+    let _ = Native.post(window, 0, 0, 0)
+    let _ = Native.drop_menu(m)
+    if pick != 0 { let _ = Native.set_long(window, PICKED, pick.to_i64()) }
+}
+
+/// Windows calls this on the window's thread for all that happens to it.
+@target(os: "windows")
+@c_fn("palscape_tray_heard")
+pub fn tray_heard(window: u64, kind: u32, w: u64, l: i64) -> i64 {
+    provide { Native } {
+        match kind {
+            // The left button opens the buddy list and the right one the menu.
+            ON_ICON => {
+                let what: i64 = l & 0xffff
+                if what == 0x202 { let _ = Native.set_long(window, PICKED, 1) }
+                if what == 0x205 { show_menu(window) }
+                return 0
+            },
+            // Windows is signing out, or an installer needs our files. The buddy list would only hide.
+            0x16 => if w != 0 { let _ = Native.set_long(window, PICKED, 5); return 0 },
+            CHANGED => {
+                let old: u64 = Native.set_long(window, TIP, l).to_u64()
+                if old != 0 { let _ = Native.free(old) }
+                show_icon(window)
+                return 0
+            },
+            // A screen with another scale.
+            0x7e => { show_icon(window); return 0 },
+            END => { let _ = Native.destroy(window); return 0 },
+            0x02 => { Native.quit(0); return 0 },
+            _ => (),
+        }
+        if kind >= 0xc000 && kind.to_i64() == Native.get_long(window, AGAIN) { show_icon(window); return 0 }
+        Native.usual(window, kind, w, l)
+    }
+}

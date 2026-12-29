@@ -1,29 +1,28 @@
 diff --git a/pkg/ui/linux/protocols_linux.c b/pkg/ui/linux/protocols_linux.c
-index 151c7b1..e48f27b 100644
+index dc442da..0d48fa7 100644
 --- a/pkg/ui/linux/protocols_linux.c
 +++ b/pkg/ui/linux/protocols_linux.c
-@@ -7,6 +7,8 @@ UI_LINUX_DEP_LIB("wayland-client");
- #include "third_party/xdg-shell-protocol.c"
- #undef WL_PRIVATE
- #include "third_party/xdg-decoration-unstable-v1-protocol.c"
-+#undef WL_PRIVATE
+@@ -13,6 +13,7 @@ UI_LINUX_DEP_LIB("wayland-client");
+ WL_PRIVATE __attribute__((weak)) const struct wl_interface zwp_tablet_tool_v2_interface = {
+     .name = "zwp_tablet_tool_v2", .version = 1,
+ };
 +#include "third_party/xdg-toplevel-icon-v1-protocol.c"
  #if UI_LINUX_HAS_TEXT_INPUT && __has_include("third_party/text-input-unstable-v3-protocol.c")
  #undef WL_PRIVATE
  #include "third_party/text-input-unstable-v3-protocol.c"
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index d6d0b71..e271743 100644
+index 816480d..c1789c4 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -10,6 +10,7 @@
- #if UI_LINUX_HAS_SHELL
+@@ -11,6 +11,7 @@
  #include "third_party/xdg-shell-client-protocol.h"
  #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+ #include "third_party/cursor-shape-v1-client-protocol.h"
 +#include "third_party/xdg-toplevel-icon-v1-client-protocol.h"
  #if UI_LINUX_HAS_TEXT_INPUT
  #include "third_party/text-input-unstable-v3-client-protocol.h"
  #endif
-@@ -130,6 +131,8 @@ typedef struct LinuxShell {
+@@ -144,6 +145,8 @@ typedef struct LinuxShell {
      struct xdg_wm_base   *xdg_base;
      struct zxdg_decoration_manager_v1 *deco_mgr;
      struct zxdg_toplevel_decoration_v1 *deco;
@@ -538,13 +537,13 @@ index 0000000..052a00d
 +};
 +
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index c8997b8..9cd88cc 100644
+index b835815..4a87b00 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -713,6 +713,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
-         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
-     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
+@@ -904,6 +904,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
          s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
+         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
 +    } else if (strcmp(iface, wl_shm_interface.name) == 0 && !s->wl_shm) {
 +        s->wl_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
 +    } else if (strcmp(iface, xdg_toplevel_icon_manager_v1_interface.name) == 0 && !s->icon_mgr) {
@@ -552,8 +551,8 @@ index c8997b8..9cd88cc 100644
  #if UI_LINUX_HAS_TEXT_INPUT
      } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
          s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
-@@ -748,6 +752,68 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
- static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+@@ -966,6 +970,68 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
+ }
  static const struct wl_registry_listener reg_l = { .global = reg_global, .global_remove = reg_remove };
  
 +// Reads the icon in lib/icon.argb beside the program: for each size a width, a height and that many
@@ -618,10 +617,18 @@ index c8997b8..9cd88cc 100644
 +    close(fd);
 +}
 +
- UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
-     wl_clip_release(s);
- #if UI_LINUX_HAS_TEXT_INPUT
-@@ -780,6 +846,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+ static void destroy_toplevel(LinuxShell *s) {
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+@@ -986,6 +1052,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
+     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
+     xdg_toplevel_set_title(s->xdg_top, s->title);
+     xdg_toplevel_set_app_id(s->xdg_top, app_id);
++    wayland_set_icon(s);
+     toplevel_min_size(s);
+     if (s->fullscreen) xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
+     if (s->deco_mgr) {
+@@ -1034,6 +1101,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      s->active_out = 0;
      s->has_active_out = false;
      if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
@@ -630,19 +637,11 @@ index c8997b8..9cd88cc 100644
      if (s->xdg_base) { xdg_wm_base_destroy(s->xdg_base); s->xdg_base = NULL; }
      if (s->wl_comp) { wl_compositor_destroy(s->wl_comp); s->wl_comp = NULL; }
      s->wl_comp_ver = 0u;
-@@ -826,6 +894,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
-     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
-     xdg_toplevel_set_title(s->xdg_top, s->title);
-     xdg_toplevel_set_app_id(s->xdg_top, UI_LINUX_APP_ID);
-+    wayland_set_icon(s);
-     if (s->deco_mgr) {
-         s->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(s->deco_mgr, s->xdg_top);
-         if (s->deco) {
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 1ba2db9..2008e37 100644
+index 304d75b..3e60ca4 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -330,22 +330,12 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
+@@ -365,22 +365,12 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
      return a;
  }
  
@@ -669,7 +668,7 @@ index 1ba2db9..2008e37 100644
      xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, icon, XCB_ATOM_CARDINAL, 32u, (uint32_t)n, words);
  }
  
-@@ -371,7 +361,7 @@ static void x11_set_identity(LinuxShell *s) {
+@@ -406,7 +396,7 @@ static void x11_set_identity(LinuxShell *s) {
      ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1u);
      if (n > 0) {
          exe_path[n] = '\0';

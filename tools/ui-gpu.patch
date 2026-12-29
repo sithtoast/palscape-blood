@@ -1,9 +1,9 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 94da3a0..5e33bd1 100644
+index 7577119..d497480 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -680,7 +680,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
-     } else {
+@@ -851,7 +851,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+         if (!s->no_key) compose_open(s);
          const char *wl = getenv("WAYLAND_DISPLAY");
          const char *x = getenv("DISPLAY");
 -        ok = (wl && wl[0] && open_wayland(s)) || (x && x[0] && open_x11(s));
@@ -12,23 +12,23 @@ index 94da3a0..5e33bd1 100644
      }
      if (!ok) {
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index 8bded55..d60e463 100644
+index aba7165..6346887 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -200,6 +200,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
+@@ -203,6 +203,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
  bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
  uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
  
 +// True when only X11 windows can draw on the GPU: under WSL.
 +bool     ui_linux_prefer_x11(void);
  UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
- void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
- // Every slice is copied inside the call; answers the encode and submit time in microseconds.
+ // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
+ uint32_t ui_gpu_max_dim(const UiGpu *g);
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index 77088bc..f95ba4e 100644
+index f2313a6..ca90f4f 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -35,6 +35,8 @@ UI_LINUX_DEP_LIB("wgpu_native");
+@@ -37,6 +37,8 @@ UI_LINUX_DEP_LIB("wgpu_native");
  #include <time.h>
  #include <webgpu/webgpu.h>
  #include <webgpu/wgpu.h>
@@ -37,8 +37,16 @@ index 77088bc..f95ba4e 100644
  
  // C23 embeds shaders.wgsl.inc as the NUL-terminated ui_shaders_wgsl array.
  #include "shaders_wgsl.h"
-@@ -447,7 +449,77 @@ static bool make_resources(UiGpu *g) {
-     return g->frame_bg && g->quads && g->glyphs && g->clips && g->imgs;
+@@ -91,6 +93,7 @@ struct UiGpu {
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+     WGPUInstance        instance;
++    bool                own_instance; // OpenGL's, which isn't shared
+     WGPUSurface         surface;
+     WGPUAdapter         adapter;
+     WGPUDevice          device;
+@@ -736,7 +739,77 @@ static void release_instance(void) {
+     pthread_mutex_unlock(&g_instance_mu);
  }
  
 -UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -116,10 +124,12 @@ index 77088bc..f95ba4e 100644
      UiGpu *g = calloc(1, sizeof(UiGpu));
      if (!g) return NULL;
      g->width_pt = width_pt > 0 ? width_pt : 1u;
-@@ -458,16 +530,33 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -746,16 +819,35 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
      g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
  
-     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+-    g->instance = acquire_instance();
++    WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
 +    // OpenGL has to know the window's display from the start; Vulkan learns it from the surface.
 +    WGPUInstanceExtras extras = {0};
 +    void *xlib = NULL;
@@ -132,7 +142,8 @@ index 77088bc..f95ba4e 100644
 +        extras.displayHandle.data.xlib.display = xlib;
 +        idesc.nextInChain = &extras.chain;
 +    }
-     g->instance = wgpuCreateInstance(&idesc);
++    g->own_instance = gl;
++    g->instance = gl ? wgpuCreateInstance(&idesc) : acquire_instance();
      if (!g->instance) { free(g); return NULL; }
      if (!g->headless) {
          WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
@@ -150,7 +161,7 @@ index 77088bc..f95ba4e 100644
          } else if (surf->kind == UI_SURFACE_XCB && surf->display && surf->xcb_window != 0u) {
              xcb.connection = surf->display;
              xcb.window = surf->xcb_window;
-@@ -486,7 +575,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -774,7 +866,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      }
  
      WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
@@ -159,15 +170,15 @@ index 77088bc..f95ba4e 100644
      aopts.compatibleSurface = g->surface;
      AdapterWait *aw = calloc(1, sizeof(*aw));
      if (!aw) { ui_gpu_destroy(g); return NULL; }
-@@ -510,6 +599,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -798,6 +890,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      }
      adapter_wait_release(aw);
      if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
 +    if (!adapter_wanted(g->adapter, gl)) { ui_gpu_destroy(g); return NULL; }
  
-     WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
-     ddesc.uncapturedErrorCallbackInfo.callback = on_error;
-@@ -1474,6 +1564,16 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+     // A device allows textures up to 8192 pixels a side unless asked for more.
+     WGPULimits lim = WGPU_LIMITS_INIT;
+@@ -1930,6 +2023,16 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
      return ok;
  }
  
@@ -184,12 +195,21 @@ index 77088bc..f95ba4e 100644
  void ui_gpu_destroy(UiGpu *g) {
      if (!g) return;
      // Let every submitted frame finish before its buffers and textures go away.
-@@ -1519,6 +1619,8 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -1969,13 +2072,16 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->surface) wgpuSurfaceRelease(g->surface);
+     device_lost_release(g->device_lost);
+     g->device_lost = NULL;
+-    if (g->instance) release_instance();
++    if (g->instance && g->own_instance) wgpuInstanceRelease(g->instance);
++    else if (g->instance) release_instance();
+     free(g);
+ }
+ 
+ #else
  #include <errno.h>
- #include <stdio.h>
  
 +bool ui_linux_prefer_x11(void) { return false; }
 +
  UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
      (void)surf; (void)width_pt; (void)height_pt; (void)scale;
-     fprintf(stderr, "ui linux: built without webgpu headers; wgpu renderer unavailable\n");
+     errno = ENOSYS;

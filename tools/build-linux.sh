@@ -6,8 +6,8 @@
 # Usage: tools/build-linux.sh [DIR, "dist" if left out]
 set -eu
 cd "$(dirname "$0")/.."
-BLOOD=0.0.20
-BLOOD_SUM=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
+BLOOD=0.0.22
+BLOOD_SUM=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
 WGPU=29.0.1.1
 WGPU_SUM=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
@@ -19,7 +19,7 @@ get() {
     [ -f "$dir/tools/$1" ] || curl -fL --progress-bar -o "$dir/tools/$1" "$2"
     echo "$3  $dir/tools/$1" | sha256sum -c --quiet
 }
-get blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" $BLOOD_SUM
+get blood-$BLOOD.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" $BLOOD_SUM
 get wgpu.zip "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU/wgpu-linux-x86_64-release.zip" $WGPU_SUM
 for l in MIT APACHE; do
     [ -f "$dir/tools/wgpu-$l.txt" ] || curl -fsSL -o "$dir/tools/wgpu-$l.txt" "https://raw.githubusercontent.com/gfx-rs/wgpu-native/v$WGPU/LICENSE.$l"
@@ -27,14 +27,14 @@ done
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/src" "$tmp/out"
-cp -r core pq terminal window pkg lib workspace.blood "$tmp/src/"
-docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:ro" -e OWNER="$(id -u):$(id -g)" "$IMAGE" sh -euc '
+cp -r core pq terminal window pkg lib tools workspace.blood "$tmp/src/"
+docker run --rm -v "$tmp/src:/src:ro" -v "$tmp/out:/out" -v "$dir/tools:/tools:ro" -e OWNER="$(id -u):$(id -g)" -e BLOOD=$BLOOD "$IMAGE" sh -euc '
     dnf -yq --setopt=install_weak_deps=False --enablerepo=crb install clang lld unzip \
         wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel >/dev/null
     unzip -qo /tools/wgpu.zip "include/*" lib/libwgpu_native.so -d /usr/local
-    mkdir /blood; tar -xzf /tools/blood.tar.gz -C /blood
+    mkdir /blood; tar -xzf /tools/blood-$BLOOD.tar.gz -C /blood
     cp -r /src /build; cd /build
-    export BLOOD_CC=/usr/bin/clang LD_LIBRARY_PATH=/usr/local/lib PATH="/blood:$PATH"
+    export BLOOD_CC=/build/tools/cc BLOOD_TOOLCHAIN_AUTO=0 LD_LIBRARY_PATH=/usr/local/lib PATH="/blood:$PATH"
     blood test core terminal window
     blood build palscape.main -o /out/palscape
     blood build palscape.window.main -o /out/palscape-blood

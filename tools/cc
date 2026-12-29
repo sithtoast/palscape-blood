@@ -1,0 +1,8 @@
+#!/bin/sh
+# Clang for building the Linux window: BLOOD_CC=tools/cc. The program looks for wgpu-native in lib beside
+# it, since that isn't a system library, and Blood doesn't let a package ask for that itself.
+# CLANG names another Clang.
+for a; do
+    case $a in -c|-E|-S|-shared|-r|--version|-v|-print-*|-dM) exec "${CLANG:-clang}" "$@" ;; esac
+done
+exec "${CLANG:-clang}" "$@" '-Wl,-rpath,$ORIGIN/lib'

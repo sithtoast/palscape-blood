@@ -1,0 +1,122 @@
+/// A box for writing more than one line: messages, and what's in "Edit My Profile". note.blood keeps its text,
+/// caret and rows; this draws them and hands on the keys and the pointer.
+namespace palscape.window
+
+/// What typing and pointing in a box do, and what's to do with the clipboard. `pad` is how far in its text is.
+pub fn Note.take(mut n: Note, b: Book, w: Writing, pad: f32) -> Option<Clip> {
+    match w {
+        .Text(t) => n.replace(b, t),
+        .Composing(t, at) => n.compose(b, t, at),
+        .Key(key, mods) => match ui.edit_key(key, mods) {
+            .Copy => return .Some(.Copy),
+            .Cut => return .Some(.Cut),
+            .Paste => return .Some(.Paste),
+            _ => { let _ = n.key(b, key, mods) },
+        },
+        .Press { x, y, clicks, extend } => {
+            n.dragging = true
+            n.point(b, x - pad, y - pad, extend, clicks > 1)
+            if clicks == 2 { n.word() }
+            if clicks > 2 { n.line() }
+        },
+        .Drag { x, y } => n.point(b, x - pad, y - pad, true),
+        .Let => n.dragging = false,
+        .Wheel(dy) => n.scroll(if dy > 0.0 { 1 } else { -1 }),
+        .Focus(on) => { n.writing = on; if !on && n.mark.len() > 0 { n.compose(b, "", 0) } },
+        .Start => (),
+    }
+    .None
+}
+
+/// Whether a box wants a key. The rest are the window's: Tab, Escape, and letters, which come again as text.
+/// Where Enter sends, Shift and Enter start a new line.
+pub fn wants(key: ui.KeyIn, mods: ui.Mods, sends: bool) -> bool {
+    if !(ui.edit_key(key, mods) is .Pass) { return true }
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    match key {
+        ui.KeyIn.Enter => !sends || mods.shift,
+        ui.KeyIn.Space | ui.KeyIn.Up | ui.KeyIn.Down => true,
+        ui.KeyIn.PageUp | ui.KeyIn.PageDown => !sends,
+        _ => false,
+    }
+}
+
+/// The box, as tall as the rows it shows. `talk` is the conversation it's for, if it isn't the profile's.
+pub fn writing_box(a: App, p: Pen, key: str, n: Note, hint: str, color: u32, look: ui.StyleId, pad: f32, talk: Option<u64>, mut v: ui.View<Msg>) {
+    let faint = v.style(type_style(n.size, REGULAR, hue(p.look.faint)))
+    let text: str = n.shown()
+    let (dragging, scrolls): (bool, bool) = (n.dragging, n.rows.len() > n.tall)
+    let sends: bool = talk is .Some(_)
+    v.col(key, ui.Box { h: .Fixed(n.row_h * n.tall.to_f32() + pad * 2.0), pad: ui.Insets.all(pad), style: look }) { mut v =>
+        for r in n.top..std.num.min(n.top + n.tall, n.rows.len()) {
+            v.row_ix(r, ui.Box { h: .Fixed(n.row_h), align: .Center }) { mut v =>
+                written(a, p, n, text, r, color, mut v)
+                if text.len() == 0 { v.text("hint", hint, faint) }
+            }
+        }
+    }
+    v.on_input() { move i => match i.kind {
+        .Down { button, clicks } => if button == ui.Button.Left { .Send(to_box(talk, .Press { x: i.x, y: i.y, clicks, extend: i.mods.shift })) } else { .Pass },
+        .Move => if dragging { .Send(to_box(talk, .Drag { x: i.x, y: i.y })) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(to_box(talk, .Let)),
+        .Wheel { dy, .. } => if scrolls { .Send(to_box(talk, .Wheel(dy))) } else { .Pass },
+        .Key { key, .. } => if wants(key, i.mods, sends) { .Send(to_box(talk, .Key(key, i.mods))) } else { .Pass },
+        .Text { text } => .Send(to_box(talk, .Text(text))),
+        .Composing { text, caret } => .Send(to_box(talk, .Composing(text, caret))),
+        .Focus => .Send(to_box(talk, .Focus(true))),
+        .Blur => .Send(to_box(talk, .Focus(false))),
+        _ => .Pass,
+    } }
+    let at: u64 = n.caret_at()
+    let r: u64 = n.row_of(at)
+    let down: f32 = if r > n.top { (r - n.top).to_f32() * n.row_h } else { 0.0 }
+    v.text_box_of(hint, text, .Some(ui.Rect.new(pad + n.width(a.book, n.rows[r].from, std.num.min(at, n.rows[r].to)), pad + down, 1.5, n.row_h)))
+}
+
+priv fn to_box(talk: Option<u64>, move w: Writing) -> Msg { if talk is .Some(id) { .Type(id, w) } else { .Write(w) } }
+
+/// One row, with the caret and whatever is picked or still being composed.
+priv fn written(a: App, p: Pen, n: Note, text: str, r: u64, color: u32, mut v: ui.View<Msg>) {
+    let s: Span = n.rows[r]
+    let high: f32 = n.row_h
+    let composing: bool = n.mark.len() > 0
+    let ink = v.style(type_style(n.size, REGULAR, hue(color)))
+    let picked = v.style(ui.Style { bg: .Some(sheer(if composing { p.look.muted } else { BLUE }, if composing { 0.2 } else { 0.35 })) })
+    let bar = v.style(ui.Style { bg: .Some(hue(p.look.ink)) })
+    let at: u64 = n.caret_at()
+    let here: bool = n.writing && n.row_of(at) == r
+    let (lo, hi): (u64, u64) = if composing { (n.from(), n.from() + n.mark.len()) } else { (n.from(), n.to()) }
+    let cuts: Vec<u64> = [s.from, std.num.min(std.num.max(lo, s.from), s.to), std.num.min(std.num.max(hi, s.from), s.to), s.to]
+    if here { cuts.push(std.num.min(at, s.to)) }
+    cuts.sort()
+    let drawn: bool = !here
+    for i in 0..cuts.len() {
+        // The caret takes no room, so the letters stay put.
+        if !drawn && cuts[i] >= std.num.min(at, s.to) {
+            v.stack("caret", ui.Box { w: .Fixed(0.0), h: .Fixed(high) }) { mut v => v.rect("bar", ui.Box { w: .Fixed(1.5), h: .Fixed(high), style: bar }) }
+            drawn = true
+        }
+        if i + 1 == cuts.len() || cuts[i + 1] == cuts[i] { continue }
+        let (x, y): (u64, u64) = (cuts[i], cuts[i + 1])
+        v.row_ix(i, if x >= lo && y <= hi { ui.Box { w: .Hug, h: .Fixed(high), align: .Center, style: picked } } else { ui.Box { w: .Hug, h: .Fixed(high), align: .Center } }) { mut v => stretch(a, p, mut v, text[x..y], n.size, ink) }
+    }
+    // A picked new line shows as a sliver.
+    if lo <= s.to && hi > s.to { v.rect("end", ui.Box { w: .Fixed(4.0), h: .Fixed(high), style: picked }) }
+}
+
+/// Text just as it's written. Text at a row's edge drops its spaces, so those are gaps.
+priv fn stretch(a: App, p: Pen, mut v: ui.View<Msg>, text: str, size: f32, ink: ui.StyleId) {
+    let parts: Vec<Piece> = pieces(a.book, text)
+    let space: f32 = width_of(" ", size, REGULAR)
+    for i in 0..parts.len() {
+        if parts[i].emoji { v.stack_at("e", i, ui.Box.hug()) { mut v => emoji(a, p, mut v, "i", parts[i].text, emoji_side(size)) }; continue }
+        let t: str = parts[i].text.clone()
+        let before: u64 = 0
+        while before < t.len() && t.byte(before) == ' ' { before += 1 }
+        let end: u64 = t.len()
+        while end > before && t.byte(end - 1) == ' ' { end -= 1 }
+        if before > 0 { v.stack_at("a", i, ui.Box { w: .Fixed(space * before.to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
+        if end > before { v.stack_at("t", i, ui.Box.hug()) { mut v => v.text("t", t[before..end], ink) } }
+        if t.len() > end { v.stack_at("b", i, ui.Box { w: .Fixed(space * (t.len() - end).to_f32()), h: .Fixed(1.0) }) { mut v => v.space() } }
+    }
+}
