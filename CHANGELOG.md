@@ -9,6 +9,15 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.15.1] - 2027-01-01
+
+### Added
+- **More ways back to a hidden buddy list** (window). Windows 11 keeps new tray icons behind the ^ arrow by the clock,
+  so the list seemed gone once you closed it. On Windows, right-click Palscape Blood on the taskbar and choose Show
+  Buddy List, or start Palscape Blood again. On Linux too, Show Buddy List is in a conversation's ⋯ menu while the list
+  is hidden.
+- **A notice that says where the buddy list went** (window, Windows), the first time it hides.
+
 ## [0.15.0] - 2026-12-29
 
 ### Added

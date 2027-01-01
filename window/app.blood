@@ -48,8 +48,8 @@ pub enum Msg {
     PutOn(str), TakeOff(u64), Spot(u64, u64), TakeOffer(u64, bool),
     /// "Password and Sign-In", and the reminder that there's no recovery code.
     Account(bool), Blank(Blank, ui.FieldChange), Guard(Guarding), PutOff,
-    /// Puts the buddy list away in the tray, has one or not, and what closing the buddy list does.
-    Tuck, UseTray(bool), ShutMain,
+    /// Puts the buddy list away in the tray, gets it back, has a tray or not, and what closing the buddy list does.
+    Tuck, Untuck, UseTray(bool), ShutMain,
     Focus(Win), Quit,
 }
 

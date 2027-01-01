@@ -133,6 +133,26 @@ pub shareable extern service Native {
     @target(os: "windows")
     fn notify(what: u32, @ptr data: [u32]) -> i32 = "Shell_NotifyIconW";
 
+    /// COM, for the taskbar's menu (jump.blood). `invoke` calls a function in an object's table.
+    @target(os: "windows")
+    fn com_start(zero: u64, how: u32) -> i32 = "CoInitializeEx";
+    @target(os: "windows")
+    fn com_end() = "CoUninitialize";
+    @target(os: "windows")
+    fn make(class: u64, outer: u64, where_from: u32, face: u64, mut out: u64) -> i32 = "CoCreateInstance";
+    @target(os: "windows")
+    fn invoke(thing: u64, place: u64, how: u32, answers: u16, count: u32, types: u64, args: u64, answer: u64) -> i32 = "DispCallFunc";
+    @target(os: "windows")
+    fn owner(window: u64, mut process: u32) -> u32 = "GetWindowThreadProcessId";
+    @target(os: "windows")
+    fn process(rights: u32, inherit: i32, id: u32) -> u64 = "OpenProcess";
+    @target(os: "windows")
+    fn program(process: u64, flags: u32, @ptr mut path: [u16], mut size: u32) -> i32 = "QueryFullProcessImageNameW";
+    @target(os: "windows")
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    fn let_front(process: u32) -> i32 = "AllowSetForegroundWindow";
+
     @target(os: "windows")
     fn menu() -> u64 = "CreatePopupMenu";
     @target(os: "windows")

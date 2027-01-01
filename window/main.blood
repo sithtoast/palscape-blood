@@ -10,6 +10,7 @@ pub struct Cli {
     @cli.Command(last_wins: true, default: "", value_name: "PEM", help: "trust this certificate instead of the system's") cert: str,
     @cli.Command(help: "no encryption, for a local server started with --insecure") insecure: bool,
     @cli.Command(help: "start in dark mode") dark: bool,
+    @cli.Command(help: "bring up the buddy list of a copy that's running, on Windows") show: bool,
 }
 
 /// A connection being made, and the `App.turn` it's for.
@@ -303,6 +304,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Info(_) => (),
         },
         .Tuck => { a.menu = false; if a.tray_up { a.tucked = true } },
+        .Untuck => { a.tucked = false; a.raise = true },
         .UseTray(want) => { a.menu = false; a.kept.tray = want },
         // Only when it can come back from there.
         .ShutMain => if a.s.online && a.tray_up && a.kept.tray { a.tucked = true } else { cmds.quit() },
@@ -468,6 +470,8 @@ priv fn tray(mut r: ui.app.Runner<Win, Msg>, mut a: App, mut d: Desk) -> bool ne
     if pick != 0 { let msg: Msg = a.picked(pick); let _ = r.send(mut a, .Main, msg, on) }
     // It mustn't be left where nobody can get at it.
     if a.tucked && (!up || !a.s.online) { a.tucked = false; a.raise = true }
+    d.hide(a.tucked)
+    if a.tucked && !a.kept.hinted && d.hint() { a.kept.hinted = true }
     changed || pick != 0 || was != a.tucked
 }
 
@@ -679,6 +683,8 @@ pub fn main() -> u8 {
         let saved: pal.Settings = pal.load_settings()
         // What the command line says is for this time only.
         let told: bool = c.name.len() > 0 || c.host != "palscape.chat" || c.port != 5190 || c.insecure || c.cert.len() > 0
+        // Started again, it brings back a buddy list that's hidden. The next start makes another copy.
+        if (c.show || !told) && bring_up(c.show) { return 0 }
         let place: str = if c.port == 5190 { c.host.clone() } else { "${c.host}:${c.port}" }
         let known: bool = !told && saved.server.len() > 0
         let a = App.new(if known { saved.name.clone() } else { c.name.clone() }, if known { saved.server.clone() } else { place }, if known { saved.encrypt } else { !c.insecure }, c.dark || saved.dark, zone, move book)
@@ -729,7 +735,7 @@ pub fn main() -> u8 {
         // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
         scope {
         let looker = fork { pal.look_for_updates(looks, answers) }
-        let tender = fork { tray_tend(hidden) }
+        let tender = fork { tray_tend(hidden, true) }
         let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
             r.set_idle_wait_ms(if soon || desk.sounding() || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {

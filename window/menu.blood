@@ -16,6 +16,16 @@ pub struct Item { text: str, on: bool = true, msg: Msg, tint: Option<str> = .Non
 /// How wide menus are.
 const MENU_W: f32 = 196.0
 
+/// A menu's choices. While the buddy list is hidden, those in a conversation can bring it back.
+pub fn choices(a: App, of: Subject) -> Vec<Item> {
+    let out: Vec<Item> = items(a, of)
+    if a.tucked && of is .Person(_) | .Chat(_) | .Room(_) | .Guest(_, _) {
+        if out.len() > 0 { out.push(Item { text: "", msg: Msg.Never }) }
+        out.push(Item { text: "Show Buddy List", msg: Msg.Untuck })
+    }
+    out
+}
+
 pub fn items(a: App, of: Subject) -> Vec<Item> {
     let line = Item { text: "", msg: Msg.Never }
     match of {
@@ -156,7 +166,7 @@ pub fn popup(a: App, p: Pen, up: Popup, mut v: ui.View<Msg>) {
         bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 6.0
         shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3
     })
-    let all: Vec<Item> = items(a, up.of)
+    let all: Vec<Item> = choices(a, up.of)
     let tall: f32 = 10.0
     for it in all { tall += if it.text.len() > 0 { 22.0 } else { 11.0 } }
     // All of it stays in the window. The countries stay under their button, and scroll.

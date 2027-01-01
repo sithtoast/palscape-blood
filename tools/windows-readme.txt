@@ -13,6 +13,10 @@ Your keys are in %APPDATA%\Palscape Blood\Keys, protected so that only your Wind
 them. Signing on adds this computer to your account's devices. Remove This Computer, in the menu under
 your name, takes it off again. If you tick Save password, that's kept with your keys.
 
+Closing the buddy list puts it in the tray. Windows 11 keeps new icons there behind the ^ arrow by the
+clock. To get the list back, click its icon, or right-click Palscape Blood on the taskbar and choose
+Show Buddy List, or open Palscape Blood again.
+
 To fill in your name, make a shortcut and add this after the path in Target:
    --name YourName
 

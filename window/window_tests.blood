@@ -621,6 +621,21 @@ test "closing the buddy list puts it in the tray only when it can come back from
     assert !a.tucked
 }
 
+test "a conversation's menu brings a hidden buddy list back" {
+    let a = online()
+    let cmds = ui.Cmds.new<Msg>()
+    a.tray_up = true
+    assert !choices(a, .Person("amy")).view_of().any(|i| i.text == "Show Buddy List")
+    on(mut a, .ShutMain, mut cmds)
+    for of in [Subject.Person("amy"), Subject.Person("n00b")] {
+        let all = choices(a, of)
+        assert all[all.len() - 1].text == "Show Buddy List" && all[all.len() - 1].msg is .Untuck
+    }
+    assert !choices(a, .Sounds).view_of().any(|i| i.text == "Show Buddy List")
+    on(mut a, .Untuck, mut cmds)
+    assert !a.tucked && a.raise
+}
+
 test "the tray shows how you are and what's unread" {
     let a = online()
     assert a.tray_look().0 == 0 && a.tray_look().1 == "Palscape Blood: n00b (Available)"

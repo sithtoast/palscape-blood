@@ -99,6 +99,10 @@ Enter sends, and Shift-Enter starts a new line. A terminal has to tell the two a
 too. Closing an IM or a group chat keeps its conversation, and closing a room leaves it. Closing the buddy list
 puts it in the tray, where there is one; Quit is in the tray icon's menu and in the one under your name.
 
+Windows 11 keeps new tray icons behind the **^** arrow by the clock; drag ours out to keep it in view. The buddy list
+also comes back with Show Buddy List, when you right-click Palscape Blood on the taskbar or in the ⋯ menu of a
+conversation, and when you start Palscape Blood again. On Linux it's the icon or the ⋯ menu.
+
 Your name, and in the window the server, dark mode and sounds, are remembered for next time, unless the command
 line named them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
 Windows. Your password is only kept if you [ask for that](#your-account).
@@ -182,7 +186,7 @@ is Blood's own, which its authors say isn't for production.
 | `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`) and TCP and TLS (`net`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, asking for passwords (`ask`), and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over its own sockets (`socket`, `bus`), and on Windows they call it directly (`win`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), the taskbar's menu on Windows (`jump`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over its own sockets (`socket`, `bus`), and on Windows they call it directly (`win`) |
 
 ## Not here
 

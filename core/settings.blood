@@ -17,6 +17,8 @@ pub struct Settings {
     @std.Json(rename: "signOnAtLaunch") auto: bool = false,
     /// Whether the buddy list goes to the tray when it's closed or minimized.
     tray: bool = true,
+    /// Whether we've said where it goes.
+    @std.Json(rename: "trayExplained") hinted: bool = false,
     /// Whether to look for new versions, and the one not to mention again.
     @std.Json(rename: "checkForUpdates") updates: bool = true,
     @std.Json(rename: "skipVersion") skip: str = "",

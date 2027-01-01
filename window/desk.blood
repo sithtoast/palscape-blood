@@ -15,6 +15,7 @@ pub struct Desk {
     pub window: u64 = 0
     priv met: bool = false
     priv told: Option<(i32, str)> = .None
+    priv hides: bool = false
 }
 
 /// `icon` is the program's, in all its sizes, for the tray on Linux.
@@ -42,6 +43,12 @@ pub fn Desk.close(move d: Desk) needs { Native, std.sys.Net } {
     two.close()
     three.close()
 }
+
+/// Says where the buddy list went. False when it can't, as on Linux, where the icon is in plain sight.
+pub fn Desk.hint(d: Desk) -> bool needs { Native } { tray_hint(d.window) }
+
+/// Notes whether the buddy list is hidden.
+pub fn Desk.hide(mut d: Desk, is: bool) needs { Native } { if d.window != 0 && is != d.hides { tray_hide(d.window, is); d.hides = is } }
 
 /// Takes the icon away, at once.
 pub fn Desk.take_away(mut d: Desk) needs { Native } { tray_show(d.window, (-1, "")) }

@@ -1,0 +1,163 @@
+/// "Show Buddy List" in the menu Windows opens when you right-click the program on the taskbar, and how a copy of the
+/// program that's started from there, or again while the buddy list is hidden, brings up the one that's running.
+namespace palscape.window
+
+/// A GUID as Windows has it in memory, from the way it's written.
+pub fn guid(t: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let high: Option<u8> = .None
+    for c in t.chars() {
+        let d: u32 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { continue }
+        match high { .Some(h) => { b.push((h << 4) | d.to_u8()); high = .None }, .None => high = .Some(d.to_u8()) }
+    }
+    if b.len() != 16 { return b }
+    // The first three numbers have their lowest byte first.
+    [b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]
+}
+
+/// Memory Windows reads and writes while we ask it for something.
+pub struct Held { all: Vec<u64> = [] }
+
+pub fn Held.put(mut h: Held, bytes: [u8]) -> u64 needs { Native } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let at: u64 = Native.memory(0x40, bytes.len + 8)
+    if at != 0 { Native.copy_in(at, bytes); h.all.push(at) }
+    at
+}
+
+pub fn Held.text(mut h: Held, t: str) -> u64 needs { Native } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in wide(t) { b.push_u16_le(c) }
+    h.put(b)
+}
+
+pub fn Held.drop(mut h: Held) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    for at in h.all { let _ = Native.free(at) }
+    h.all = []
+}
+
+/// The 64 bits at an address Windows wrote to.
+priv fn at_address(at: u64) -> u64 needs { Native } {
+    if !(std.os.target() is .Windows) || at == 0 { return 0 }
+    let two: Vec<u32> = [0, 0]
+    Native.copy_pixels(mut two, at, 8)
+    two[0].to_u64() | two[1].to_u64() << 32
+}
+
+/// Calls one of a COM object's functions, by its place in the object's table. Every argument is a number or an
+/// address. Below 0 it failed.
+pub fn com(thing: u64, which: u64, args: [u64]) -> i32 needs { Native } {
+    if !(std.os.target() is .Windows) || thing == 0 { return -1 }
+    let n: u64 = args.len
+    // Each argument as a VARIANT with a 64-bit number, then their addresses, their types, and room for the answer.
+    let room: u64 = n * 34 + 32
+    let at: u64 = Native.memory(0x40, room)
+    if at == 0 { return -1 }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for a in args { b.push_u64_le(20); b.push_u64_le(a); b.push_u64_le(0) }
+    for i in 0..n { b.push_u64_le(at + i * 24) }
+    for _ in 0..n { b.push_u16_le(20) }
+    Native.copy_in(at, b)
+    let answer: u64 = at + (n * 34 + 7) / 8 * 8
+    let asked: i32 = Native.invoke(thing, which * 8, 4, 3, n.to_u32(), at + n * 32, at + n * 24, answer)
+    let said: i32 = if asked < 0 { asked } else { (at_address(answer + 8) & 0xffff_ffff).to_u32().to_i32() }
+    let _ = Native.free(at)
+    said
+}
+
+/// A COM object of `class`, seen as `face`, or 0.
+pub fn com_new(mut h: Held, class: str, face: str) -> u64 needs { Native } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let out: u64 = 0
+    if Native.make(h.put(guid(class)), 0, 1, h.put(guid(face)), mut out) < 0 { return 0 }
+    out
+}
+
+pub fn com_drop(thing: u64) needs { Native } { if thing != 0 { let _ = com(thing, 2, []) } }
+
+pub const SHELL_LINK: str = "00021401-0000-0000-c000-000000000046"
+pub const A_LINK: str = "000214f9-0000-0000-c000-000000000046"
+pub const COLLECTION: str = "2d3468c1-36a7-43b6-ac24-d3f02fd9607a"
+pub const A_COLLECTION: str = "5632b1a4-e38a-400a-928a-d4cd63230295"
+priv const AN_ARRAY: str = "92ca9dcd-5622-4bba-a805-5e9f541bd8c9"
+priv const DESTINATIONS: str = "77f10cf0-3db5-4966-b520-b7c54fd35ed6"
+priv const A_DESTINATIONS: str = "6332debf-87b5-4670-90c0-5e57b408a49e"
+priv const PROPERTIES: str = "886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"
+/// What a property with a title is called: this, then the number 2.
+priv const TITLES: str = "f29f85e0-4ff9-1068-ab91-08002b27b3d9"
+
+/// A shortcut to `program --show` with that title, or 0.
+pub fn show_link(mut h: Held, program: str, title: str) -> u64 needs { Native } {
+    let link: u64 = com_new(mut h, SHELL_LINK, A_LINK)
+    if link == 0 { return 0 }
+    let path: u64 = h.text(program)
+    let good: bool = com(link, 20, [path]) >= 0 && com(link, 11, [h.text("--show")]) >= 0 && com(link, 17, [path, 0]) >= 0
+    // Without a title Windows leaves it out of the menu.
+    let seen: u64 = h.put(std.Vec.filled(8, 0u8))
+    if good && com(link, 0, [h.put(guid(PROPERTIES)), seen]) >= 0 {
+        let about: u64 = at_address(seen)
+        let key: Vec<u8> = guid(TITLES)
+        for b in [2u8, 0, 0, 0] { key.push(b) }
+        let value: std.bytes.Bytes = std.bytes.Bytes.new()
+        value.push_u64_le(31)
+        value.push_u64_le(h.text(title))
+        value.push_u64_le(0)
+        let done: bool = com(about, 6, [h.put(key), h.put(value)]) >= 0 && com(about, 7, []) >= 0
+        com_drop(about)
+        if done { return link }
+    }
+    com_drop(link)
+    0
+}
+
+/// Puts it in the taskbar's menu, where it stays. For a thread that has called `Native.com_start`.
+pub fn jump_list(program: str) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) || program.len() == 0 { return false }
+    let h = Held {}
+    let list: u64 = com_new(mut h, DESTINATIONS, A_DESTINATIONS)
+    let all: u64 = com_new(mut h, COLLECTION, A_COLLECTION)
+    let link: u64 = show_link(mut h, program, "Show Buddy List")
+    let (slots, gone): (u64, u64) = (h.put(std.Vec.filled(8, 0u8)), h.put(std.Vec.filled(8, 0u8)))
+    let good: bool = list != 0 && all != 0 && link != 0 && com(all, 5, [link]) >= 0 && com(list, 4, [slots, h.put(guid(AN_ARRAY)), gone]) >= 0
+    let done: bool = good && com(list, 7, [all]) >= 0 && com(list, 8, []) >= 0
+    for thing in [at_address(gone), link, all, list] { com_drop(thing) }
+    h.drop()
+    done
+}
+
+/// The program a process runs, or "" when Windows won't say. 0 is this one.
+pub fn program_of(process: u32) -> str needs { Native } {
+    if !(std.os.target() is .Windows) { return "" }
+    let it: u64 = if process == 0 { 0xffff_ffff_ffff_ffff } else { Native.process(0x1000, 0, process) }
+    if it == 0 { return "" }
+    let path: Vec<u16> = std.Vec.filled(1024, 0u16)
+    let n: u32 = 1024
+    let ok: bool = Native.program(it, 0, mut path, mut n) != 0
+    if process != 0 { let _ = Native.close(it) }
+    if !ok { return "" }
+    try { std.sys.utf16_slice_to_utf8(path[0..n.to_u64()])? } catch { std.sys.Utf16Invalid { .. } => "" }
+}
+
+/// Brings up the buddy list of a copy of this same program that's running: one that hides it, or else, with `any`,
+/// any. False when there's none.
+pub fn bring_up(any: bool) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let me: str = program_of(0)
+    let (found, whose): (u64, u32) = (0, 0)
+    let w: u64 = 0
+    loop {
+        w = Native.find(0, w, 0, wide("PalscapeBloodTray"))
+        if w == 0 { break }
+        let p: u32 = 0
+        let _ = Native.owner(w, mut p)
+        if p == 0 || me.len() == 0 || program_of(p) != me { continue }
+        let hides: bool = tray_hides(w)
+        if hides || any && found == 0 { found = w; whose = p }
+        if hides { break }
+    }
+    if found == 0 { return false }
+    // We were started by a click, so we may come in front, and can let it do so instead.
+    let _ = Native.let_front(whose)
+    tray_ask(found)
+}

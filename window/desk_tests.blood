@@ -171,14 +171,64 @@ test "Windows says how long nobody has touched it, plays a sound, and has a wind
             assert d.play(wav) == one
             let made: std.sync.Channel<u64> = std.sync.Channel.new(1)
             scope {
-                let t = fork { tray_tend(made) }
+                let t = fork { tray_tend(made, false) }
                 d.meet(made, true)
                 assert d.window != 0 && !tray_shown(d.window) && tray_picked(d.window) == 0
+                assert !tray_hides(d.window) && !d.hint()
+                d.hide(true)
+                assert tray_hides(d.window)
+                // No other copy of this program has one, and ours is asked as a click on the icon asks.
+                assert bring_up(false)
+                for _ in 0..200 { if Native.get_long(d.window, 16) != 0 { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+                assert tray_picked(d.window) == 1
                 assert ours("no such window") == 0 && !minimized("no such window") && !nudge("no such window", 0, 5)
                 d.close()
                 std.tasks.Task.join_ok(move t)
             }
             std.sync.Channel.release(move made)
+        }
+    }
+}
+
+test "a GUID is as Windows has it in memory" {
+    assert guid("00021401-0000-0000-c000-000000000046") == [1, 20, 2, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46]
+    assert guid("77f10cf0-3db5-4966-b520-b7c54fd35ed6") == [0xf0, 0x0c, 0xf1, 0x77, 0xb5, 0x3d, 0x66, 0x49, 0xb5, 0x20, 0xb7, 0xc5, 0x4f, 0xd3, 0x5e, 0xd6]
+}
+
+test "the notice about the tray fits" {
+    assert wide(HINT_TEXT).len() <= 256
+    let d: Vec<u32> = [0, 0, 0, 0]
+    letters_in(mut d, 1, "abc")
+    assert d == [0, 0x0062_0061, 0x63, 0]
+}
+
+test "the taskbar's shortcut says what it should, in Windows' own hands" {
+    if std.os.target() is .Windows {
+        provide { Native } {
+            assert program_of(0).len() > 4
+            assert Native.com_start(0, 6) >= 0
+            let h = Held {}
+            let all: u64 = com_new(mut h, COLLECTION, A_COLLECTION)
+            let link: u64 = show_link(mut h, program_of(0), "Show Buddy List")
+            assert all != 0 && link != 0 && com(all, 5, [link]) >= 0
+            let count: u64 = h.put([0, 0, 0, 0])
+            assert com(all, 3, [count]) >= 0
+            let n: Vec<u32> = [0]
+            Native.copy_pixels(mut n, count, 4)
+            assert n[0] == 1
+            let words: u64 = h.put(std.Vec.filled(64, 0u8))
+            assert com(link, 10, [words, 32]) >= 0
+            let said: Vec<u32> = [0, 0, 0, 0]
+            Native.copy_pixels(mut said, words, 16)
+            let want: Vec<u32> = [0, 0, 0, 0]
+            letters_in(mut want, 0, "--show")
+            assert said == want
+            // There's nothing there to call.
+            assert com(0, 3, [count]) < 0 && com_new(mut h, A_LINK, A_LINK) == 0
+            com_drop(link)
+            com_drop(all)
+            h.drop()
+            Native.com_end()
         }
     }
 }
