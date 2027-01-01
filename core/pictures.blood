@@ -550,22 +550,26 @@ fn album_dropped(mut s: State) {
 
 // ── saving, and /picture ────────────────────────────────────────────────────────────────────
 
-/// Where downloads go: what the desktop says, or the usual folder, or home.
-priv fn downloads() -> str needs { std.sys.Env, std.sys.Fs } {
+/// Where documents go, for the chat logs.
+pub fn documents() -> str needs { std.sys.Env, std.sys.Fs } { user_dir("DOCUMENTS", "Documents") }
+
+/// One of the folders everyone has: where the desktop says it is, or the usual one, or home.
+priv fn user_dir(which: str, usual: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let home: str = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? "."
     let conf: str = "${std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"}/user-dirs.dirs"
     let said: Vec<u8> = try { std.sys.Fs.read(conf)? } catch { _ => [] }
     for line in std.text.from_utf8_lossy(said[..]).split("\n") {
-        if !line.starts_with("XDG_DOWNLOAD_DIR=\"") { continue }
-        let dir: str = line[18..].clone().replace("\"", "").replace("$$HOME", home)
+        let key: str = "XDG_${which}_DIR=\""
+        if !line.starts_with(key) { continue }
+        let dir: str = line[key.len()..].clone().replace("\"", "").replace("$$HOME", home)
         if is_folder(dir) { return dir }
     }
-    if is_folder("$home/Downloads") { "$home/Downloads" } else { home }
+    if is_folder("$home/$usual") { "$home/$usual" } else { home }
 }
 
 /// Saves a picture's own bytes among the downloads, and gives where. Nothing if it couldn't.
 pub fn save_picture(bytes: [u8], ext: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let dir: str = downloads()
+    let dir: str = user_dir("DOWNLOAD", "Downloads")
     for n in 1..1000 {
         let path: str = "$dir/Palscape picture${if n > 1 { " $n" } else { "" }}.$ext"
         if try { std.sys.Fs.exists(path)? } catch { _ => false } { continue }

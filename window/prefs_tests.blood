@@ -1,0 +1,116 @@
+/// The Settings and Chat Logs windows.
+namespace palscape.window
+
+priv fn settled() -> App {
+    let a = App.new("n00b", "localhost", false, false, 0, Book.parse([]))
+    a.stage = .Connected
+    a.s.online = true
+    a.s.now = 1798794969000
+    a.s.me = "n00b"
+    a.s.sealing.phase = .On
+    a
+}
+
+priv fn sets(mut a: App, move m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, move m, mut cmds) }
+
+priv fn prefs_view(win: Win, a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 760.0, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(win, a, mut v) })
+    w
+}
+
+test "every sound has a name, and every one sounds in both packs" {
+    for (cue, id, _) in EVENTS {
+        assert event_name(cue) == id
+        for pack in ["chiptune", "soft"] { let (notes, _, loud) = notes_of(pack, cue); assert notes.len() > 0 && loud > 0.0 }
+    }
+}
+
+test "settings count at once, and are remembered" {
+    let a = settled()
+    sets(mut a, .Prefs(true))
+    assert a.windows().contains(.Prefs)
+    for which in [Pref.Times, .Faces, .Styles, .Live, .Updates, .LogIms, .LogRooms, .LogGroups, .LogTimes, .Sealed] {
+        let was: bool = a.pref(which)
+        sets(mut a, .Prefer(which, !was))
+        assert a.pref(which) != was
+    }
+    assert !a.s.showing.times && a.s.keeping.sealed && a.s.keeping.ims
+    sets(mut a, .Hear("buzz", false))
+    sets(mut a, .Hear("roomMessage", true))
+    assert a.kept.quiet == ["buzz"]
+    sets(mut a, .Hear("buzz", true))
+    assert a.kept.quiet.len() == 0
+    sets(mut a, .Volume(40))
+    assert a.kept.volume == 40 && a.sample == .Some(pal.Cue.Message)
+    let kept = pal.Settings {}
+    a.s.remember(mut kept)
+    assert kept.log_ims && !kept.times && kept.log_format == "encrypted"
+    sets(mut a, .Prefs(false))
+    assert !a.windows().contains(.Prefs)
+}
+
+test "each page of the settings draws" {
+    let a = settled()
+    for t in [Tab.General, .Sounds, .Logs] {
+        sets(mut a, .Tab(t))
+        let w = prefs_view(.Prefs, a)
+        assert w.rect_of(ui.key("root").child("page").child("scroll-${std.text.show(t)}").child("form")) is .Some(r) && r.h > 150.0
+    }
+}
+
+test "choosing a folder for the logs" {
+    let a = settled()
+    sets(mut a, .PickFolder)
+    assert a.gallery.orders.len() == 1 && a.gallery.orders[0].id == MY_LOGS && a.gallery.orders[0].what is .Folder
+    a.brought(Brought { id: MY_LOGS, got: .Trouble("No.") })
+    assert a.shelf.trouble == "No."
+    a.brought(Brought { id: MY_LOGS, got: .Folder("/tmp/logs") })
+    assert a.s.keeping.folder == "/tmp/logs"
+    sets(mut a, .UsualFolder)
+    assert a.s.keeping.folder == "" && a.shelf.trouble == ""
+}
+
+test "the log window opens where it's asked to, and turns pages" {
+    provide { std.sys.Host, pq.Native, Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let a = settled()
+        a.s.keeping = pal.Keeping { ims: true }
+        let b = pal.Logbook { docs: td.path().clone() }
+        let amy = pal.Jot { folder: ["n00b", "amy"], head: "Palscape: n00b and amy", at: 1798794969000, text: "amy: hi" }
+        let all: Vec<pal.Jot> = [amy.clone(), pal.Jot { at: 1798894969000, text: "amy: later", ..amy.clone() }, pal.Jot { folder: ["n00b", "bob"], text: "bob: yo", ..amy.clone() }]
+        for i in 0..300u64 { all.push(pal.Jot { folder: ["n00b", "bob"], text: "bob: $i", ..amy.clone() }) }
+        assert b.write(all, a.s.keeping, 0) == ""
+        sets(mut a, .ReadLog("AMY"))
+        assert a.windows().contains(.Logs) && tend_shelf(mut a, mut b)
+        assert a.shelf.at is .Some(i) && a.shelf.all[i].title == "amy"
+        assert a.shelf.days.len() == 2 && a.shelf.day == .Some(1) && a.shelf.lines[1].ends_with("amy: later")
+        sets(mut a, .LogDay(0))
+        assert tend_shelf(mut a, mut b) && a.shelf.lines[1].ends_with("amy: hi")
+        for i in 0..a.shelf.all.len() { if a.shelf.all[i].title == "bob" { sets(mut a, .LogTalk(i)) } }
+        assert tend_shelf(mut a, mut b) && a.shelf.lines.len() == 302 && a.shelf.shown == LOG_PAGE
+        let w = prefs_view(.Logs, a)
+        let text: ui.Id = ui.key("root").child("page").child("parts").child("text-${a.shelf.at ?? 0}-0")
+        assert w.rect_of(text.child("line").index(3)) is .Some(_) && w.rect_of(text.child("more")) is .Some(_)
+        sets(mut a, .MoreLog)
+        assert a.shelf.shown > 302
+        sets(mut a, .CopyLog)
+        assert a.copy.ends_with("bob: 299") && a.shelf.copied
+        assert !tend_shelf(mut a, mut b)
+        sets(mut a, .Logs(false))
+        assert !a.windows().contains(.Logs) && a.shelf.lines.len() == 0
+    }
+}
+
+test "only sounds that are turned on are heard, and the last of several" {
+    let a = settled()
+    assert a.sounds_now([pal.Cue.DoorOpen, .Message]) == .Some(pal.Cue.Message)
+    // Rooms start off.
+    assert a.sounds_now([pal.Cue.DoorOpen, .Room]) == .Some(pal.Cue.DoorOpen) && a.sounds_now([pal.Cue.Room]) is .None
+    sets(mut a, .Sample(pal.Cue.Room))
+    assert a.sounds_now([pal.Cue.Message]) == .Some(pal.Cue.Room) && a.sounds_now([]) is .None
+    a.kept.volume = 0
+    assert a.sounds_now([pal.Cue.Message]) is .None
+}

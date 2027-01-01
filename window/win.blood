@@ -166,6 +166,8 @@ pub shareable extern service Native {
     fn drop_string(it: u64) -> i32 = "WindowsDeleteString";
     @target(os: "windows")
     fn factory(name: u64, face: u64, mut out: u64) -> i32 = "RoGetActivationFactory";
+    @target(os: "windows")
+    fn known_folder(id: u64, flags: u32, whose: u64, mut out: u64) -> i32 = "SHGetKnownFolderPath";
 
     /// COM, for the taskbar's menu (jump.blood). `invoke` calls a function in an object's table.
     @target(os: "windows")

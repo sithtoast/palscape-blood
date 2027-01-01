@@ -204,8 +204,8 @@ priv fn said(a: App, p: Pen, id: u64, l: pal.ChatLine, i: u64, wide: f32, mut v:
         }
         return
     }
-    let time: str = if l.at > 0 { clock(l.at, a.zone) } else { "" }
-    let time_w: f32 = 50.0
+    let time: str = if l.at > 0 && a.s.showing.times { clock(l.at, a.zone) } else { "" }
+    let time_w: f32 = if a.s.showing.times { 50.0 } else { 0.0 }
     let note: bool = l.kind is .Note
     let buzz: bool = l.kind is .Buzz
     let does: Option<str> = if note || buzz { .None } else { pal.action_in(l.text) }
@@ -215,8 +215,8 @@ priv fn said(a: App, p: Pen, id: u64, l: pal.ChatLine, i: u64, wide: f32, mut v:
     let inks: Vec<Ink> = [plain.clone()]
     let runs: Vec<(str, u64)> = []
     if note { runs.push((l.text.clone(), 0)) } else if buzz { runs.push(("${l.from}: ${l.text}", 0)) } else {
-        let style: Option<pal.TextStyle> = if does is .Some(_) { runs.push(("* ${l.from} ", 0)); pal.cut_style(l.style, l.text, 4) } else { l.style.clone() }
-        inked(pal.bits(does ?? l.text, style, p.look.page, p.look.ink), plain, p.look.link, mut runs, mut inks)
+        let style: Option<pal.TextStyle> = if does is .Some(_) { runs.push(("* ${l.from} ", 0)); pal.cut_style(pal.styled_for(a.s.showing, l), l.text, 4) } else { pal.styled_for(a.s.showing, l) }
+        inked(pal.bits(does ?? l.text, style, p.look.page, p.look.ink), plain, p.look.link, mut runs, mut inks, a.s.showing.faces)
     }
     let auto: str = if l.kind is .Auto { "<AUTO-RESPONSE>:" } else { "" }
     let lead: f32 = width_of(name, 13.0, BOLD) + if name.len() > 0 { 4.0 } else { 0.0 } + if auto.len() > 0 { width_of(auto, 10.0, BOLD) + 4.0 } else { 0.0 }

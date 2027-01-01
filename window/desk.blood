@@ -110,7 +110,14 @@ pub fn is_page(link: str) -> bool { let t: str = std.text.ascii_lower_str(link);
 
 /// Opens a web page in the browser. False when it can't.
 pub fn browse(link: str) -> bool needs { Native, std.sys.Process } {
-    if !is_page(link) { return false }
+    is_page(link) && hand_over(link)
+}
+
+/// Opens a folder in the desktop's window for files.
+pub fn open_folder(path: str) -> bool needs { Native, std.sys.Process } { hand_over(path) }
+
+/// Opens it with whatever the desktop has for such a thing.
+priv fn hand_over(link: str) -> bool needs { Native, std.sys.Process } {
     if std.os.target() is .Windows { return Native.open(0, wide("open"), wide(link), 0, 0, 1) > 32 }
     // The shell leaves at once and the browser stays, on its own. The last two are WSL's.
     let c = std.sys.command("/bin/sh")

@@ -1,0 +1,468 @@
+/// Chat logs: what's said, in files of our own, one for each conversation and day, the way AIM and Trillian kept them
+/// (Sources/PalscapeClientKit/Transcripts.swift and SealedLogs.swift). None are kept until someone turns them on.
+///
+///     Palscape Blood Logs/<you>/<buddy>/2027-01-01.txt
+///     Palscape Blood Logs/<you>/Rooms/<room>/2027-01-01.txt
+///     Palscape Blood Logs/<you>/Group Chats/<name> [<id>]/2027-01-01.txt   (just the id when it has no name)
+///
+/// Encrypted ones are `.plog`, in the format Palscape's other apps have, with a key that's only on this computer.
+namespace pal
+
+/// Which conversations are logged and how, and how every conversation is shown. `folder` is "" for the usual one.
+@derive(std.Eq, std.Show)
+pub struct Keeping { ims: bool = false, rooms: bool = false, groups: bool = false, stamps: bool = true, sealed: bool = false, folder: str = "" }
+
+/// How messages show: with the time, smileys as pictures, and in other people's colors and sizes.
+@derive(Copy, std.Eq, std.Show)
+pub struct Showing { times: bool = true, faces: bool = true, styles: bool = true }
+
+/// A line for a log, or a folder that has a new name. `folder` is the conversation's, from our own down.
+@derive(std.Eq, std.Show)
+pub struct Jot {
+    folder: Vec<str>,
+    head: str = "",
+    at: u64 = 0,
+    text: str = "",
+    /// It may be in there already.
+    old: bool = false,
+    to: Vec<str> = [],
+}
+
+/// A log to read: whose, and which day, or "" for the last.
+@derive(std.Eq, std.Show)
+pub struct LogAsk { name: str, day: str }
+
+pub const SEALED_MARK: str = "Palscape sealed log v1"
+
+// ── what goes in ────────────────────────────────────────────────────────────────────────────
+
+/// A folder's name for a screen name or a room, which can be called anything.
+pub fn safe_name(name: str) -> str {
+    let all: Vec<u8> = []
+    let n: u64 = 0
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        // The rest of a letter that's several bytes isn't another one.
+        if b & 0xC0 != 0x80 { if n == 64 { break }; if all.len() == 0 && (b == '.' || b == ' ') { continue }; n += 1 }
+        all.push(if b < ' ' || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { '-' } else { b })
+    }
+    let out: str = std.text.from_utf8_lossy(all[..])
+    // Windows drops these at the end, and has names of its own.
+    let end: u64 = out.len()
+    while end > 0 && (out.byte(end - 1) == '.' || out.byte(end - 1) == ' ') { end -= 1 }
+    let kept: str = out[0..end].clone()
+    if kept.len() == 0 { return "unnamed" }
+    let first: str = std.text.upper(for part in kept.split(".") { break part.clone() } else { "" })
+    let device: bool = first == "CON" || first == "PRN" || first == "AUX" || first == "NUL" || (first.len() == 4 && (first.starts_with("COM") || first.starts_with("LPT")) && first.byte(3) >= '1' && first.byte(3) <= '9')
+    if device { "$kept-" } else { kept }
+}
+
+pub fn group_folder(id: str, name: str) -> str { if name.trim().len() == 0 { safe_name(id) } else { "${safe_name(name)} [${safe_name(id)}]" } }
+
+/// A conversation's folder, from our own down.
+fn folder_of(me: str, c: Chat) -> Vec<str> {
+    match c.kind {
+        .Im => [safe_name(me), safe_name(c.title)],
+        .Room => [safe_name(me), "Rooms", safe_name(c.title)],
+        .Group => [safe_name(me), "Group Chats", group_folder(c.group.id, c.group.name)],
+    }
+}
+
+/// A line as a log has it, without its time.
+pub fn logged(l: ChatLine) -> str {
+    match l.kind {
+        .Note => return "*** ${l.text}",
+        .Buzz => return "*** ${l.from}: ${l.text}",
+        .Auto => return "${l.from} (auto-response): ${l.text}",
+        _ => (),
+    }
+    let late: str = if l.late { "  (sent while you were offline)" } else { "" }
+    if l.picture is .Some(_) { return "${l.from}: [Picture]${if l.text.len() > 0 { " ${l.text}" } else { "" }}$late" }
+    if action_in(l.text) is .Some(does) { "* ${l.from} $does$late" } else { "${l.from}: ${l.text}$late" }
+}
+
+/// Keeps a line of conversation `i` for its log, if they want one.
+fn jot(mut s: State, i: u64, l: ChatLine, old: bool = false) {
+    if i == 0 || i >= s.chats.len() || s.me.len() == 0 || l.at == 0 { return }
+    if !(match s.chats[i].kind { .Im => s.keeping.ims, .Room => s.keeping.rooms, .Group => s.keeping.groups }) { return }
+    let title: str = s.chats[i].title.clone()
+    let head: str = match s.chats[i].kind {
+        .Im => "Palscape: ${s.me} and $title",
+        .Room => "Palscape: $title (as ${s.me})",
+        .Group => "Palscape group chat: $title (as ${s.me})",
+    }
+    let folder: Vec<str> = folder_of(s.me, s.chats[i])
+    s.jots.push(Jot { folder, head, at: l.at, text: logged(l), old })
+}
+
+/// A note about the conversation itself, like someone coming in, goes in its log. Answers to commands don't.
+fn event_in(mut s: State, i: u64, text: str) {
+    jot(mut s, i, ChatLine { kind: .Note, from: "", text: text.clone(), at: s.now })
+    s.note_to(i, text)
+}
+
+/// A folder's conversation has a new name, whether or not it's being logged now.
+fn jot_move(mut s: State, from: Vec<str>, to: Vec<str>) { if from != to { s.jots.push(Jot { folder: from.clone(), to: to.clone() }) } }
+
+// ── files ───────────────────────────────────────────────────────────────────────────────────
+
+/// "2027-01-01"
+pub fn day_stamp(at: u64, zone: i64) -> str { let (y, m, d) = civil(day_of(at, zone)); "$y-${digits(m)}-${digits(d)}" }
+
+priv fn digits(n: i64) -> str { "${n / 10}${n % 10}" }
+
+/// "Friday, January 1, 2027"
+fn long_day(at: u64, zone: i64) -> str {
+    let days: i64 = day_of(at, zone)
+    let (y, _, _) = civil(days)
+    let names: [str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+    "${names[(days % 7).to_u64()]}, ${month_day(at, zone)}, $y"
+}
+
+/// "[17:36:09] "
+fn time_stamp(at: u64, zone: i64) -> str {
+    let t: i64 = ((at / 1000).to_i64() + zone) % 86400
+    "[${digits(t / 3600)}:${digits(t % 3600 / 60)}:${digits(t % 60)}] "
+}
+
+/// The second of the day a line has, and the rest of its first line. Nothing without a time.
+fn stamp_in(line: str) -> Option<(i64, str)> {
+    if line.len() < 12 || line.byte(0) != '[' || line.byte(3) != ':' || line.byte(6) != ':' || line.byte(9) != ']' || line.byte(10) != ' ' { return .None }
+    let at: i64 = 0
+    for k in [1u64, 4, 7] {
+        let (a, b) = (line.byte(k), line.byte(k + 1))
+        if a < '0' || a > '9' || b < '0' || b > '9' { return .None }
+        at = at * 60 + ((a - '0') * 10 + (b - '0')).to_i64()
+    }
+    let rest: str = line[11..].clone()
+    let end: u64 = for i in 0..rest.len() { if rest.byte(i) == '\n' { break i } } else { rest.len() }
+    .Some((at, rest[0..end].clone()))
+}
+
+/// What keeps the logs: the key for encrypted ones once there is one, and what we wrote lately.
+pub struct Logbook {
+    /// Where documents go here. The usual folder is in it.
+    docs: str,
+    key: Option<Vec<u8>> = .None,
+    wrote: Vec<(str, i64, str)> = [],
+    /// What went wrong last, so it's only said once.
+    trouble: str = "",
+    /// The folder that was in use, in case a new one won't do.
+    last: str = "",
+}
+
+pub fn Logbook.folder(b: Logbook, k: Keeping) -> str { if k.folder.len() > 0 { k.folder.clone() } else { under(b.docs, "Palscape Blood Logs") } }
+
+priv fn slash() -> str { if std.os.target() is .Windows { "\\" } else { "/" } }
+priv fn under(dir: str, name: str) -> str { if dir.ends_with(slash()) { "$dir$name" } else { "$dir${slash()}$name" } }
+
+/// The key for encrypted logs, made the first time. It's kept the way the encryption keys are, and stays
+/// when an account is taken off this computer.
+fn logs_key() -> Option<Vec<u8>> needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let v: Vault = try { open_vault(0, "logs")? } catch { VaultError { .. } => return .None }
+    let key: Vec<u8> = v.key.clone()
+    v.close()
+    .Some(key)
+}
+
+fn seal_log(key: Vec<u8>, line: str) -> str needs { std.sys.Random } fails { Snag } {
+    let nonce: Vec<u8> = random(12)?
+    b64(joined(nonce[..], seal(key[..], nonce[..], SEALED_MARK, line)?[..])[..])
+}
+
+fn open_log(key: Vec<u8>, sealed: str) -> Option<str> {
+    try {
+        let all: Vec<u8> = unb64(sealed.trim())?
+        if all.len() < 28 { return .None }
+        .Some(std.text.from_utf8_lossy(unseal(key[..], all[0..12], SEALED_MARK, all[12..])?[..]))
+    } catch { _ => .None }
+}
+
+/// A day's log as lines, its heading first. Nothing when it's encrypted with a key that isn't here.
+pub fn lines_of(text: str, sealed: bool, key: Option<Vec<u8>>) -> Option<Vec<str>> {
+    let all: Vec<str> = [l.replace("\r", "") for l in text.split("\n")]
+    if all.len() > 0 && all[all.len() - 1].len() == 0 { let _ = all.try_remove(all.len() - 1) }
+    if !sealed { return .Some(all) }
+    let .Some(k) = key else { return .None }
+    if all.len() == 0 || all[0] != SEALED_MARK { return .None }
+    let out: Vec<str> = []
+    for i in 1..all.len() { if open_log(k, all[i]) is .Some(line) { for part in line.split("\n") { out.push(part.clone()) } } }
+    if out.len() == 0 && all.len() > 1 { .None } else { .Some(out) }
+}
+
+/// Whether the log has that line already: the same words within two seconds.
+priv fn times_in(lines: Vec<str>, at: i64, rest: str) -> u64 {
+    let n: u64 = 0
+    for l in lines { if stamp_in(l) is .Some((t, r)) { if r == rest && t <= at + 2 && at <= t + 2 { n += 1 } } }
+    n
+}
+
+/// How much of a log's end is looked at for a line another program may have written.
+priv const TAIL: u64 = 65536
+
+/// Writes what there is to write, and reads what was asked for. Call it after every turn.
+pub fn Logbook.tend(mut b: Logbook, mut s: State) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if s.moving {
+        s.moving = false
+        let to: str = whole_path(path_in(s.keeping.folder))
+        let whole: bool = to.len() == 0 || to.starts_with("/") || (std.os.target() is .Windows && to.len() > 2 && (to.byte(1) == ':' || to.starts_with("\\\\")))
+        let made: bool = whole && (to.len() == 0 || (try { std.sys.Fs.make_dir_all(to)?; true } catch { std.sys.IoError { .. } => false }))
+        s.keeping.folder = if made { to.clone() } else { b.last.clone() }
+        s.note(if made { "Chat logs go in ${b.folder(s.keeping)}. The ones there are stay where they were." } else if whole { "There can't be a folder at $to." } else { "Type the whole path, for example: /logs folder ~/Logs" })
+    }
+    b.last = s.keeping.folder.clone()
+    if s.jots.len() > 0 {
+        let all: Vec<Jot> = std.mem.take(mut s.jots)
+        let why: str = b.write(all, s.keeping, s.zone)
+        if why.len() > 0 && why != b.trouble { s.tell("Couldn't save the chat log: $why") }
+        b.trouble = why
+    }
+    if s.reading is .Some(_) && std.mem.take(mut s.reading) is .Some(r) { b.read_out(mut s, r) }
+}
+
+/// Writes them in order. What went wrong, or "".
+pub fn Logbook.write(mut b: Logbook, all: Vec<Jot>, k: Keeping, zone: i64) -> str needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let root: str = b.folder(k)
+    let why: str = ""
+    let i: u64 = 0
+    while i < all.len() {
+        let dir: str = root.clone()
+        for part in all[i].folder { dir = under(dir, part) }
+        if all[i].to.len() > 0 {
+            let to: str = root.clone()
+            for part in all[i].to { to = under(to, part) }
+            if there(dir) && !there(to) { try { std.sys.Fs.rename(dir, to)? } catch { std.sys.IoError { .. } => () } }
+            i += 1
+            continue
+        }
+        // Lines for the same file go together.
+        let day: str = day_stamp(all[i].at, zone)
+        let end: u64 = i
+        while end < all.len() && all[end].to.len() == 0 && all[end].folder == all[i].folder && day_stamp(all[end].at, zone) == day { end += 1 }
+        let some: Vec<Jot> = [all[n].clone() for n in i..end]
+        if k.sealed && b.key is .None { b.key = logs_key() }
+        let said: str = if k.sealed && b.key is .None { "there's nowhere to keep its key" } else { b.add(dir, "$day.${if k.sealed { "plog" } else { "txt" }}", some, k, zone) }
+        if said.len() > 0 { why = said }
+        i = end
+    }
+    why
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+
+priv fn Logbook.add(mut b: Logbook, dir: str, file: str, some: Vec<Jot>, k: Keeping, zone: i64) -> str needs { std.sys.Fs, std.sys.Random } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => return std.text.show(e.kind) }
+    let path: str = under(dir, file)
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)? } catch { e => return std.text.show(e.kind) }
+    // Another program with the same folder takes turns with us. Some network drives can't do that.
+    try { std.sys.Fs.lock(fd, .Exclusive)? } catch { std.sys.IoError { .. } => () }
+    let why: str = try { b.add_to(fd, path, some, k, zone)?; "" } catch {
+        std.sys.IoError { kind, .. } => std.text.show(kind),
+        _ => "it couldn't be encrypted",
+    }
+    std.sys.Fs.close_quiet(move fd)
+    why
+}
+
+priv fn Logbook.add_to(mut b: Logbook, fd: std.os.Fd, path: str, some: Vec<Jot>, k: Keeping, zone: i64) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Snag } {
+    let size: u64 = std.sys.Fs.size(fd)?
+    let old: bool = some.view_of().any(|j| j.old)
+    let from: u64 = if old || size < TAIL { 0 } else { size - TAIL }
+    let was: std.bytes.Bytes = std.bytes.Bytes.new()
+    if k.stamps && size > 0 { let _ = std.sys.Fs.read_at(fd, from, size - from, mut was)? }
+    let lines: Vec<str> = []
+    for l in std.text.from_utf8_lossy(was.view_of()).split("\n") {
+        if !k.sealed { lines.push(l.clone()) } else if b.key is .Some(key) && open_log(key, l) is .Some(x) { lines.push(x) }
+    }
+    let out: str = ""
+    if size == 0 {
+        let head: str = "${some[0].head}, ${long_day(some[0].at, zone)}"
+        out = if k.sealed && b.key is .Some(key) { "$SEALED_MARK\n${seal_log(key, head)?}\n" } else { "$head\n" }
+    }
+    for j in some {
+        // Without times there's no telling.
+        if j.old && !k.stamps { continue }
+        let line: str = if k.stamps { "${time_stamp(j.at, zone)}${j.text}" } else { j.text.clone() }
+        if stamp_in(line) is .Some((at, rest)) && k.stamps {
+            let n: u64 = times_in(lines, at, rest)
+            let mine: u64 = 0
+            for (p, t, r) in b.wrote { if p == path && r == rest && t <= at + 2 && at <= t + 2 { mine += 1 } }
+            b.wrote.push((path.clone(), at, rest))
+            if j.old && n > 0 { continue }
+            // Another program wrote this one.
+            if n > mine { continue }
+            lines.push(line.clone())
+        }
+        out.push(if k.sealed && b.key is .Some(key) { seal_log(key, line)? } else { line })
+        out.push("\n")
+    }
+    if b.wrote.len() > 300 { b.wrote = [b.wrote[n].clone() for n in b.wrote.len() - 150..b.wrote.len()] }
+    let bytes: [u8] = out
+    let at: u64 = 0
+    while at < bytes.len {
+        let n: u64 = std.sys.Fs.write_at(fd, size + at, bytes[at..])?
+        if n == 0 { break }
+        at += n
+    }
+}
+
+// ── reading them ────────────────────────────────────────────────────────────────────────────
+
+/// A conversation with logs, and where they are.
+@derive(std.Eq, std.Show)
+pub struct Logged { account: str, title: str, dir: str }
+
+/// One day of it.
+@derive(std.Eq, std.Show)
+pub struct LogDay { day: str, sealed: bool, path: str }
+
+priv fn names_at(dir: str, folders: bool) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<str> = [e.name.clone() for e in all if !e.name.starts_with(".") && (e.kind is .Dir) == folders]
+    out.sort_by { a, b => name_order(a, b) }
+    out
+}
+
+/// Every conversation in the folder, by account and name.
+pub fn logs_at(root: str) -> Vec<Logged> needs { std.sys.Fs } {
+    let out: Vec<Logged> = []
+    for account in names_at(root, true) {
+        let base: str = under(root, account)
+        for name in names_at(base, true) {
+            if name == "Rooms" || name == "Group Chats" { continue }
+            out.push(Logged { account: account.clone(), title: name.clone(), dir: under(base, name) })
+        }
+        for (kind, called) in [("Rooms", "Room"), ("Group Chats", "Group")] {
+            let sub: str = under(base, kind)
+            for name in names_at(sub, true) { out.push(Logged { account: account.clone(), title: "$called: $name", dir: under(sub, name) }) }
+        }
+    }
+    out
+}
+
+/// A conversation's days, oldest first.
+pub fn days_at(dir: str) -> Vec<LogDay> needs { std.sys.Fs } {
+    let out: Vec<LogDay> = []
+    for n in names_at(dir, false) {
+        for (ext, sealed) in [(".txt", false), (".plog", true)] { if n.ends_with(ext) { out.push(LogDay { day: n[0..n.len() - ext.len()].clone(), sealed, path: under(dir, n) }) } }
+    }
+    out.sort_by { a, b => a.day.cmp(b.day) }
+    out
+}
+
+pub const CANT_OPEN: str = "This log is encrypted with a key that isn't on this computer."
+
+/// A day's lines, or why there are none.
+pub fn Logbook.read(mut b: Logbook, d: LogDay) -> (Vec<str>, str) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(d.path)? } catch { e => return ([], "Couldn't read it: ${std.text.show(e.kind)}") }
+    if d.sealed && b.key is .None { b.key = logs_key() }
+    match lines_of(std.text.from_utf8_lossy(bytes[..]), d.sealed, b.key.clone()) { .Some(l) => (l, ""), .None => ([], CANT_OPEN.clone()) }
+}
+
+/// The most lines `/logs read` shows.
+priv const MOST_READ: u64 = 60
+
+/// `/logs read`: the end of a day, as notes.
+priv fn Logbook.read_out(mut b: Logbook, mut s: State, r: LogAsk) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let root: str = b.folder(s.keeping)
+    let all: Vec<Logged> = [l.clone() for l in logs_at(root) if same_name(l.account, safe_name(s.me))]
+    if all.len() == 0 { s.note("There are no chat logs in $root."); return }
+    if r.name.len() == 0 { s.note("Logs of: ${std.text.join([l.title.clone() for l in all], ", ")}. /logs read NAME shows one."); return }
+    let want: str = safe_name(r.name)
+    for l in all {
+        let bare: str = for p in ["Room: ", "Group: "] { if l.title.starts_with(p) { break l.title[p.len()..].clone() } } else { l.title.clone() }
+        if !same_name(bare, want) && !same_name(l.title, r.name) { continue }
+        let days: Vec<LogDay> = days_at(l.dir)
+        let d: LogDay = for n in 0..days.len() { let x = days[days.len() - 1 - n]; if r.day.len() == 0 || x.day == r.day { break x.clone() } } else {
+            s.note("There's no log of ${l.title} from ${r.day}. There are: ${std.text.join([x.day.clone() for x in days], ", ")}")
+            return
+        }
+        // A day has two files when they were only encrypted for part of it: they go together by their times.
+        let parts: Vec<(i64, str)> = []
+        for x in days {
+            if x.day != d.day { continue }
+            let (some, why) = b.read(x)
+            if why.len() > 0 { s.note(why) }
+            let at: i64 = -1
+            for n in 0..some.len() {
+                if stamp_in(some[n]) is .Some((t, _)) { at = t }
+                // One heading is enough.
+                if n == 0 && parts.len() > 0 { continue }
+                parts.push((at * 100000 + parts.len().to_i64(), some[n].clone()))
+            }
+        }
+        parts.sort_by { a, b => a.0.cmp(b.0) }
+        let lines: Vec<str> = [t.clone() for (_, t) in parts]
+        if lines.len() == 0 { return }
+        let from: u64 = if lines.len() > MOST_READ { lines.len() - MOST_READ } else { 0 }
+        if from > 0 { s.note("${lines[0]} (the last $MOST_READ lines)") }
+        for n in from..lines.len() { s.note(lines[n].clone()) }
+        let rest: Vec<str> = []
+        for x in days { if x.day != d.day && !rest.contains(x.day) { rest.push(x.day.clone()) } }
+        if rest.len() > 0 { s.note("Other days: ${std.text.join(rest, ", ")}") }
+        return
+    }
+    s.note("There's no log of ${r.name}. /logs read lists them.")
+}
+
+// ── /logs and /show ─────────────────────────────────────────────────────────────────────────
+
+priv fn switched(on: bool) -> str { if on { "on" } else { "off" } }
+
+pub fn Keeping.any(k: Keeping) -> bool { k.ims || k.rooms || k.groups }
+
+/// What the logs are, for under the switches.
+pub fn Keeping.means(k: Keeping) -> str {
+    if k.sealed { "Encrypted, one file for each conversation and day. Only Palscape Blood on this computer can read them." }
+    else { "Plain text, one file for each conversation and day. Any program on this computer can read them, encrypted IMs included." }
+}
+
+/// `/logs` and `/show`. False when `word` isn't one.
+fn logs_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/show" {
+        let parts: Vec<str> = [p.clone() for p in std.text.lower(rest).split(" ") if p.len() > 0]
+        if parts.len() == 2 && (parts[1] == "on" || parts[1] == "off") {
+            let on: bool = parts[1] == "on"
+            match parts[0] { "times" => s.showing.times = on, "smileys" => s.showing.faces = on, "styles" => s.showing.styles = on, _ => () }
+        }
+        // The terminal leaves smileys as they were typed.
+        let faces: str = if s.sealing.loud { "" } else { "   smileys: ${switched(s.showing.faces)}" }
+        s.note("times: ${switched(s.showing.times)}$faces   styles: ${switched(s.showing.styles)}. For example: /show times off")
+        return true
+    }
+    if word != "/logs" { return false }
+    let parts: Vec<str> = [p.clone() for p in rest.split(" ") if p.len() > 0]
+    let what: str = if parts.len() > 0 { std.text.lower(parts[0]) } else { "" }
+    if what == "read" {
+        let day: str = ""
+        // A day at the end isn't part of the name.
+        if parts.len() > 2 && parts[parts.len() - 1].len() == 10 && parts[parts.len() - 1].byte(4) == '-' { day = parts[parts.len() - 1].clone() }
+        let name: str = rest[4..].trim().clone()
+        if day.len() > 0 { name = name[0..name.len() - 10].trim().clone() }
+        s.reading = .Some(LogAsk { name, day })
+        return true
+    }
+    if what == "folder" {
+        let to: str = rest[6..].trim().clone()
+        if to.len() == 0 { s.note("Where to? For example: /logs folder ~/Logs   (/logs folder usual for the usual one)"); return true }
+        s.keeping.folder = if to == "usual" { "" } else { to }
+        s.moving = true
+        return true
+    }
+    let on: bool = parts.len() > 1 && std.text.lower(parts[1]) == "on"
+    if parts.len() == 2 && (on || std.text.lower(parts[1]) == "off") {
+        match what {
+            "ims" => s.keeping.ims = on, "rooms" => s.keeping.rooms = on, "groups" => s.keeping.groups = on,
+            "times" => s.keeping.stamps = on, "encrypted" => s.keeping.sealed = on,
+            _ => (),
+        }
+    } else if what == "on" || what == "off" { s.keeping.ims = what == "on"; s.keeping.rooms = what == "on"; s.keeping.groups = what == "on" }
+    let k: Keeping = s.keeping.clone()
+    s.note("ims: ${switched(k.ims)}   rooms: ${switched(k.rooms)}   groups: ${switched(k.groups)}   times: ${switched(k.stamps)}   encrypted: ${switched(k.sealed)}. For example: /logs ims on")
+    if k.any() { s.note(k.means()) }
+    s.note("/logs read NAME shows one, and /logs folder PATH keeps them somewhere else.")
+    true
+}
+
+/// Someone else's words without their colors and sizes, if that's how they want them.
+pub fn styled_for(w: Showing, l: ChatLine) -> Option<TextStyle> { if w.styles || l.kind is .Mine { l.style.clone() } else { .None } }

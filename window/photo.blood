@@ -430,7 +430,8 @@ pub fn App.brought(mut a: App, b: Brought) {
     a.gallery.busy = 0
     a.touched = true
     if b.id == MY_ICON { match b.got { .Icon(data) => a.s.send_icon(data), .Trouble(why) => a.s.dressing.trouble = why.clone(), _ => () }; return }
+    if b.id == MY_LOGS { match b.got { .Folder(path) => a.s.keeping.folder = path.clone(), .Trouble(why) => a.shelf.trouble = why.clone(), _ => () }; return }
     let .Some(t) = a.talk_ix(b.id) else { return }
     let .Some(c) = a.chat_ix(b.id) else { return }
-    match b.got { .Here(p) => a.talks[t].parcel = .Some(p.clone()), .Trouble(why) => a.s.note_to(c, why), .Nothing | .Icon(_) => () }
+    match b.got { .Here(p) => a.talks[t].parcel = .Some(p.clone()), .Trouble(why) => a.s.note_to(c, why), .Nothing | .Icon(_) | .Folder(_) => () }
 }

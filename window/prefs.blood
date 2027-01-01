@@ -1,0 +1,177 @@
+/// "Settings" (Sources/PalscapeClient/SettingsView.swift): General, Sounds and Chat Logs. What's changed there
+/// counts at once.
+namespace palscape.window
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Tab { General, Sounds, Logs }
+
+/// The switches in it.
+@derive(Copy, std.Eq, std.Show)
+pub enum Pref { Times, Faces, Styles, Live, Updates, LogIms, LogRooms, LogGroups, LogTimes, Sealed }
+
+/// The sounds by their names in the settings, and what they're for. The Mac app's.
+pub const EVENTS: [(pal.Cue, str, str); 11] = [
+    (pal.Cue.DoorOpen, "doorOpen", "A buddy signs on"), (pal.Cue.DoorClose, "doorClose", "A buddy signs off"), (pal.Cue.Message, "imReceived", "IM received"),
+    (pal.Cue.Sent, "imSent", "IM sent"), (pal.Cue.Buzz, "buzz", "Buzz"), (pal.Cue.First, "imFirst", "A new conversation starts"), (pal.Cue.SignOn, "signOn", "You sign on"),
+    (pal.Cue.SignOff, "signOff", "You sign off"), (pal.Cue.Room, "roomMessage", "Someone talks in a room"), (pal.Cue.Group, "groupMessage", "Group chat message"), (pal.Cue.Alert, "alert", "Warnings and notices"),
+]
+
+pub fn event_name(c: pal.Cue) -> str { for (is, id, _) in EVENTS { if is == c { return id.clone() } } else { "" } }
+
+pub fn App.pref(a: App, which: Pref) -> bool {
+    match which {
+        .Times => a.s.showing.times, .Faces => a.s.showing.faces, .Styles => a.s.showing.styles, .Live => a.s.hear_live, .Updates => a.kept.updates,
+        .LogIms => a.s.keeping.ims, .LogRooms => a.s.keeping.rooms, .LogGroups => a.s.keeping.groups, .LogTimes => a.s.keeping.stamps, .Sealed => a.s.keeping.sealed,
+    }
+}
+
+priv fn set_pref(mut a: App, which: Pref, on: bool) {
+    match which {
+        .Times => a.s.showing.times = on, .Faces => a.s.showing.faces = on, .Styles => a.s.showing.styles = on, .Live => a.s.hear_live = on, .Updates => a.kept.updates = on,
+        .LogIms => a.s.keeping.ims = on, .LogRooms => a.s.keeping.rooms = on, .LogGroups => a.s.keeping.groups = on, .LogTimes => a.s.keeping.stamps = on, .Sealed => a.s.keeping.sealed = on,
+    }
+}
+
+/// What messages about the settings and the logs do. False when it isn't one.
+pub fn on_prefs(mut a: App, m: Msg) -> bool {
+    match m {
+        .Prefs(open) => { a.menu = false; a.prefs_open = open },
+        .Tab(t) => a.tab = t,
+        .Prefer(which, on) => set_pref(mut a, which, on),
+        .Volume(n) => { a.kept.volume = n; a.sample = .Some(pal.Cue.Message) },
+        .Hear(id, on) => {
+            a.kept.quiet = [q.clone() for q in a.kept.quiet if q != id]
+            if !on { a.kept.quiet.push(id.clone()) }
+        },
+        .Sample(c) => a.sample = .Some(c),
+        .PickFolder => { a.shelf.trouble = ""; a.order(Order { id: MY_LOGS, what: .Folder, gifs: false }) },
+        .UsualFolder => { a.s.keeping.folder = ""; a.shelf.trouble = "" },
+        .ShowFolder => a.shelf.reveal = true,
+        .Logs(open) => { a.menu = false; if open { a.shelf.open = true; a.shelf.want = .Some(Shelved.All("")) } else { a.shelf = Shelf {} } },
+        .ReadLog(name) => { a.shelf.open = true; a.shelf.want = .Some(Shelved.All(name.clone())) },
+        .LogTalk(i) => a.shelf.want = .Some(Shelved.Talk(i)),
+        .LogDay(i) => a.shelf.want = .Some(Shelved.Day(i)),
+        .MoreLog => a.shelf.shown += LOG_PAGE,
+        .CopyLog => { a.copy = std.text.join(a.shelf.lines, "\n"); a.copy_from = .Some(Win.Logs); a.shelf.copied = true },
+        _ => return false,
+    }
+    true
+}
+
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+priv const PREFS_W: f32 = 388.0
+
+pub fn prefs(a: App, p: Pen, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Settings", "")
+        v.row("tabs", ui.Box { pad: ui.Insets { top: 8.0, bottom: 2.0 }, gap: 4.0, justify: .Center }) { mut v =>
+            for (i, t, name) in [(0u64, Tab.General, "General"), (1, .Sounds, "Sounds"), (2, .Logs, "Chat Logs")] {
+                let on: bool = a.tab == t
+                let look = v.style(ui.Style { radius: 6.0, bg: if on { .Some(hue(BLUE)) } else { .None }, hover_bg: .Some(hue(if on { BLUE } else { p.look.hover })) })
+                let ink = v.style(type_style(13.0, if on { MEDIUM } else { REGULAR }, hue(if on { WHITE } else { p.look.ink })))
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: look }) { mut v => v.on_click(.Tab(t)); v.text("t", name, ink) }
+            }
+        }
+        v.scroll("scroll-${std.text.show(a.tab)}", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            v.col("form", ui.Box { gap: 8.0 }) { mut v => match a.tab { .General => general(a, p, mut v), .Sounds => sounds(a, p, mut v), .Logs => log_prefs(a, p, mut v) } }
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Prefs(false))
+}
+
+priv fn heading(p: Pen, mut v: ui.View<Msg>, n: u64, text: str) {
+    let look = v.style(type_style(11.0, BOLD, hue(p.look.faint)))
+    v.row_at("head", n, ui.Box { pad: ui.Insets { top: if n > 0 { 8.0 } else { 0.0 } } }) { mut v => v.text("t", text, look) }
+}
+
+priv fn small(a: App, p: Pen, mut v: ui.View<Msg>, n: u64, text: str) {
+    let look = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    v.row_at("small", n, ui.Box {}) { mut v => note_of(a, p, mut v, "t", text, look, PREFS_W) }
+}
+
+priv fn tick(p: Pen, mut v: ui.View<Msg>, n: u64, text: str, on: bool, move msg: Msg) { v.row_at("tick", n, ui.Box {}) { mut v => checkbox(p, mut v, text, on, move msg) } }
+
+priv fn pref(a: App, p: Pen, mut v: ui.View<Msg>, which: Pref, text: str) { let on: bool = a.pref(which); v.row("pref-${std.text.show(which)}", ui.Box {}) { mut v => checkbox(p, mut v, text, on, .Prefer(which, !on)) } }
+
+priv fn general(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    heading(p, mut v, 0, "Signing On")
+    tick(p, mut v, 0, "Sign on automatically when Palscape Blood opens", a.auto, .Auto(!a.auto))
+    small(a, p, mut v, 0, if a.auto || a.save { "It uses the password saved on this computer, and tries once." } else { "This saves your password on this computer the next time you sign on." })
+    heading(p, mut v, 1, "Window")
+    tick(p, mut v, 1, "Dark mode", a.dark, .Dark(!a.dark))
+    tick(p, mut v, 2, "Keep the buddy list in the tray when it's closed", a.kept.tray, .UseTray(!a.kept.tray))
+    heading(p, mut v, 2, "Conversations")
+    pref(a, p, mut v, .Times, "Show timestamps")
+    pref(a, p, mut v, .Faces, "Show emoticons like :-) as pictures")
+    pref(a, p, mut v, .Styles, "Show other people's colors and sizes")
+    if a.s.can_gif { tick(p, mut v, 3, "GIFs play by themselves", a.kept.gifs, .MoveGifs(!a.kept.gifs)) }
+    if a.s.can_hunt && a.s.can_picture { tick(p, mut v, 4, "GIF search, by KLIPY", a.s.hunting, .HuntGifs(!a.s.hunting)) }
+    v.row("idle", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("t", "Show me as idle after", ink)
+        country_button(p, mut v, if a.s.idle_after == 0 { "Never" } else if a.s.idle_after == 1 { "1 minute" } else { "${a.s.idle_after} minutes" }, 120.0, .Idle)
+    }
+    heading(p, mut v, 3, "Buddies")
+    if a.s.can_share { tick(p, mut v, 5, "Share what I'm listening to", a.s.sharing, .ShareMusic(!a.s.sharing)) }
+    pref(a, p, mut v, .Live, "Tell me when a buddy goes live")
+    heading(p, mut v, 4, "New Versions")
+    pref(a, p, mut v, .Updates, "Look for new versions by itself")
+    v.row("check", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        push_button(p, mut v, "now", if a.updates.busy { "Looking…" } else { "Check Now" }, !a.updates.busy, false, .Command("/update"))
+        v.text("v", "This is ${pal.VERSION}.", v.style(type_style(11.0, REGULAR, hue(p.look.muted))))
+    }
+}
+
+priv fn sounds(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let ink = v.style(type_style(13.0, REGULAR, hue(p.look.ink)))
+    let off: bool = a.kept.sounds == "off"
+    v.row("pack", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("t", "Sounds", ink)
+        country_button(p, mut v, for (id, name) in PACKS { if id == a.kept.sounds { break name.clone() } } else { "None" }, 120.0, .Sounds)
+    }
+    if off { small(a, p, mut v, 0, "Nothing makes a sound."); return }
+    v.row("loud", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("t", "Volume", ink)
+        v.row("bar", ui.Box { w: .Hug, gap: 2.0, align: .End }) { mut v =>
+            for i in 1..11u64 {
+                let lit = v.style(ui.Style { radius: 2.0, bg: .Some(hue(if i * 10 <= a.kept.volume { BLUE } else { p.look.control_line })) })
+                v.col_ix(i, ui.Box { w: .Fixed(14.0), h: .Fixed(20.0), justify: .End }) { mut v => v.on_click(.Volume(i * 10)); v.rect("r", ui.Box { w: .Fixed(14.0), h: .Fixed(4.0 + i.to_f32() * 1.5), style: lit }) }
+            }
+        }
+        v.text("n", "${a.kept.volume}%", ink)
+    }
+    heading(p, mut v, 1, "Play a Sound When")
+    for i in 0..EVENTS.len() {
+        let (cue, id, text) = EVENTS[i]
+        let on: bool = !a.kept.quiet.contains(id)
+        v.row_at("event", i, ui.Box { align: .Center, h: .Fixed(22.0) }) { mut v =>
+            checkbox(p, mut v, text, on, .Hear(id.clone(), !on))
+            v.space()
+            push_button(p, mut v, "play", "Play", true, false, .Sample(cue))
+        }
+    }
+}
+
+priv fn log_prefs(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let k = a.s.keeping
+    heading(p, mut v, 0, "Save on This Computer")
+    pref(a, p, mut v, .LogIms, "Instant messages")
+    pref(a, p, mut v, .LogRooms, "Chat rooms")
+    pref(a, p, mut v, .LogGroups, "Group chats")
+    heading(p, mut v, 1, "How")
+    pref(a, p, mut v, .LogTimes, "Include the time of each message")
+    pref(a, p, mut v, .Sealed, "Encrypt them")
+    small(a, p, mut v, 0, k.means())
+    heading(p, mut v, 2, "Folder")
+    small(a, p, mut v, 1, if a.shelf.root.len() > 0 { a.shelf.root.clone() } else { "…" })
+    if a.shelf.root.contains("OneDrive") { small(a, p, mut v, 3, if k.sealed { "That's in OneDrive, so they're copied there too, encrypted." } else { "That's in OneDrive, so they're copied there too. Encrypt them or choose another folder if you don't want that." }) }
+    v.row("folder", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        push_button(p, mut v, "pick", if a.gallery.busy == MY_LOGS { "Choosing…" } else { "Choose…" }, a.gallery.busy == 0, false, .PickFolder)
+        push_button(p, mut v, "show", "Open Folder", true, false, .ShowFolder)
+        if k.folder.len() > 0 { push_button(p, mut v, "usual", "Use the Usual One", true, false, .UsualFolder) }
+    }
+    if a.shelf.trouble.len() > 0 { let red = v.style(type_style(11.0, REGULAR, hue(RED))); note_of(a, p, mut v, "trouble", a.shelf.trouble, red, PREFS_W) }
+    small(a, p, mut v, 2, "Logs already saved stay where they are, and as they are. Nothing is saved until you turn it on.")
+    v.row("read", ui.Box { pad: ui.Insets { top: 6.0 } }) { mut v => push_button(p, mut v, "go", "Read Chat Logs…", true, false, .Logs(true)) }
+}

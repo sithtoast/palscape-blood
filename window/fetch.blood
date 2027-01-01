@@ -3,18 +3,21 @@
 namespace palscape.window
 
 @derive(std.Eq, std.Show)
-pub enum Errand { Pick, Copied, File(str), Given(Vec<u8>), Icon(str) }
+pub enum Errand { Pick, Copied, File(str), Given(Vec<u8>), Icon(str), Folder }
 
 /// An order with this for its `id` is for our buddy icon: a file by its name, or with none to pick one.
 pub const MY_ICON: u64 = 0xffff_ffff_ffff_ffff
+/// And this one is for the folder the chat logs go in.
+pub const MY_LOGS: u64 = 0xffff_ffff_ffff_fffe
 
 /// `id` is the conversation's, `owner` its window on Windows and `bus` the desktop's, which only the main thread can look up.
 pub struct Order { id: u64, what: Errand, gifs: bool, owner: u64 = 0, bus: str = "" }
 
-pub enum Found { Here(pal.Parcel), Icon(Vec<u8>), Trouble(str), Nothing }
+pub enum Found { Here(pal.Parcel), Icon(Vec<u8>), Folder(str), Trouble(str), Nothing }
 pub struct Brought { id: u64, got: Found }
 
 priv const TO_SEND: str = "Choose a Picture to Send"
+priv const LOGS_TITLE: str = "Choose a Folder for Chat Logs"
 priv const BY_HAND: str = "There's no window for choosing a file here. Type /picture and where it is, for example: /picture ~/Pictures/cat.jpg"
 
 /// Does each order, until `asks` closes.
@@ -44,6 +47,10 @@ priv fn fetched(o: Order) -> Found needs { Native, std.sys.Clock, std.sys.Fs, st
             .Some(path) => if path.len() > 0 { from_file(path, o.gifs) } else { .Nothing },
             .None => .Trouble(BY_HAND.clone()),
         },
+        .Folder => {
+            let .Some(at) = (if std.os.target() is .Windows { ask_windows_folder(o.owner, LOGS_TITLE) } else { ask_portal(o.bus, LOGS_TITLE, true) }) else { return .Trouble("There's no window for choosing a folder here. Type /logs folder and where it is in a conversation.") }
+            if at.len() > 0 { .Folder(at) } else { .Nothing }
+        },
         .Copied => {
             let (path, bytes): (str, Vec<u8>) = if std.os.target() is .Windows { copied_on_windows() } else { ("", copied_on_linux()) }
             if path.len() > 0 { return if pal.is_picture_path(path) { from_file(path, o.gifs) } else { .Nothing } }
@@ -71,22 +78,22 @@ priv const PORTAL: str = "org.freedesktop.portal.Desktop"
 
 /// Asks for a file the way every Linux desktop has it. The path, "" when they changed their mind, or nothing when
 /// there's no such thing here.
-priv fn ask_portal(at: str, title: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+priv fn ask_portal(at: str, title: str, folder: bool = false) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix } {
     let b = pal.Bus.new()
     b.open_at(at)
-    let got: Option<str> = ask_through(mut b, title)
+    let got: Option<str> = ask_through(mut b, title, folder)
     b.close()
     got
 }
 
-priv fn ask_through(mut b: pal.Bus, title: str) -> Option<str> needs { std.sys.Clock, std.sys.Net } {
+priv fn ask_through(mut b: pal.Bus, title: str, folder: bool) -> Option<str> needs { std.sys.Clock, std.sys.Net } {
     let asked: u32 = 0
     let began: u64 = std.sys.Clock.now() / 1000000
     // The window may be open for as long as they like, but the answer that it is comes soon.
     let taken: bool = false
     loop {
         if !b.is_open() { return .None }
-        if asked == 0 && b.me.len() > 0 { asked = b.call_any(PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", open_request(title), 0) }
+        if asked == 0 && b.me.len() > 0 { asked = b.call_any(PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", open_request(title, folder), 0) }
         while b.mail() is .Some(m) {
             if m.kind == pal.TROUBLE && m.re == asked && asked != 0 { return .None }
             if m.kind == pal.ANSWER && m.re == asked && asked != 0 { taken = true }
@@ -99,13 +106,20 @@ priv fn ask_through(mut b: pal.Bus, title: str) -> Option<str> needs { std.sys.C
 
 priv const KINDS: [str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]
 
-/// What `OpenFile` takes: no parent, a title, and a filter for pictures.
-fn open_request(title: str) -> Vec<u8> {
+/// What `OpenFile` takes: no parent, a title, and a filter for pictures, or that it's a folder.
+fn open_request(title: str, folder: bool = false) -> Vec<u8> {
     let b: Vec<u8> = []
     pal.put_text(mut b, "")
     pal.put_text(mut b, title)
     let all = pal.begin_list(mut b, 8)
     pal.even(mut b, 8)
+    if folder {
+        pal.put_text(mut b, "directory")
+        pal.put_sign(mut b, "b")
+        pal.put_u32(mut b, 1)
+        pal.end_list(mut b, all)
+        return b
+    }
     pal.put_text(mut b, "filters")
     pal.put_sign(mut b, "a(sa(us))")
     let filters = pal.begin_list(mut b, 8)
@@ -181,6 +195,54 @@ priv fn ask_windows(owner: u64, title: str) -> Option<str> needs { Native } {
     // Nothing chosen is no fault.
     let got: Option<str> = if f == 0 || t == 0 || p == 0 { .None } else if Native.choose(mut c) != 0 { .Some(words_at(p, PATH_ROOM)) } else if Native.choose_fault() == 0 { .Some("") } else { .None }
     for at in [f, t, p] { if at != 0 { let _ = Native.free(at) } }
+    if started { Native.com_end() }
+    got
+}
+
+/// The words at an address, up to the first 0. They're read eight bytes at a time, as Windows gives out memory.
+fn words_to_end(at: u64) -> str needs { Native } {
+    let w: Vec<u16> = []
+    if at == 0 { return "" }
+    for i in 0..PATH_ROOM {
+        let four: u64 = at_address(at + i * 8)
+        for s in [0u64, 16, 32, 48] { let x: u16 = ((four >> s) & 0xFFFF).to_u16(); if x == 0 { return try { std.sys.utf16_slice_to_utf8(w)? } catch { _ => "" } }; w.push(x) }
+    }
+    ""
+}
+
+/// Where Windows keeps documents, or "" when it won't say. They're often in OneDrive.
+pub fn documents_on_windows() -> str needs { Native } {
+    if !(std.os.target() is .Windows) { return "" }
+    let h = Held {}
+    let out: u64 = 0
+    let got: i32 = Native.known_folder(h.put(guid("fdd39ad0-238f-46af-adb4-6c85480369c7")), 0, 0, mut out)
+    let path: str = if got >= 0 { words_to_end(out) } else { "" }
+    h.drop()
+    path
+}
+
+/// Explorer's window for choosing a folder.
+priv fn ask_windows_folder(owner: u64, title: str) -> Option<str> needs { Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    let started: bool = Native.com_start(0, 2) >= 0
+    let h = Held {}
+    let it: u64 = com_new(mut h, "dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7", "d57c7288-d4ad-4768-be02-9d969532d960")
+    let got: Option<str> = .None
+    if it != 0 {
+        // Folders, only ones on a disk, and our own folder stays what it is.
+        let _ = com(it, 9, [0x68])
+        let _ = com(it, 17, [h.text(title)])
+        let said: i32 = com(it, 3, [owner])
+        if said >= 0 {
+            let out: u64 = h.put([0u8; 8])
+            let item: u64 = if com(it, 20, [out]) >= 0 { at_address(out) } else { 0 }
+            let named: u64 = h.put([0u8; 8])
+            if item != 0 && com(item, 5, [0x80058000, named]) >= 0 { got = .Some(words_to_end(at_address(named))) }
+            com_drop(item)
+        } else if said == -2147023673 { got = .Some("") }
+        com_drop(it)
+    }
+    h.drop()
     if started { Native.com_end() }
     got
 }

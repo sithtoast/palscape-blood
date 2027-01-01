@@ -323,6 +323,13 @@ pub struct State {
     hunting: bool = true,
     pub hunt: Hunt = Hunt {},
     can_invite: bool = false,
+    /// Which conversations are logged, how all of them show, what's to be written in the logs, and one to read.
+    keeping: Keeping = Keeping {},
+    showing: Showing = Showing {},
+    jots: Vec<Jot> = [],
+    reading: Option<LogAsk> = .None,
+    /// A new folder for them was typed, and has to be looked at.
+    moving: bool = false,
     inviting: Inviting = Inviting {},
     /// A link that's ready to open.
     open: str = "",
@@ -437,6 +444,7 @@ priv fn add_line(mut s: State, i: u64, move line: ChatLine) {
     let counts: bool = line.kind is .Theirs | .Auto | .Buzz
     // Whoever answers has read what's there.
     if line.kind is .Mine { s.chats[i].unread = 0; s.chats[i].read = std.num.max(s.chats[i].read, line.at) }
+    if !(line.kind is .Note) { jot(mut s, i, line) }
     if s.chats[i].lines.len() >= MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
     s.chats[i].lines.push(move line)
     if counts { is_news(mut s, i) }
@@ -576,7 +584,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             let people: Vec<Person> = s.chats[i].people.clone()
             note_props(mut s, people)
             if back { note_in(mut s, i, "You're back. The connection dropped, so you may have missed something."); return }
-            note_in(mut s, i, "You're in ${st.room.name} with ${st.occupants.len()} here.")
+            event_in(mut s, i, "You're in ${st.room.name} with ${st.occupants.len()} here.")
             s.show(i)
             if s.sealing.loud && s.chats[i].place.doors.len() > 0 { note_in(mut s, i, "Doors: ${std.text.join([d.shown() for d in s.chats[i].place.doors], ", ")}. /walk goes through one.") }
             if why is .Build { tell, .. } { if tell { s.note("It's yours. /room help says what you can change.") } else { built(mut s, why) } }
@@ -591,6 +599,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
                     s.chats[i].people[p].said_at = s.now
                 }
             }
+            if kind is .Theirs { cue(mut s, .Room) }
             let style: Option<TextStyle> = cut_style(tidy(m.text, m.style), m.text, m.text.len() - text.len())
             add_line(mut s, i, ChatLine { kind, from: m.from.clone(), text, at: m.at, style })
         },
@@ -602,11 +611,11 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .Entered(e) => if s.find_chat(.Room, e.room) is .Some(i) {
             leave_people(mut s.chats[i].people, e.occupant.name)
             s.chats[i].people.push(person(e.occupant))
-            note_in(mut s, i, "${e.occupant.name} entered.")
+            event_in(mut s, i, "${e.occupant.name} entered.")
         },
         .Left(l) => if s.find_chat(.Room, l.room) is .Some(i) {
             leave_people(mut s.chats[i].people, l.name)
-            note_in(mut s, i, "${l.name} left.")
+            event_in(mut s, i, "${l.name} left.")
         },
         .Sent(r) => if why is .Sealed { to, text, number, style } { on_letter_sent(mut s, to, text, number, style, r) } else if why is .Approve(name) { approved(mut s, name) } else if why is .Im { chat, text, style } {
             let i: u64 = open_chat(mut s, .Im, chat)
@@ -615,7 +624,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             if r.id.len() > 0 { let _ = s.seen.insert(r.id.clone()) }
             add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at, style: style.clone() })
             cue(mut s, .Sent)
-            if r.stored == .Some(true) { note_in(mut s, i, "$chat is offline and will get this later.") }
+            if r.stored == .Some(true) { event_in(mut s, i, "$chat is offline and will get this later.") }
         },
         .Profile(p) => match why {
             .Info { id } => for i in 0..s.infos.len() {
@@ -678,7 +687,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             if s.find_group(id) is .Some(i) { close_chat(mut s, i) }
         },
         .GroupLine(l) => if s.find_group(l.chat) is .Some(i) {
-            let news: bool = put_line(mut s, i, l)
+            let news: bool = put_line(mut s, i, l, false)
             s.chats[i].group.last_at = l.at
             if news && l.kind == "message" && l.from_number != .Some(s.number) {
                 heard_typing(mut s, i, l.from, false)
@@ -688,7 +697,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
             if i == s.active { s.look_at(i) }
         },
         .GroupHistory(h) => if s.find_group(h.chat) is .Some(i) {
-            for l in h.messages { let _ = put_line(mut s, i, l) }
+            for l in h.messages { let _ = put_line(mut s, i, l, true) }
             if i == s.active { s.look_at(i) }
         },
         .GroupTyping(t) => if s.find_group(t.chat) is .Some(i) { heard_typing(mut s, i, t.from, t.is_typing) },
@@ -1044,6 +1053,7 @@ priv fn put_group(mut s: State, g: GroupChat) -> u64 {
     }
     s.chats[i].title = title
     s.chats[i].unread = g.unread ?? 0
+    jot_move(mut s, [safe_name(s.me), "Group Chats", group_folder(g.id, s.chats[i].group.name)], [safe_name(s.me), "Group Chats", group_folder(g.id, g.name)])
     s.chats[i].group.name = g.name.clone()
     s.chats[i].group.members = g.members.clone()
     s.chats[i].group.invited = match g.invited { .Some(v) => v.clone(), .None => [] }
@@ -1065,7 +1075,7 @@ priv fn invited(mut s: State, g: GroupChat, from: str) {
 }
 
 /// Files a line where its `seq` belongs. False when it's there already.
-priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
+priv fn put_line(mut s: State, i: u64, l: GroupLine, old: bool) -> bool {
     if s.chats[i].lines.view_of().any(|x| x.mid == l.id) { return false }
     let message: bool = l.kind == "message"
     let kind: LineKind = if !message { .Note } else if l.from_number == .Some(s.number) { .Mine } else { .Theirs }
@@ -1081,6 +1091,7 @@ priv fn put_line(mut s: State, i: u64, l: GroupLine) -> bool {
     let at: u64 = s.chats[i].lines.len()
     while at > 0 && s.chats[i].lines[at - 1].seq > l.seq { at -= 1 }
     let line = ChatLine { kind, from: if message { l.from.clone() } else { "" }, text, at: l.at, mid: l.id.clone(), seq: l.seq, style: if message { tidy(l.text, l.style) } else { .None } }
+    jot(mut s, i, line, old)
     // `at` is never past the end.
     try { s.chats[i].lines.insert(at, line)? } catch { std.NotFound => return false }
     if s.chats[i].lines.len() > MAX_LINES { let _ = s.chats[i].lines.try_remove(0) }
@@ -1300,6 +1311,7 @@ pub fn State.set_avatar(mut s: State, to: str) { send(mut s, "setAvatar", std.js
 priv fn on_renamed(mut s: State, r: Renamed, why: Pending) {
     let mine: bool = r.number == s.number
     let news: bool = !same_name(r.from, r.to)
+    if mine { jot_move(mut s, [safe_name(r.from)], [safe_name(r.to)]) } else { jot_move(mut s, [safe_name(s.me), safe_name(r.from)], [safe_name(s.me), safe_name(r.to)]) }
     let known: str = "${r.from} is now known as ${r.to}."
     for i in 0..s.buddies.len() { if same_name(s.buddies[i].name, r.from) { s.buddies[i].name = r.to.clone() } }
     sort_buddies(mut s)
@@ -1315,7 +1327,7 @@ priv fn on_renamed(mut s: State, r: Renamed, why: Pending) {
     for c in 1..s.chats.len() {
         if s.chats[c].kind is .Im && same_name(s.chats[c].title, r.from) && !taken {
             s.chats[c].title = r.to.clone()
-            if news { note_in(mut s, c, known.clone()) }
+            if news { event_in(mut s, c, known.clone()) }
         }
         let here: bool = false
         for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, r.from) { s.chats[c].people[w].name = r.to.clone(); here = true } }
@@ -1479,7 +1491,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if picture_command(mut s, word, rest) || gif_command(mut s, word, rest) || icon_command(mut s, word, rest) || invites_command(mut s, word, rest) || open_command(mut s, word, rest) || music_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
+    if logs_command(mut s, word, rest) || picture_command(mut s, word, rest) || gif_command(mut s, word, rest) || icon_command(mut s, word, rest) || invites_command(mut s, word, rest) || open_command(mut s, word, rest) || music_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1510,7 +1522,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 38] = [
+priv const HELP: [str; 40] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1542,6 +1554,8 @@ priv const HELP: [str; 38] = [
     "/open NAME    join or watch what they're doing",
     "/live off     don't tell me who goes live        /live on       do",
     "/music on     show buddies what you listen to   /invites  invite a friend",
+    "/logs ims on  save them on this computer    /logs read NAME",
+    "/show times off   how messages look: times, styles",
     "/invisible    look offline         /visible      stop that",
     "/visible NAME they still see you   /hide NAME    or they don't",
     "/update       look for a new version    /update off   don't look by itself",
@@ -1575,10 +1589,10 @@ priv const MONTHS: [str; 12] = [
 ]
 
 /// The day a time is on in the zone `zone` seconds east of UTC, in days since 1970.
-priv fn day_of(at_ms: u64, zone: i64) -> i64 { ((at_ms / 1000).to_i64() + zone) / 86400 }
+fn day_of(at_ms: u64, zone: i64) -> i64 { ((at_ms / 1000).to_i64() + zone) / 86400 }
 
 /// The year, month and day `days` after 1970 began, by Howard Hinnant's civil_from_days.
-priv fn civil(days: i64) -> (i64, i64, i64) {
+fn civil(days: i64) -> (i64, i64, i64) {
     let z: i64 = days + 719468
     let era: i64 = z / 146097
     let doe: i64 = z % 146097

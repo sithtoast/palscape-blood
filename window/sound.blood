@@ -24,6 +24,7 @@ pub fn notes_of(pack: str, c: pal.Cue) -> (Vec<(u64, u64)>, Wave, f32) {
             .SignOn => ([(392, 120), (494, 120), (587, 220)], .Sine, 0.06),
             .SignOff => ([(587, 120), (494, 120), (392, 240)], .Sine, 0.06),
             .Group => ([(784, 100), (988, 140)], .Sine, 0.045),
+            .Room => ([(1319, 60)], .Sine, 0.025),
             .Alert => ([(523, 140), (392, 220)], .Triangle, 0.07),
         }
     }
@@ -37,6 +38,7 @@ pub fn notes_of(pack: str, c: pal.Cue) -> (Vec<(u64, u64)>, Wave, f32) {
         .SignOn => ([(392, 80), (523, 80), (659, 80), (784, 200)], .Triangle, 0.08),
         .SignOff => ([(784, 80), (659, 80), (523, 80), (392, 200)], .Triangle, 0.08),
         .Group => ([(880, 60), (1175, 100)], .Square, 0.035),
+        .Room => ([(1568, 40)], .Square, 0.025),
         .Alert => ([(660, 100), (440, 100), (660, 100), (440, 160)], .Square, 0.05),
     }
 }
@@ -88,11 +90,20 @@ fn put(mut out: Vec<u8>, t: str) { for i in 0..t.len() { out.push(t.byte(i)) } }
 /// Lowest byte first.
 fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let x: u64 = n; for _ in 0..bytes { out.push((x % 256).to_u8()); x /= 256 } }
 
-/// Plays what just happened. When it's several things, the last one.
+/// What to play of what just happened, or nothing. A sound they want to try comes first.
+pub fn App.sounds_now(mut a: App, all: Vec<pal.Cue>) -> Option<pal.Cue> {
+    let trying: Option<pal.Cue> = std.mem.take(mut a.sample)
+    if a.kept.sounds == "off" || a.kept.volume == 0 { return .None }
+    if trying is .Some(_) { return trying }
+    let heard: Vec<pal.Cue> = [c for c in all if !a.kept.quiet.contains(event_name(c))]
+    let n: u64 = heard.len()
+    if n > 0 { .Some(heard[n - 1]) } else { .None }
+}
+
+/// Plays what just happened, or a sound they want to try. When it's several things, the last one they want to hear.
 pub fn sound(mut a: App, mut d: Desk) needs { Native, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
     let all: Vec<pal.Cue> = std.mem.take(mut a.s.cues)
-    let n: u64 = all.len()
-    if n == 0 || a.kept.sounds == "off" { return }
-    let (notes, w, loud) = notes_of(a.kept.sounds, all[n - 1])
-    let _ = d.play(wav_of(notes, w, loud))
+    let .Some(c) = a.sounds_now(all) else { return }
+    let (notes, w, loud) = notes_of(a.kept.sounds, c)
+    let _ = d.play(wav_of(notes, w, loud * a.kept.volume.to_f32() / 100.0))
 }

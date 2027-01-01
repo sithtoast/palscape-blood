@@ -9,6 +9,24 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.18.0] - 2027-01-01
+
+### Added
+- **Chat logs** (both), off until you turn them on: IMs, chat rooms and group chats, one file for each conversation and
+  day, in Palscape Blood Logs in your Documents folder or wherever you choose. They're plain text, or encrypted so that
+  only Palscape Blood on that computer can read them. They start with what's said from then on. In the window, turn them
+  on under Chat Logs in Settings, and read them from there or from Chat Logs… in a conversation's menu. In the terminal,
+  `/logs ims on`, `/logs encrypted on` and `/logs read NAME`. Both clients on a computer share them, and each message is
+  only saved once.
+- **Times, emoticons and styles** (both): Settings, or `/show`, can leave out the times beside messages and other people's
+  colors and sizes, and in the window keep :-) as it was typed.
+- **Volume, and a switch for each sound** (window), with a button to hear it. There's a new sound for when someone talks
+  in a room, which starts off.
+
+### Changed
+- **Settings** (window) is a window of its own, with pages for General, Sounds and Chat Logs, instead of a menu. Signing
+  on automatically and when you're shown as idle are in it too.
+
 ## [0.17.0] - 2027-01-01
 
 ### Added

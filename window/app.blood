@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64), Gifs }
+pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64), Gifs, Prefs, Logs }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
@@ -62,6 +62,10 @@ pub enum Msg {
     Gifs(u64), ShutGifs, GifEdit(ui.FieldChange), GifSearch, MoreGifs, Over(str), Out(str), TakeGif(str), TakeLink(u64), HuntGifs(bool),
     /// Our buddy icon, the song we're listening to, and inviting friends.
     PickIcon, DropIcon, ShareMusic(bool), MakeInvite, CopyInvite(str), CancelInvite(str),
+    /// "Settings" (prefs.blood): which page, a switch, how loud, whether something makes a sound, and that sound now.
+    Prefs(bool), Tab(Tab), Prefer(Pref, bool), Volume(u64), Hear(str, bool), Sample(pal.Cue),
+    /// Where the chat logs go, and the window for reading them (shelf.blood), perhaps at a conversation by that name.
+    PickFolder, UsualFolder, ShowFolder, Logs(bool), ReadLog(str), LogTalk(u64), LogDay(u64), MoreLog, CopyLog,
     Focus(Win), Quit,
 }
 
@@ -233,6 +237,11 @@ pub struct App {
     gallery: Gallery = Gallery {},
     cards: Cards = Cards {},
     hunt: Hunting,
+    prefs_open: bool = false,
+    tab: Tab = .General,
+    /// A sound they want to hear.
+    sample: Option<pal.Cue> = .None,
+    shelf: Shelf = Shelf {},
     /// The invite that was copied last.
     gave: str = "",
     /// Set by anything that could change which emoji are on screen.
@@ -446,7 +455,8 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { a.want_face(b.avatar, b.icon ?? "", mut out) } }
     if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { want_prop(o, mut out) } }
     match win {
-        .Account | .Picture(_) | .Gifs => (),
+        .Account | .Picture(_) | .Gifs | .Prefs => (),
+        .Logs => for i in 0..std.num.min(a.shelf.lines.len(), a.shelf.shown) { collect(a.book, a.shelf.lines[i], mut out) },
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
             for e in [ASLEEP, WAITING] { out.push(e.clone()) }

@@ -92,8 +92,7 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(rule.clone())
     out.push(Line { text: "My Profile", msg: Msg.Info(s.me.clone()) })
     if s.can_invite { out.push(Line { text: "Invite a Friend…", msg: Msg.Ask(.Friend) }) }
-    out.push(Line { text: "Show Me as Idle…", msg: Msg.Pop(Popup { win: .Main, of: .Idle, x: 44.0, y: 38.0 }) })
-    out.push(Line { text: "Settings…", msg: Msg.Pop(Popup { win: .Main, of: .Settings, x: 44.0, y: 38.0 }) })
+    out.push(Line { text: "Settings…", msg: Msg.Prefs(true) })
     if s.can_report { out.push(Line { text: "Password and Sign-In…", msg: Msg.Account(true) }) }
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
     if s.may_ask_history() { out.push(Line { text: "Get IMs from Other Devices", msg: Msg.Command("/history") }) }
@@ -102,25 +101,6 @@ priv fn lines(a: App) -> Vec<Line> {
     if a.tray_up { out.push(Line { text: "Minimize to Tray", msg: Msg.Tuck }) }
     out.push(Line { text: "Sign Off", msg: Msg.Command("/signoff") })
     out.push(Line { text: "Quit", msg: Msg.Quit })
-    out
-}
-
-/// "Settings…" in that menu: what's on has a tick.
-pub fn settings(a: App) -> Vec<Item> {
-    let s = a.s
-    let all: Vec<(bool, str, bool, Msg)> = [
-        (true, "Dark Mode", a.dark, Msg.Dark(!a.dark)),
-        (true, "Use the Tray", a.kept.tray, Msg.UseTray(!a.kept.tray)),
-        (true, "Alerts When Buddies Go Live", s.hear_live, Msg.Command(if s.hear_live { "/live off" } else { "/live on" })),
-        (s.can_share, "Share What I'm Listening To", s.sharing, Msg.ShareMusic(!s.sharing)),
-        (s.can_hunt && s.can_picture, "GIF Search", s.hunting, Msg.HuntGifs(!s.hunting)),
-        (s.can_gif, "GIFs Play by Themselves", a.kept.gifs, Msg.MoveGifs(!a.kept.gifs)),
-    ]
-    let out: Vec<Item> = []
-    for (there, text, on, msg) in all { if there { out.push(Item { text: if on { "✓ $text" } else { "    $text" }, msg: msg.clone() }) } }
-    out.push(Item { text: "", msg: Msg.Never })
-    out.push(Item { text: "Sounds…", msg: Msg.Pop(Popup { win: .Main, of: .Sounds, x: 44.0, y: 38.0 }) })
-    out.push(Item { text: "New Versions…", msg: Msg.Pop(Popup { win: .Main, of: .Updates, x: 44.0, y: 38.0 }) })
     out
 }
 

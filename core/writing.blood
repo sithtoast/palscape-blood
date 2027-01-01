@@ -40,6 +40,8 @@ pub fn State.prefer(mut s: State, kept: Settings) {
     s.hear_live = kept.live
     s.hunting = kept.hunting
     s.sharing = kept.music
+    s.keeping = Keeping { ims: kept.log_ims, rooms: kept.log_rooms, groups: kept.log_groups, stamps: kept.log_times, sealed: kept.log_format == "encrypted", folder: kept.log_folder.clone() }
+    s.showing = Showing { times: kept.times, faces: kept.faces, styles: kept.styles }
     s.look = tidy("", .Some(TextStyle { size: some_text(kept.size), color: some_text(kept.color) })) ?? TextStyle {}
 }
 
@@ -50,6 +52,15 @@ pub fn State.remember(s: State, mut kept: Settings) {
     kept.live = s.hear_live
     kept.hunting = s.hunting
     kept.music = s.sharing
+    kept.log_ims = s.keeping.ims
+    kept.log_rooms = s.keeping.rooms
+    kept.log_groups = s.keeping.groups
+    kept.log_times = s.keeping.stamps
+    kept.log_format = if s.keeping.sealed { "encrypted" } else { "plain" }
+    kept.log_folder = s.keeping.folder.clone()
+    kept.times = s.showing.times
+    kept.faces = s.showing.faces
+    kept.styles = s.showing.styles
     kept.size = s.look.size.clone() ?? ""
     kept.color = s.look.color.clone() ?? ""
 }

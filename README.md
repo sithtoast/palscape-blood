@@ -120,7 +120,7 @@ A link in a message asks before it opens your browser, unless it goes to the ser
 
 Shortly after opening, and twice a day, the clients ask GitHub which release is the latest, and say so if it's newer.
 They send GitHub nothing about you, though like any website it sees your internet address. They don't download or
-install anything. New Versions, under Settings in the menu under your name, or `/update off` in the terminal, turns that off, and
+install anything. A switch in Settings, in the menu under your name, or `/update off` in the terminal, turns that off, and
 `/update` looks right away.
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
@@ -207,14 +207,28 @@ is Blood's own, which its authors say isn't for production.
 - Group chats, rooms, buzzes, away messages and IMs to the server's own account aren't encrypted. The server always
   knows who writes to whom, and when.
 
+## Chat logs
+
+Nothing is saved until you turn it on: under Chat Logs in Settings, or with `/logs ims on`, `/logs rooms on` and
+`/logs groups on`. From then on each conversation gets a file a day in `Palscape Blood Logs` in your Documents folder.
+Choose another folder there or with `/logs folder PATH`. Messages from before aren't added.
+
+- They're **plain text**, the encrypted IMs too, so any program on your computer can read them. On Windows, Documents is
+  often in OneDrive, which copies them to Microsoft.
+- Or they're **encrypted**, with a key that's kept on your computer like the ones for your IMs. Only Palscape Blood on that
+  computer can read them, so they're lost if its keys are.
+
+Read Chat Logs… in Settings shows them all, and so does `/logs read NAME` for one in the terminal. Turning them off, or
+changing how they're saved, leaves the ones you have as they are.
+
 ## What's where
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), pictures (`pictures`), looking for GIFs (`gifs`), buddy icons, backdrops and picture props (`media`), inviting friends (`invites`), what buddies are up to (`doing`), the song that's playing (`music`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`), TCP and TLS (`net`), and a Linux desktop's own sockets (`socket`, `bus`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), pictures (`pictures`), looking for GIFs (`gifs`), buddy icons, backdrops and picture props (`media`), inviting friends (`invites`), chat logs (`logs`), what buddies are up to (`doing`), the song that's playing (`music`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`), TCP and TLS (`net`), and a Linux desktop's own sockets (`socket`, `bus`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, asking for passwords (`ask`), and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), pictures (`photo`), choosing and pasting them (`fetch`), icons and backdrops (`cards`), finding GIFs and inviting friends (`hunt`), the song that's playing on Windows (`playing`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), the taskbar's menu on Windows (`jump`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over `core`'s `bus`, and on Windows they call it directly (`win`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), Settings (`prefs`), Chat Logs (`shelf`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), pictures (`photo`), choosing and pasting them (`fetch`), icons and backdrops (`cards`), finding GIFs and inviting friends (`hunt`), the song that's playing on Windows (`playing`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), the taskbar's menu on Windows (`jump`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over `core`'s `bus`, and on Windows they call it directly (`win`) |
 
 ## Not here
 
@@ -227,6 +241,7 @@ is Blood's own, which its authors say isn't for production.
 - Taking an old phone off your encryption devices. You can take off the computer you're on, and a new one when it
   joins. Where You're Signed On only signs devices off.
 - Asking about a new certificate's fingerprint, as the other clients do.
+- Sound packs you install yourself.
 
 On Windows:
 

@@ -74,8 +74,8 @@ pub struct Piece {
 pub struct Ink { size: f32, face: u8, color: u32, back: Option<u32> = .None, under: bool = false, strike: bool = false, link: str = "" }
 
 /// A message's bits as stretches of text and the inks they're in, over how its text looks without any.
-/// ":)" becomes 🙂 in them.
-pub fn inked(bits: Vec<pal.Bit>, plain: Ink, link: u32, mut runs: Vec<(str, u64)>, mut inks: Vec<Ink>) {
+/// ":)" becomes 🙂 in them, with `faces`.
+pub fn inked(bits: Vec<pal.Bit>, plain: Ink, link: u32, mut runs: Vec<(str, u64)>, mut inks: Vec<Ink>, faces: bool = true) {
     for b in bits {
         let bold: bool = b.has(pal.BOLD) || plain.face == BOLD
         let italic: bool = b.has(pal.ITALIC) || plain.face == ITALIC
@@ -85,7 +85,7 @@ pub fn inked(bits: Vec<pal.Bit>, plain: Ink, link: u32, mut runs: Vec<(str, u64)
             size: plain.size * b.scale, face, color: b.color ?? (if to { link } else { plain.color })
             back: b.back, under: to || b.has(pal.UNDERLINE), strike: b.has(pal.STRIKE), link: b.link.clone()
         })
-        runs.push((if to { b.text.clone() } else { smile(b.text) }, inks.len() - 1))
+        runs.push((if to || !faces { b.text.clone() } else { smile(b.text) }, inks.len() - 1))
     }
 }
 

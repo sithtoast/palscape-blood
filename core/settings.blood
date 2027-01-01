@@ -34,6 +34,20 @@ pub struct Settings {
     /// Whether there's a GIF search, and whether buddies see what we're listening to.
     @std.Json(rename: "gifSearch") hunting: bool = true,
     @std.Json(rename: "shareMusic") music: bool = false,
+    /// How loud the sounds are, in percent, and the ones that don't play, by the names in sound.blood.
+    volume: u64 = 100,
+    @std.Json(rename: "soundsOff") quiet: Vec<str> = ["roomMessage"],
+    /// How messages show: the time, smileys as pictures, and other people's colors and sizes.
+    @std.Json(rename: "showTimestamps") times: bool = true,
+    @std.Json(rename: "emoticons") faces: bool = true,
+    @std.Json(rename: "showStyles") styles: bool = true,
+    /// Which conversations are logged, and how: "plain" or "encrypted", and where, or "" for the usual folder.
+    @std.Json(rename: "logIMs") log_ims: bool = false,
+    @std.Json(rename: "logRooms") log_rooms: bool = false,
+    @std.Json(rename: "logGroupChats") log_groups: bool = false,
+    @std.Json(rename: "logTimestamps") log_times: bool = true,
+    @std.Json(rename: "logFormat") log_format: str = "plain",
+    @std.Json(rename: "logFolder") log_folder: str = "",
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.
@@ -41,6 +55,7 @@ pub fn settings_in(text: [u8]) -> Settings {
     let s: Settings = try { std.json.Cursor.new(text).decode<Settings>()? } catch { std.json.Bad { .. } => Settings {} }
     if s.idle_after > MAX_IDLE { s.idle_after = IDLE_AFTER }
     if !s.save { s.auto = false }
+    if s.volume > 100 { s.volume = 100 }
     if color_of(s.highlight) is .None { s.highlight = "#ffff00" }
     s
 }

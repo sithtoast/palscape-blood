@@ -298,6 +298,7 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
         a.s.now = now_ms()
         // Files for /picture, /save and the like.
         let _ = a.s.errands()
+        a.book.tend(mut a.s)
         a.s.share()
         if a.s.open.len() > 0 { let at: str = std.mem.take(mut a.s.open); a.s.note("Open this in your browser${if at.contains("#ticket=") { " within a minute" } else { "" }}: $at") }
         let _ = a.s.calm()
@@ -434,6 +435,7 @@ priv fn run(mut sc: Screen, mut a: App, target: pal.Target, ask: bool)
                 continue(next)
             }
         }
+        a.book.tend(mut a.s)
         a.start_over()
         a.recall(where)
         if a.remember() { pal.save_settings(a.kept) }
@@ -461,6 +463,7 @@ pub fn main() -> u8 {
         let told: bool = c.name.len() > 0 || c.host != "palscape.chat" || c.port != 5190 || c.insecure || c.cert.len() > 0
         let kept: pal.Settings = pal.load_settings()
         let a = App.new(if told { c.name.clone() } else { kept.name.clone() }, std.sys.Env.var("PALSCAPE_PASSWORD") ?? "", place, zone)
+        a.book.docs = pal.documents()
         a.save = kept.save
         a.auto = kept.auto && !told
         a.kept = kept

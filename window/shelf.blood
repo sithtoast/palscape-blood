@@ -1,0 +1,150 @@
+/// "Chat Logs" (Sources/PalscapeClient/ChatLogsWindow.swift): every conversation that was saved, its days, and what was
+/// said. Encrypted ones can only be read here.
+namespace palscape.window
+
+/// What the window wants from the disk: the whole list, opened at a conversation by that name, one of them, or a day.
+@derive(std.Eq, std.Show)
+pub enum Shelved { All(str), Talk(u64), Day(u64) }
+
+pub struct Shelf {
+    open: bool = false,
+    want: Option<Shelved> = .None,
+    all: Vec<pal.Logged> = [],
+    at: Option<u64> = .None,
+    days: Vec<pal.LogDay> = [],
+    day: Option<u64> = .None,
+    lines: Vec<str> = [],
+    /// Why there are none.
+    why: str = "",
+    /// How many of them it draws.
+    shown: u64 = LOG_PAGE,
+    copied: bool = false,
+    /// The folder they're in, to open it, and why a new one wouldn't do.
+    root: str = "",
+    reveal: bool = false,
+    trouble: str = "",
+}
+
+/// How many lines show before "Show More".
+pub const LOG_PAGE: u64 = 250
+
+/// Gets what the window wants. True when something has to be drawn again.
+pub fn tend_shelf(mut a: App, mut b: pal.Logbook) -> bool needs { pq.Native, Native, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process } {
+    let root: str = b.folder(a.s.keeping)
+    let news: bool = root != a.shelf.root
+    a.shelf.root = root.clone()
+    if a.shelf.reveal {
+        a.shelf.reveal = false
+        try { std.sys.Fs.make_dir_all(root)? } catch { std.sys.IoError { .. } => () }
+        a.shelf.trouble = if open_folder(root) { "" } else { "Couldn't open $root" }
+        news = true
+    }
+    let .Some(want) = std.mem.take(mut a.shelf.want) else { return news }
+    a.shelf.copied = false
+    match want {
+        .All(name) => {
+            a.shelf.all = pal.logs_at(root)
+            a.shelf.at = .None
+            a.shelf.days = []
+            for i in 0..a.shelf.all.len() {
+                let l = a.shelf.all[i]
+                if name.len() > 0 && pal.same_name(l.title, name) && pal.same_name(l.account, pal.safe_name(a.s.me)) { a.shelf.at = .Some(i) }
+            }
+            open_talk(mut a, mut b)
+        },
+        .Talk(i) => if i < a.shelf.all.len() { a.shelf.at = .Some(i); open_talk(mut a, mut b) },
+        .Day(i) => if i < a.shelf.days.len() { a.shelf.day = .Some(i); open_day(mut a, mut b) },
+    }
+    true
+}
+
+priv fn open_talk(mut a: App, mut b: pal.Logbook) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    a.shelf.days = if a.shelf.at is .Some(i) { pal.days_at(a.shelf.all[i].dir) } else { [] }
+    let n: u64 = a.shelf.days.len()
+    a.shelf.day = if n > 0 { .Some(n - 1) } else { .None }
+    open_day(mut a, mut b)
+}
+
+priv fn open_day(mut a: App, mut b: pal.Logbook) needs { pq.Native, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    a.shelf.shown = LOG_PAGE
+    let (lines, why): (Vec<str>, str) = if a.shelf.day is .Some(i) { b.read(a.shelf.days[i]) } else { ([], "") }
+    a.shelf.lines = lines
+    a.shelf.why = why
+}
+
+/// What a conversation is called there.
+pub fn App.log_title(a: App, of: Subject) -> str {
+    match of {
+        .Person(name) | .Buddy(name) => pal.safe_name(name),
+        .Room(id) => if a.chat_ix(id) is .Some(c) { "Room: ${pal.safe_name(a.s.chats[c].title)}" } else { "" },
+        .Chat(id) => if a.chat_ix(id) is .Some(c) { "Group: ${pal.group_folder(a.s.chats[c].group.id, a.s.chats[c].group.name)}" } else { "" },
+        _ => "",
+    }
+}
+
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+priv const TALKS_W: f32 = 190.0
+priv const DAYS_W: f32 = 112.0
+
+pub fn shelf(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let s = a.shelf
+    let side = v.style(ui.Style { bg: .Some(hue(p.look.side)) })
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let bold = v.style(type_style(11.0, BOLD, hue(p.look.faint)))
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let wide: f32 = std.num.max(v.width() - TALKS_W - DAYS_W - 2.0, 120.0)
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Chat Logs", "")
+        v.row("parts", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("talks", ui.Box { w: .Fixed(TALKS_W), h: .Fill, pad: ui.Insets.all(6.0), style: side }) { mut v =>
+                if s.all.len() == 0 && s.want is .None { note_of(a, p, mut v, "none", if a.s.keeping.any() { "No chat logs yet." } else { "No chat logs. Turn them on in Settings." }, caption, TALKS_W - 16.0) }
+                for i in 0..s.all.len() {
+                    if i == 0 || s.all[i].account != s.all[i - 1].account { v.row_at("who", i, ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", cut(s.all[i].account, 11.0, BOLD, TALKS_W - 26.0), bold) } }
+                    picked(p, mut v, "talk", i, s.all[i].title, TALKS_W - 30.0, s.at == .Some(i), .LogTalk(i))
+                }
+            }
+            v.col("l1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hue(p.look.control_line)) }) }) { mut v => v.space() }
+            v.scroll("days-${s.at ?? 0}", ui.Box { w: .Fixed(DAYS_W), h: .Fill, pad: ui.Insets.all(6.0), style: side }) { mut v =>
+                // The newest first: that's mostly what's looked for.
+                for n in 0..s.days.len() { let i: u64 = s.days.len() - 1 - n; picked(p, mut v, "day", i, "${s.days[i].day}${if s.days[i].sealed { " 🔒" } else { "" }}", DAYS_W, s.day == .Some(i), .LogDay(i)) }
+            }
+            v.col("l2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hue(p.look.control_line)) }) }) { mut v => v.space() }
+            v.scroll("text-${s.at ?? 0}-${s.day ?? 0}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), style: page }) { mut v =>
+                if s.why.len() > 0 { note_of(a, p, mut v, "why", s.why, caption, wide - 24.0) }
+                for i in 0..std.num.min(s.lines.len(), s.shown) { log_line(a, p, s.lines[i], i, wide - 24.0, mut v) }
+                if s.lines.len() > s.shown { v.row("more", ui.Box { justify: .Center, pad: ui.Insets.all(8.0) }) { mut v => push_button(p, mut v, "go", "Show More", true, false, .MoreLog) } }
+            }
+        }
+        rule(p, mut v, "rule")
+        v.row("foot", ui.Box { pad: ui.Insets.xy(10.0, 7.0), gap: 8.0, align: .Center }) { mut v =>
+            push_button(p, mut v, "again", "Refresh", true, false, .ReadLog(if s.at is .Some(i) { s.all[i].title.clone() } else { "" }))
+            v.space()
+            push_button(p, mut v, "copy", if s.copied { "Copied" } else { "Copy This Day" }, s.lines.len() > 0, false, .CopyLog)
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Logs(false))
+}
+
+priv fn picked(p: Pen, mut v: ui.View<Msg>, key: str, i: u64, text: str, wide: f32, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { radius: 5.0, bg: if on { .Some(hue(BLUE)) } else { .None }, hover_bg: .Some(hue(if on { BLUE } else { p.look.hover })), clip_children: true })
+    let ink = v.style(type_style(12.0, REGULAR, hue(if on { WHITE } else { p.look.ink })))
+    v.row_at(key, i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        let locked: bool = text.ends_with(" 🔒")
+        v.text("t", cut(if locked { text[0..text.len() - 5].clone() } else { text.clone() }, 12.0, REGULAR, wide), ink)
+        if locked { v.space(); icon(p, mut v, "lock", .Lock, hue(if on { WHITE } else { p.look.muted })) }
+    }
+}
+
+/// The time is paler than the rest, and so are the heading and what wasn't said by anyone.
+priv fn log_line(a: App, p: Pen, text: str, i: u64, wide: f32, mut v: ui.View<Msg>) {
+    let timed: bool = text.len() > 11 && text.byte(0) == '[' && text.byte(9) == ']'
+    let rest: str = if timed { text[11..].clone() } else { text.clone() }
+    let note: bool = i == 0 || rest.starts_with("*** ")
+    let inks: Vec<Ink> = [Ink { size: 12.0, face: REGULAR, color: p.look.faint }, Ink { size: 12.0, face: if i == 0 { BOLD } else if note { ITALIC } else { REGULAR }, color: if note { p.look.muted } else { p.look.ink } }]
+    let rows: Vec<Row> = wrap_inked(a.book, [(if timed { "${text[1..9]}  " } else { "" }, 0), (rest, 1)], inks, wide, 0.0)
+    v.col_at("line", i, ui.Box { pad: ui.Insets { bottom: if i == 0 { 6.0 } else { 1.0 } } }) { mut v =>
+        for r in 0..rows.len() { v.row_ix(r, ui.Box { h: .Fixed(16.0), align: .Center }) { mut v => put_inked(a, p, mut v, rows[r].pieces, inks) } }
+    }
+}

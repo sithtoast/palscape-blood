@@ -6,7 +6,7 @@ namespace pal
 
 /// What happened, for whoever plays a sound for it. `First` is an IM that starts a conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Cue { DoorOpen, DoorClose, First, Message, Sent, Buzz, SignOn, SignOff, Group, Alert }
+pub enum Cue { DoorOpen, DoorClose, First, Message, Sent, Buzz, SignOn, SignOff, Group, Room, Alert }
 
 /// A conversation this quiet starts over.
 priv const NEW_AGAIN: u64 = 900000
@@ -91,7 +91,7 @@ fn on_sent_elsewhere(mut s: State, m: SentElsewhere) {
     let i: u64 = open_chat(mut s, .Im, m.to)
     let me: str = s.me.clone()
     add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: m.text.clone(), at: m.at, style: tidy(m.text, m.style) })
-    if m.stored == .Some(true) { note_in(mut s, i, "${s.chats[i].title} is offline and will get this later.") }
+    if m.stored == .Some(true) { event_in(mut s, i, "${s.chats[i].title} is offline and will get this later.") }
 }
 
 /// Our status changed on another device. Idle is each device's own.

@@ -1,0 +1,156 @@
+/// Chat logs, and how messages show.
+namespace pal
+
+priv fn logging() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1798794969000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"rooms\",\"groups\",\"im\"]}}")?
+    s.keeping = Keeping { ims: true, rooms: true, groups: true }
+    s.jots = []
+    s
+}
+
+priv fn hi(id: str, from: str, text: str, at: u64) -> str { "{\"im\":{\"id\":\"$id\",\"from\":\"$from\",\"to\":\"n00b\",\"text\":\"$text\",\"at\":$at}}" }
+
+test "a folder's name is safe whatever it's called" {
+    assert safe_name("sk8rgrrl") == "sk8rgrrl" && safe_name("a/b\\c:d") == "a-b-c-d" && safe_name("../../x") == "-..-x"
+    assert safe_name("..") == "unnamed" && safe_name("") == "unnamed" && safe_name("dots...") == "dots" && safe_name("con") == "con-" && safe_name("com7.txt") == "com7.txt-" && safe_name("common") == "common"
+    assert safe_name("é".repeat(70)) == "é".repeat(64) && safe_name("what?\n") == "what--"
+    assert group_folder("ab12", "") == "ab12" && group_folder("ab12", "The Crew") == "The Crew [ab12]"
+}
+
+test "times, days and headings" {
+    assert day_stamp(1798794969000, 0) == "2027-01-01" && day_stamp(1798794969000, -43200) == "2026-12-31"
+    assert long_day(1798794969000, 0) == "Friday, January 1, 2027" && time_stamp(1798794969000, 0) == "[09:16:09] "
+    assert stamp_in("[09:16:09] amy: hi\nagain") == .Some((33369, "amy: hi")) && stamp_in("amy: hi") is .None && stamp_in("[aa:16:09] amy: hi") is .None
+}
+
+test "lines as a log has them" {
+    let l = ChatLine { kind: .Theirs, from: "amy", text: "hi", at: 1 }
+    assert logged(l) == "amy: hi" && logged(ChatLine { late: true, ..l.clone() }) == "amy: hi  (sent while you were offline)"
+    assert logged(ChatLine { text: "/me waves", ..l.clone() }) == "* amy waves" && logged(ChatLine { kind: .Auto, ..l.clone() }) == "amy (auto-response): hi"
+    assert logged(ChatLine { kind: .Buzz, text: "BUZZ!!!", ..l.clone() }) == "*** amy: BUZZ!!!" && logged(ChatLine { kind: .Note, from: "", text: "bo left.", ..l }) == "*** bo left."
+}
+
+test "only what's turned on is kept, and answers to commands aren't" {
+    let s = logging()?
+    feed(mut s, hi("m1", "amy", "hello", 1798794970000))?
+    assert s.jots.len() == 1 && s.jots[0].folder == ["n00b", "amy"] && s.jots[0].text == "amy: hello" && s.jots[0].head == "Palscape: n00b and amy"
+    s.submit("/help")
+    s.submit("/show")
+    assert s.jots.len() == 1
+    s.keeping.ims = false
+    feed(mut s, hi("m2", "amy", "psst", 1798794971000))?
+    assert s.jots.len() == 1
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"The Attic\",\"category\":\"x\",\"topic\":\"\",\"scene\":\"lobby\",\"count\":1},\"occupants\":[]}}")?
+    feed(mut s, "{\"said\":{\"room\":\"The Attic\",\"from\":\"amy\",\"text\":\"yo\",\"id\":\"r1\",\"at\":1798794972000}}")?
+    assert s.jots.len() == 3 && s.jots[1].text.contains("You're in The Attic") && s.jots[2].folder == ["n00b", "Rooms", "The Attic"] && s.jots[2].text == "amy: yo"
+}
+
+test "a new name takes the folder with it" {
+    let s = logging()?
+    feed(mut s, "{\"renamed\":{\"number\":7,\"from\":\"amy\",\"to\":\"amelia\"}}")?
+    assert s.jots.len() == 1 && s.jots[0].folder == ["n00b", "amy"] && s.jots[0].to == ["n00b", "amelia"]
+    feed(mut s, "{\"renamed\":{\"number\":10002,\"from\":\"n00b\",\"to\":\"l33t\"}}")?
+    assert s.jots[1].folder == ["n00b"] && s.jots[1].to == ["l33t"]
+}
+
+test "logs are written, once each, and read back" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let b = Logbook { docs: td.path().clone() }
+        let k = Keeping { ims: true }
+        let one = Jot { folder: ["n00b", "amy"], head: "Palscape: n00b and amy", at: 1798794969000, text: "amy: hi" }
+        assert b.write([one.clone(), Jot { at: 1798794970000, text: "n00b: two\nlines", ..one.clone() }], k, 0) == ""
+        let all: Vec<Logged> = logs_at(b.folder(k))
+        assert all.len() == 1 && all[0].account == "n00b" && all[0].title == "amy"
+        let days: Vec<LogDay> = days_at(all[0].dir)
+        assert days.len() == 1 && days[0].day == "2027-01-01" && !days[0].sealed
+        assert b.read(days[0]) == (["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: hi", "[09:16:10] n00b: two", "lines"], "")
+        // The same words again are a line of their own, unless they came from another program or from the history.
+        assert b.write([Jot { at: 1798794970000, ..one.clone() }], k, 0) == ""
+        let (lines, _) = b.read(days[0])
+        assert lines.len() == 5
+        let other = Logbook { docs: b.docs.clone() }
+        assert other.write([Jot { at: 1798794970000, ..one.clone() }], k, 0) == "" && b.write([Jot { old: true, ..one.clone() }], k, 0) == ""
+        let (same, _) = b.read(days[0])
+        assert same.len() == 5
+        // Another day, and a folder that moves.
+        assert b.write([Jot { at: 1798894969000, ..one.clone() }, Jot { folder: ["n00b", "amy"], to: ["n00b", "amelia"] }], k, 0) == ""
+        let moved: Vec<Logged> = logs_at(b.folder(k))
+        assert moved.len() == 1 && moved[0].title == "amelia" && days_at(moved[0].dir).len() == 2
+    }
+}
+
+test "encrypted logs open with their own key only" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let key: Vec<u8> = [7u8 for _ in 0..32]
+        let b = Logbook { docs: td.path().clone(), key: .Some(key.clone()) }
+        let k = Keeping { ims: true, sealed: true }
+        let one = Jot { folder: ["n00b", "amy"], head: "Palscape: n00b and amy", at: 1798794969000, text: "amy: a secret\nin two lines" }
+        assert b.write([one.clone()], k, 0) == "" && b.write([Jot { at: 1798794999000, text: "n00b: ok", ..one }], k, 0) == ""
+        let days: Vec<LogDay> = days_at(logs_at(b.folder(k))[0].dir)
+        assert days.len() == 1 && days[0].sealed
+        let raw: str = std.sys.Fs.read_text(days[0].path)?
+        assert raw.starts_with("$SEALED_MARK\n") && !raw.contains("secret") && !raw.contains("amy")
+        let (lines, why) = b.read(days[0])
+        assert why == "" && lines == ["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: a secret", "in two lines", "[09:16:39] n00b: ok"]
+        let wrong = Logbook { docs: b.docs.clone(), key: .Some([8u8 for _ in 0..32]) }
+        let (none, said) = wrong.read(days[0])
+        assert none.len() == 0 && said == CANT_OPEN
+    }
+}
+
+test "/logs and /show" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let s = logging()?
+        s.keeping = Keeping {}
+        let b = Logbook { docs: td.path().clone() }
+        s.submit("/logs ims on")
+        s.submit("/logs times off")
+        assert s.keeping == Keeping { ims: true, stamps: false }
+        s.submit("/logs times on")
+        s.submit("/logs on")
+        assert s.keeping.rooms && s.keeping.groups
+        let kept = Settings {}
+        s.remember(mut kept)
+        assert kept.log_ims && kept.log_rooms && kept.log_times && kept.log_format == "plain"
+        feed(mut s, hi("m1", "amy", "hello", 1798794970000))?
+        b.tend(mut s)
+        s.submit("/logs read AMY")
+        b.tend(mut s)
+        assert last_note(s) == "[09:16:10] amy: hello"
+        // Both files of a day that was only encrypted for part of it.
+        b.key = .Some([7u8 for _ in 0..32])
+        s.keeping.sealed = true
+        feed(mut s, hi("m2", "amy", "psst", 1798794980000))?
+        b.tend(mut s)
+        s.submit("/logs read amy")
+        b.tend(mut s)
+        let c = s.chats[s.active]
+        assert last_note(s) == "[09:16:20] amy: psst" && c.lines.view_of().any(|l| l.kind is .Note && l.text == "[09:16:10] amy: hello")
+        s.submit("/logs read bob")
+        b.tend(mut s)
+        assert last_note(s).contains("no log of bob")
+        s.submit("/logs read amy 2020-01-01")
+        b.tend(mut s)
+        assert last_note(s).contains("There are: 2027-01-01")
+        // A folder has to be one that can be there.
+        s.submit("/logs folder nowhere")
+        b.tend(mut s)
+        assert s.keeping.folder == "" && last_note(s).contains("whole path")
+        s.submit("/logs folder ${td.path()}/more")
+        b.tend(mut s)
+        assert s.keeping.folder == "${td.path()}/more" && b.folder(s.keeping) == s.keeping.folder
+        s.submit("/show styles off")
+        assert !s.showing.styles && s.showing.times
+        let l = ChatLine { kind: .Theirs, from: "amy", text: "hi", at: 1, style: .Some(TextStyle { color: .Some("#d6293e") }) }
+        assert styled_for(s.showing, l) is .None && styled_for(Showing {}, l) is .Some(_) && styled_for(s.showing, ChatLine { kind: .Mine, ..l }) is .Some(_)
+    }
+}
