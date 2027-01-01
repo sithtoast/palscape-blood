@@ -72,9 +72,33 @@ pub shareable extern service Native {
     @target(os: "windows")
     fn copy_in(to: u64, from: [u8]) = "RtlMoveMemory";
     @target(os: "windows")
+    fn copy_out(@ptr mut to: [u8], from: u64, size: u64) = "RtlMoveMemory";
+    @target(os: "windows")
     fn copy_pixels_in(to: u64, @ptr from: [u32], size: u64) = "RtlMoveMemory";
     @target(os: "windows")
     fn copy_pixels(@ptr mut to: [u32], from: u64, size: u64) = "RtlMoveMemory";
+
+    /// The clipboard, and the system's window for choosing a file (fetch.blood).
+    @target(os: "windows")
+    fn clip_open(window: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows")
+    fn clip_shut() -> i32 = "CloseClipboard";
+    @target(os: "windows")
+    fn clip(kind: u32) -> u64 = "GetClipboardData";
+    @target(os: "windows")
+    fn clip_kind(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW";
+    @target(os: "windows")
+    fn hold(what: u64) -> u64 = "GlobalLock";
+    @target(os: "windows")
+    fn let_go(what: u64) -> i32 = "GlobalUnlock";
+    @target(os: "windows")
+    fn size_of(what: u64) -> u64 = "GlobalSize";
+    @target(os: "windows")
+    fn dropped(files: u64, which: u32, to: u64, room: u32) -> u32 = "DragQueryFileW";
+    @target(os: "windows")
+    fn choose(mut c: WinChoice) -> i32 = "GetOpenFileNameW";
+    @target(os: "windows")
+    fn choose_fault() -> u32 = "CommDlgExtendedError";
 
     @target(os: "windows")
     fn module(name: u64) -> u64 = "GetModuleHandleW";

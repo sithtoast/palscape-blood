@@ -4,7 +4,7 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason, TextSize(u64), TextColor(u64), Marker(u64), Room(u64), Guest(u64, str), Topics, Scenes, Targets, Spots(u64) }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason, TextSize(u64), TextColor(u64), Marker(u64), Room(u64), Guest(u64, str), Topics, Scenes, Targets, Spots(u64), Picture(u64, str), ShowFrom }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
@@ -29,14 +29,14 @@ pub fn choices(a: App, of: Subject) -> Vec<Item> {
 pub fn items(a: App, of: Subject) -> Vec<Item> {
     let line = Item { text: "", msg: Msg.Never }
     match of {
-        .Buddy(name) => [
+        .Buddy(name) => and_going(a, name, [
             Item { text: "Send Instant Message", msg: Msg.OpenIm(name.clone()) },
             Item { text: "Get Info", msg: Msg.Info(name.clone()) },
             Item { text: "Move to…", on: a.s.groups.len() > 1, msg: Msg.MoveTo(name.clone()) },
             line.clone(), blocking(a, name),
             Item { text: "Remove Buddy", msg: Msg.Command("/remove $name") },
             line.clone(), warning(a, name), reporting(a, name),
-        ],
+        ]),
         .MoveTo(name) => [Item { text: g.name.clone(), on: !g.members.view_of().any(|m| pal.same_name(m, name)), msg: Msg.Move(name.clone(), g.name.clone()) } for g in a.s.groups],
         .Group(name) => {
             let at: u64 = a.s.group_at(name) ?? 0
@@ -125,6 +125,8 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             for c in all { out.push(Item { text: cut(c, 13.0, REGULAR, MENU_W - 30.0), on: now != c, msg: Msg.Topic(c.clone()) }) }
             out
         },
+        .Picture(id, sha) => photo_items(a, id, sha),
+        .ShowFrom => [Item { text: name.clone(), on: (if a.edit is .Some(e) { e.from != who } else { true }), msg: Msg.ShowFrom(who.clone()) } for (who, name) in WHOSE],
         .Scenes => [Item { text: name.clone(), on: a.plan.scene != id, msg: Msg.Scene(id.clone()) } for (id, name) in pal.SCENES],
         .Targets => {
             let .Some(d) = a.doors else { return [] }
@@ -134,14 +136,30 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
         .Spots(i) => [Item { text: pal.SPOTS[n].0.clone(), on: i < a.worn.len() && a.worn[i].spot() != n, msg: Msg.Spot(i, n) } for n in 0..pal.SPOTS.len()],
         .Person(name) => {
             if pal.same_name(name, a.s.me) { return [Item { text: "Get Info", msg: Msg.Info(name.clone()) }] }
-            [
+            and_going(a, name, [
                 Item { text: "Send Instant Message", msg: Msg.OpenIm(name.clone()) },
                 Item { text: "Get Info", msg: Msg.Info(name.clone()) },
-                Item { text: "Add Buddy", on: a.buddy(name) is .None, msg: Msg.Command("/add $name") },
+                    Item { text: "Add Buddy", on: a.buddy(name) is .None, msg: Msg.Command("/add $name") },
                 line.clone(), blocking(a, name), warning(a, name), reporting(a, name),
-            ]
+            ])
         },
     }
+}
+
+/// Whose pictures can show by themselves.
+pub const WHOSE: [(str, str); 3] = [("everyone", "Everyone"), ("buddies", "My Buddies"), ("nobody", "Nobody")]
+
+/// With a way to join or watch what they're doing, when there is one.
+priv fn and_going(a: App, name: str, all: Vec<Item>) -> Vec<Item> {
+    let .Some(b) = a.buddy(name) else { return all.clone() }
+    let .Some(x) = a.s.buddies[b].playing() else { return all.clone() }
+    if x.link().len() == 0 { return all.clone() }
+    let out: Vec<Item> = []
+    for i in 0..all.len() {
+        if i == 2 { out.push(Item { text: cut("${x.verb()} ${x.title}", 13.0, REGULAR, MENU_W - 30.0), msg: Msg.GoTo(name.clone()) }) }
+        out.push(all[i].clone())
+    }
+    out
 }
 
 priv fn blocking(a: App, name: str) -> Item {

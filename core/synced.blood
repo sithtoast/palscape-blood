@@ -344,8 +344,8 @@ priv fn file_pieces(mut s: State, v: Vault, key: str) needs { std.sys.Fs, std.sy
     for e in all {
         if e.control is .Some(_) || e.at + KEEP_DAYS * DAY <= s.now || e.at > s.now + DAY { continue }
         if had.view_of().any(|k| k.id == e.id) || more.view_of().any(|k| k.id == e.id) { continue }
-        let pic: bool = e.picture is .Some(_)
-        more.push(Kept { id: e.id.clone(), at: e.at, with: e.with.clone(), number: e.number, mine: e.mine, text: words_of(e.text, pic), style: if pic { .None } else { tidy(e.text, e.style) }, proof: e.proof.clone(), synced: .Some(true) })
+        let pic: Option<Picture> = if e.picture is .Some(p) && p.sound() { e.picture.clone() } else { .None }
+        more.push(Kept { id: e.id.clone(), at: e.at, with: e.with.clone(), number: e.number, mine: e.mine, text: if e.picture is .Some(_) { picture_words(e.text, pic is .Some(_)) } else { e.text.clone() }, style: if e.picture is .Some(_) { .None } else { tidy(e.text, e.style) }, proof: e.proof.clone(), picture: pic, synced: .Some(true) })
     }
     // What's on screen already came some other way.
     for k in more { if !s.seen.contains(k.id) { s.sealing.sync.added += 1 } }

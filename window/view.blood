@@ -70,6 +70,7 @@ pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
             .Account => account(a, p, mut v),
             .Chat(id) => if a.chat_ix(id) is .Some(c) && a.talk_ix(id) is .Some(t) { conversation(a, p, c, t, mut v) },
             .Info(id) => if a.info_ix(id) is .Some(i) { profile(a, p, i, mut v) },
+            .Picture(id) => if a.viewer_ix(id) is .Some(i) { viewer(a, p, i, mut v) },
         }
         // In the window that asked for it, when one did.
         if win == (if a.vault.open { Win.Account } else { Win.Main }) && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
@@ -350,6 +351,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
         my_header(a, p, mut v)
         if a.s.lost is .Some(l) { reconnecting(p, mut v, l.why, a.s.next_try()) }
         if a.s.alert.len() > 0 && !(a.ask is .Some(.VisibleTo)) { alert(a, p, mut v) }
+        if a.s.live is .Some(l) { gone_live(a, p, mut v, l) }
         // One question at a time: a device that's new to the account's encryption has just signed on too.
         if a.s.sealing.strangers.len() > 0 { whose(p, mut v, a.s.sealing.strangers[0].name) } else if a.s.asker() is .Some(x) { approval(p, mut v, x.name) } else if a.s.newcomer is .Some(n) { newcomer(a, p, mut v, n) } else if a.s.unsaved_way_back { question(p, mut v, "no-recovery", "Save a recovery code", pal.NO_RECOVERY, ("Later", .PutOff), ("Make One…", .Account(true))) } else if a.updates.shown(a.kept) { new_version(a, p, mut v) }
         v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 }, style: side }) { mut v =>
@@ -420,6 +422,19 @@ priv fn alert(a: App, p: Pen, mut v: ui.View<Msg>) {
     v.row("alert", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), style: back }) { mut v =>
         v.text_box("text", a.s.alert, .Fill, .Hug, ink)
         v.button_box("shut", "×", .Fixed(16.0), .Fixed(16.0), shut, .Hush)
+    }
+}
+
+/// A buddy went live.
+priv fn gone_live(a: App, p: Pen, mut v: ui.View<Msg>, l: pal.BuddyLive) {
+    let back = v.style(ui.Style { bg: .Some(sheer(RED, 0.12)) })
+    v.row("live", ui.Box { gap: 6.0, pad: ui.Insets.all(8.0), align: .Center, style: back }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            line_of(a, p, mut v, "who", l.shown(), 11.0, BOLD, hue(p.look.ink))
+            line_of(a, p, mut v, "what", l.activity.title, 10.0, REGULAR, hue(p.look.muted))
+        }
+        if l.activity.link().len() > 0 { push_button(p, mut v, "go", "Watch", true, true, .GoLive) }
+        push_button(p, mut v, "shut", "Dismiss", true, false, .HushLive)
     }
 }
 
@@ -653,7 +668,7 @@ priv fn picker(a: App, p: Pen, mut v: ui.View<Msg>) {
 // ── icons, drawn here because SF Symbols only exist on Apple's systems ──────────────────────
 
 @derive(Copy)
-pub enum Icon { AddBuddy, Rooms, Lock, Unlocked, Power, Note, Busy, People, Info, Refresh, Plus, More, Search, Bell }
+pub enum Icon { AddBuddy, Rooms, Lock, Unlocked, Power, Note, Busy, People, Info, Refresh, Plus, More, Search, Bell, Photo }
 
 /// An icon that does something when it's clicked.
 pub fn tool(p: Pen, mut v: ui.View<Msg>, key: str, which: Icon, _help: str, move msg: Msg) {
@@ -716,6 +731,14 @@ pub fn icon(p: Pen, mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
                 c.line(at(8.4, 13.6), at(9.6, 13.6), st)
                 c.arc(at(9.0, 7.0), 7.4, PI * 0.82, PI * 1.18, ui.canvas.StrokeStyle { width: 1.1, ..st })
                 c.arc(at(9.0, 7.0), 7.4, -PI * 0.18, PI * 0.18, ui.canvas.StrokeStyle { width: 1.1, ..st })
+            },
+            .Photo => {
+                round_box(mut c, 1.5, 2.0, 15.0, 12.0, st)
+                c.arc(at(5.6, 5.8), 1.1, 0.0, TURN, st)
+                c.line(at(3.4, 12.0), at(8.2, 7.8), st)
+                c.line(at(8.2, 7.8), at(10.8, 10.4), st)
+                c.line(at(10.8, 10.4), at(12.6, 8.8), st)
+                c.line(at(12.6, 8.8), at(15.2, 11.4), st)
             },
             .Plus => {
                 c.line(at(9.0, 3.5), at(9.0, 12.5), st)

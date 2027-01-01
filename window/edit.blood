@@ -25,7 +25,7 @@ pub fn Edit.changes(e: Edit) -> pal.ProfileEdit {
         about: .Some(e.about.text.clone()), location: .Some(e.location.value.clone()), interests: .Some(pal.names_in(e.interests.value)), country: .Some(e.country.clone())
         hide_last_seen: .Some(!e.set.contains(.LastSeen)), searchable: .Some(e.set.contains(.Listed)), random_chat: .Some(e.set.contains(.RandomChat))
         hide_former_names: .Some(e.set.contains(.HideNames)), messages_from: .Some(if e.set.contains(.BuddiesOnly) { "buddies" } else { "everyone" })
-        require_authorization: .Some(e.set.contains(.AskMe))
+        require_authorization: .Some(e.set.contains(.AskMe)), pictures_from: .Some(e.from.clone())
     }
 }
 
@@ -94,6 +94,11 @@ pub fn edit(a: App, p: Pen, mut v: ui.View<Msg>) {
                 rule(p, mut v, "rule2")
                 switch(p, mut v, 5, e, "Only my buddies can send me IMs", .BuddiesOnly)
                 switch(p, mut v, 6, e, "Ask me before someone adds me to their buddy list", .AskMe)
+                v.row("whose", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("is", "Show pictures from", v.style(type_style(13.0, REGULAR, hue(p.look.ink))))
+                    country_button(p, mut v, for (who, name) in WHOSE { if who == e.from { break name.clone() } } else { "My Buddies" }, 130.0, .ShowFrom)
+                }
+                v.text_box("pictures", match e.from { "everyone" => "Pictures show as soon as they arrive.", "nobody" => "Nobody can send you pictures.", _ => "Pictures from people who aren't your buddies arrive blurred. Click Show to see one." }, .Fill, .Hug, caption)
                 v.text_box("strangers", "With “only my buddies”, you won't be offered to strangers in Random Chat either.", .Fill, .Hug, caption)
             }
         }

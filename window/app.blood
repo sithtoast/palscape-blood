@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64) }
+pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64) }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
@@ -50,6 +50,13 @@ pub enum Msg {
     Account(bool), Blank(Blank, ui.FieldChange), Guard(Guarding), PutOff,
     /// Puts the buddy list away in the tray, gets it back, has a tray or not, and what closing the buddy list does.
     Tuck, Untuck, UseTray(bool), ShutMain,
+    /// Pictures, by their hash and the conversation they're in: in a window of its own, shown though it's not
+    /// from a buddy, hidden, playing, saved. Then choosing one to send, and not.
+    Look(u64, str), ShutPicture(u64), Bare(str), HidePicture(str, bool), Play(str, bool), SavePicture(u64, str), PickPicture(u64), DropPicture(u64),
+    /// Whose pictures show, and whether GIFs move by themselves.
+    ShowFrom(str), MoveGifs(bool),
+    /// What a buddy is doing, or went live with: goes there. And no more of that alert.
+    GoTo(str), GoLive, HushLive,
     Focus(Win), Quit,
 }
 
@@ -80,6 +87,8 @@ pub struct Edit {
     interests: ui.TextField,
     about: Note,
     country: str = "",
+    /// Whose pictures show: "everyone", "buddies" or "nobody".
+    from: str = "buddies",
     set: Vec<Setting> = [],
 }
 
@@ -118,6 +127,8 @@ pub struct Talk {
     shake_from: u64 = 0,
     offset: i32 = 0,
     slide: f32 = 0.0,
+    /// The picture that goes with what's typed.
+    parcel: Option<pal.Parcel> = .None,
 }
 
 /// How far up it can scroll.
@@ -214,6 +225,7 @@ pub struct App {
     rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     book: Book,
     art: Vec<Art> = [],
+    gallery: Gallery = Gallery {},
     /// Set by anything that could change which emoji are on screen.
     touched: bool = true,
 }
@@ -271,6 +283,7 @@ priv fn App.fill_edit(mut a: App) {
     e.location.set(p.location)
     e.interests.set(std.text.join(p.interests, ", "))
     e.about.set(a.book, p.about)
+    e.from = p.pictures_from ?? "buddies"
     e.country = match p.country { .Some(c) => c.clone(), .None => "" }
     e.set = [s for (s, on) in [
         (Setting.LastSeen, !(p.hide_last_seen ?? false)), (Setting.Listed, p.searchable ?? true), (Setting.RandomChat, p.random_chat ?? false),
@@ -412,7 +425,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { out.push(b.avatar.clone()) } }
     if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { out.push(o.emoji.clone()) } }
     match win {
-        .Account => (),
+        .Account | .Picture(_) => (),
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
             for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
@@ -423,6 +436,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
             for c in group_chats(a.s) { collect(a.book, a.s.chats[c].title, mut out) }
             for q in a.s.invites { collect(a.book, q.title, mut out) }
             collect(a.book, a.s.my_standing(), mut out)
+            if a.s.live is .Some(l) { collect(a.book, l.shown(), mut out); collect(a.book, l.activity.title, mut out) }
             for b in a.s.buddies {
                 out.push(b.avatar.clone())
                 collect(a.book, b.doing(a.s.now), mut out)

@@ -22,7 +22,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
     let room: bool = chat.kind is .Room
     let group: bool = chat.kind is .Group
     let wide: f32 = v.width() - if room { PEOPLE_W + 1.0 } else if group { MEMBERS_W + 1.0 } else { 0.0 }
-    let typing: str = if a.s.cut() { "Not connected. Reconnecting…" } else { chat.typing_now() }
+    let typing: str = if a.s.cut() { "Not connected. Reconnecting…" } else { a.s.goings_on(c) }
     let tall: f32 = v.height()
     let white = v.style(ui.Style { bg: .Some(hue(p.look.page)), clip_children: true })
     let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
@@ -46,7 +46,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                 let over: f32 = talk.most()
                 let at = ui.ListAt { first: 0, end: n - from, anchor: 0, top: if talk.scroll < over { talk.scroll - over } else { 0.0 }, sticky: .None, count: n - from }
                 v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
-                    for i in from..n { said(a, p, chat.lines[i], i - from, wide, mut v, pal.new_day(chat.lines, i, a.s.now, a.zone)) }
+                    for i in from..n { said(a, p, chat.id, chat.lines[i], i - from, wide, mut v, pal.new_day(chat.lines, i, a.s.now, a.zone)) }
                 }
             }
             v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll(talk.id, -dy)), _ => .Pass } }
@@ -56,8 +56,18 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             rule(p, mut v, "rule")
             format_bar(a, p, t, mut v)
             preview(a, p, t, wide, mut v)
+            parcel_strip(a, p, t, mut v)
             v.row("foot", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, gap: 8.0, align: if talk.input.tall > 1 { .End } else { .Center } }) { mut v =>
                 message_box(a, p, t, if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, mut v)
+                if chat.kind is .Im && a.s.can_picture {
+                    let can: bool = a.gallery.busy == 0 && a.s.no_pictures(c).len() == 0
+                    let round = v.style(ui.Style { radius: 5.0, hover_bg: if can { .Some(hue(p.look.hover)) } else { .None } })
+                    v.row("picture", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
+                        // It says why not.
+                        v.on_click(.PickPicture(talk.id))
+                        icon(p, mut v, "i", .Photo, hue(if can { p.look.muted } else { p.look.off }))
+                    }
+                }
                 if chat.kind is .Im && a.s.can_buzz {
                     let there: bool = !(a.buddy(chat.title) is .Some(b) && a.s.buddies[b].status == "offline")
                     let round = v.style(ui.Style { radius: 5.0, hover_bg: if there { .Some(hue(p.look.hover)) } else { .None } })
@@ -66,7 +76,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                         icon(p, mut v, "i", .Bell, hue(if there { p.look.muted } else { p.look.off }))
                     }
                 }
-                push_button(p, mut v, "send", "Send", talk.input.text.trim().len() > 0, false, .Submit(talk.id))
+                push_button(p, mut v, "send", "Send", talk.input.text.trim().len() > 0 || talk.parcel is .Some(_), false, .Submit(talk.id))
             }
         }
         if room {
@@ -175,12 +185,12 @@ priv fn group_header(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
 
 /// "5:36 PM n00b: a/s/l?", the time in a column of its own and the rest wrapped beside it.
 /// Over it, the day, when that isn't the day of the line before.
-priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<Msg>, day: Option<str>) {
+priv fn said(a: App, p: Pen, id: u64, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<Msg>, day: Option<str>) {
     if day is .Some(d) {
         let caption = v.style(type_style(10.0, SEMIBOLD, hue(p.look.faint)))
         v.col_ix(i, ui.Box {}) { mut v =>
             v.row("day", ui.Box { h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => v.text("t", d, caption) }
-            said(a, p, l, 0, wide, mut v, .None)
+            said(a, p, id, l, 0, wide, mut v, .None)
         }
         return
     }
@@ -218,6 +228,7 @@ priv fn said(a: App, p: Pen, l: pal.ChatLine, i: u64, wide: f32, mut v: ui.View<
                     put_inked(a, p, mut v, rows[r].pieces, inks)
                 }
             }
+            if l.picture is .Some(pic) { photo(a, p, id, l, pic, wide - time_w - 24.0, mut v) }
             if l.late { v.row("late", ui.Box { h: .Fixed(13.0), align: .Center }) { mut v => v.text("t", pal.LATE, stamp) } }
         }
     }

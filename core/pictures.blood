@@ -1,0 +1,710 @@
+/// Pictures and GIFs in encrypted IMs (PROTOCOL.md, sections 6ar and 6as). Each is a file with a key of its
+/// own. The server keeps the files, and the keys travel inside the IMs. A GIF is two files: its first frame,
+/// and the GIF itself.
+namespace pal
+
+pub const PICTURE_SIDE: u64 = 2048
+pub const PICTURE_BYTES: u64 = 1048576
+pub const GIF_SIDE: u64 = 1024
+pub const GIF_BYTES: u64 = 4194304
+pub const GIF_FRAMES: u64 = 500
+/// The pixels of all its frames together: what decoding it can cost.
+pub const GIF_PIXELS: u64 = 150000000
+const THUMB_SIDE: u64 = 128
+const THUMB_BYTES: u64 = 8192
+/// Files travel in parts of this many bytes.
+const PART: u64 = 32768
+/// What encryption adds to a file.
+const TAG: u64 = 16
+/// Parts on their way at once.
+priv const AT_ONCE: u64 = 6
+/// Bytes of opened pictures to hold on to. The oldest go first, and can be fetched again.
+priv const HOLD: u64 = 67108864
+/// What older apps show for a picture without a caption.
+pub const NO_CAPTION: str = "[Picture — update Palscape to see it]"
+/// What our own versions before 0.16 kept instead.
+priv const OLD_WORDS: str = "[Picture: this app can't show it yet]"
+priv const PICTURE_AAD: str = "Palscape picture v1"
+priv const NONCE: [u8; 12] = [0; 12]
+
+/// The moving part of a GIF, as an IM carries it. Binary fields are base64, here and in `Picture`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Motion { bytes: u64 = 0, frames: u64 = 0, id: str = "", key: str = "", sha256: str = "", @std.Json(rename: "type") kind: str = "" }
+
+/// A picture, as an IM carries it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Picture {
+    @std.Json(omit_empty: true) animation: Option<Motion> = .None,
+    bytes: u64 = 0,
+    height: u64 = 0,
+    id: str = "",
+    key: str = "",
+    sha256: str = "",
+    /// A small JPEG of it, to show until the rest is here.
+    @std.Json(omit_empty: true) thumb: Option<str> = .None,
+    @std.Json(rename: "type") kind: str = "",
+    width: u64 = 0,
+}
+
+@derive(std.Json)
+struct PutPicture { upload: str, index: u64, count: u64, @std.Json(rename: "for") to: str, data: str }
+@derive(std.Json)
+pub struct PictureStored { upload: str = "", id: str = "" }
+@derive(std.Json)
+struct GetPart { id: str, index: u64 }
+@derive(std.Json)
+pub struct PicturePart { id: str, index: u64, count: u64 = 0, data: str }
+
+// ── what may be shown ───────────────────────────────────────────────────────────────────────
+
+priv fn good_file(id: str, key: str, sha: str, bytes: u64, most: u64) -> bool {
+    let letters: bool = id.len() == 22 && std.bytes.of_str(id).view_of().all(|c| (c >= 'a' && c <= 'z') || (c >= '2' && c <= '7'))
+    letters && sized(key, 32) && sized(sha, 32) && bytes > TAG && bytes <= most + TAG
+}
+
+priv fn sized(text: str, n: u64) -> bool { try { unb64(text)?.len() == n } catch { _ => false } }
+
+/// Whether everything about it looks right. Nothing is fetched or decoded for one that doesn't.
+pub fn Picture.sound(p: Picture) -> bool {
+    good_file(p.id, p.key, p.sha256, p.bytes, PICTURE_BYTES) && (p.kind == "image/jpeg" || p.kind == "image/png")
+        && p.width > 0 && p.height > 0 && p.width <= PICTURE_SIDE && p.height <= PICTURE_SIDE
+}
+
+/// The GIF, if that looks right. If not, the still shows.
+pub fn Picture.moving(p: Picture) -> Option<Motion> {
+    let .Some(m) = p.animation else { return .None }
+    if good_file(m.id, m.key, m.sha256, m.bytes, GIF_BYTES) && m.kind == "image/gif" && m.frames >= 2 && m.frames <= GIF_FRAMES { .Some(m.clone()) } else { .None }
+}
+
+/// The small one inside the IM.
+pub fn Picture.small(p: Picture) -> Option<Vec<u8>> {
+    let .Some(t) = p.thumb else { return .None }
+    let bytes: Vec<u8> = try { unb64(t)? } catch { _ => return .None }
+    if bytes.len() == 0 || bytes.len() > THUMB_BYTES { .None } else { .Some(bytes) }
+}
+
+/// "GIF, 320×240".
+pub fn Picture.called(p: Picture) -> str { "${if p.moving() is .Some(_) { "GIF" } else { "Picture" }}, ${p.width}×${p.height}" }
+
+fn caption(text: str) -> str { if text == NO_CAPTION { "" } else { text.clone() } }
+
+/// What to show as the words of an IM with a picture, which may be one we can't show.
+fn picture_words(text: str, sound: bool) -> str { let t: str = caption(text); if t.len() == 0 && !sound { "[A picture that can't be opened]" } else { t } }
+
+/// What was said and the picture with it, of an IM that was kept. Ours from before 0.16 kept no picture, and
+/// the synced history leaves the small one out, but the proof has the whole IM.
+fn Kept.shown(k: Kept) -> (str, Option<Picture>) {
+    let old: bool = k.text.starts_with(OLD_WORDS)
+    if k.picture is .None && !old { return (k.text.clone(), .None) }
+    let proven: Option<Payload> = if k.proof is .Some(f) { try { .Some(std.json.Cursor.new(unb64(f.payload)?[..]).decode<Payload>()?) } catch { _ => .None } } else { .None }
+    let whole: Option<Picture> = if proven is .Some(y) { y.picture.clone() } else { .None }
+    if k.picture is .Some(p) {
+        let q: Picture = p.clone()
+        if whole is .Some(w) && w.id == q.id { if q.thumb is .None { q.thumb = w.thumb.clone() }; if q.animation is .None { q.animation = w.animation.clone() } }
+        return (k.text.clone(), .Some(q))
+    }
+    match (whole, proven) { (.Some(w), .Some(y)) if w.sound() => (caption(y.text), .Some(w.clone())), _ => (k.text.clone(), .None) }
+}
+
+/// Whether a picture shows straight away, or waits for a click. `policy` is whose we show.
+pub fn shows_at_once(mine: bool, buddy: bool, policy: str) -> bool { mine || policy == "everyone" || (policy == "buddies" && buddy) }
+
+/// Whether the picture of a line in conversation `i` shows.
+pub fn State.shows(s: State, i: u64, l: ChatLine) -> bool {
+    let .Some(p) = l.picture else { return false }
+    if s.album.bared.contains(p.sha256) { return true }
+    let who: str = s.chats[i].title.clone()
+    let buddy: bool = s.buddies.view_of().any(|b| same_name(b.name, who) && b.pending != .Some(true))
+    let policy: str = if s.mine is .Some(m) { m.pictures_from ?? "buddies" } else { "buddies" }
+    shows_at_once(l.kind is .Mine, buddy, policy)
+}
+
+// ── files ───────────────────────────────────────────────────────────────────────────────────
+
+/// The file as the server keeps it. Its key is used once, so the nonce may be zeros.
+fn seal_file(key: [u8], plain: [u8]) -> Vec<u8> fails { Snag } { seal(key, NONCE[..], PICTURE_AAD, plain)? }
+
+/// Checks a file against what the IM said, and opens it.
+fn open_file(file: [u8], key: str, sha: str) -> Vec<u8> fails { Snag } {
+    let h = std.crypto.sha256(file)
+    if b64(h[..]) != sha { fail .CannotDecrypt }
+    unseal(unb64(key)?[..], NONCE[..], PICTURE_AAD, file)?
+}
+
+priv fn parts_of(bytes: u64) -> u64 { std.num.max((bytes + PART - 1) / PART, 1) }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Print { Missing, Coming, Here }
+
+/// A file of a picture we've seen, by the hash of it.
+struct Shot { sha: str, id: str, key: str, bytes: u64, here: bool = false, why: str = "", parts: Vec<Vec<u8>> = [], asked: u64 = 0, got: u64 = 0, data: Vec<u8> = [] }
+
+/// What this run of the program has of other people's pictures, and ours on their way out.
+pub struct Album {
+    shots: Vec<Shot> = [],
+    /// Shown though they're from someone whose pictures wait.
+    bared: Set<str> = Set.new(),
+    loads: Vec<Load> = [],
+    next_load: u64 = 1,
+    /// Files to send, by `Chat.id`, with what to say about them, and pictures to save.
+    picks: Vec<(u64, str, str)> = [],
+    keeps: Vec<(u64, Picture)> = [],
+}
+
+priv fn shot_at(s: State, sha: str) -> Option<u64> { for i in 0..s.album.shots.len() { if s.album.shots[i].sha == sha { break .Some(i) } } else { .None } }
+
+/// A picture's own bytes, once they're here.
+pub fn State.print(s: State, sha: str) -> Option<Vec<u8>> { if shot_at(s, sha) is .Some(i) && s.album.shots[i].here { .Some(s.album.shots[i].data.clone()) } else { .None } }
+
+pub fn State.has_print(s: State, sha: str) -> bool { if shot_at(s, sha) is .Some(i) { s.album.shots[i].here } else { false } }
+
+/// Why it can't be shown, or "".
+pub fn State.print_trouble(s: State, sha: str) -> str { if shot_at(s, sha) is .Some(i) { s.album.shots[i].why.clone() } else { "" } }
+
+/// Starts getting a file, unless it's here, on its way, or didn't work.
+fn State.fetch(mut s: State, id: str, key: str, sha: str, bytes: u64) {
+    if s.cut() || !s.online || shot_at(s, sha) is .Some(_) { return }
+    s.album.shots.push(Shot { sha: sha.clone(), id: id.clone(), key: key.clone(), bytes, parts: [[] for _ in 0..parts_of(bytes)] })
+    ask_parts(mut s, s.album.shots.len() - 1)
+}
+
+/// Gets a picture, and its GIF when it has one.
+pub fn State.develop(mut s: State, p: Picture) {
+    if !p.sound() { return }
+    s.fetch(p.id, p.key, p.sha256, p.bytes)
+    if s.has_print(p.sha256) && p.moving() is .Some(m) { s.fetch(m.id, m.key, m.sha256, m.bytes) }
+}
+
+pub fn State.bare(mut s: State, sha: str) { let _ = s.album.bared.insert(sha.clone()) }
+
+priv fn ask_parts(mut s: State, i: u64) {
+    while s.album.shots[i].asked < s.album.shots[i].parts.len() && s.album.shots[i].asked < s.album.shots[i].got + AT_ONCE {
+        let index: u64 = s.album.shots[i].asked
+        s.album.shots[i].asked += 1
+        let sha: str = s.album.shots[i].sha.clone()
+        send(mut s, "getPicturePart", std.json.encode(GetPart { id: s.album.shots[i].id.clone(), index }), .Part { sha })
+    }
+}
+
+fn on_part(mut s: State, p: PicturePart, sha: str) {
+    let .Some(i) = shot_at(s, sha) else { return }
+    if s.album.shots[i].here || s.album.shots[i].why.len() > 0 || p.index >= s.album.shots[i].parts.len() { return }
+    let bytes: Vec<u8> = try { unb64(p.data)? } catch { _ => [] }
+    if bytes.len() == 0 || s.album.shots[i].parts[p.index].len() > 0 { spoiled(mut s, i, "This picture can't be opened."); return }
+    s.album.shots[i].parts[p.index] = bytes
+    s.album.shots[i].got += 1
+    if s.album.shots[i].got < s.album.shots[i].parts.len() { ask_parts(mut s, i); return }
+    let file: Vec<u8> = []
+    for part in std.mem.take(mut s.album.shots[i].parts) { append(mut file, part[..]) }
+    let plain: Option<Vec<u8>> = try { .Some(open_file(file[..], s.album.shots[i].key, sha)?) } catch { _ => .None }
+    let .Some(data) = plain else { spoiled(mut s, i, "This picture can't be opened."); return }
+    s.album.shots[i].data = data
+    s.album.shots[i].here = true
+    thin_out(mut s)
+}
+
+priv fn spoiled(mut s: State, i: u64, why: str) { s.album.shots[i].why = why.clone(); s.album.shots[i].parts = [] }
+
+fn on_part_fault(mut s: State, sha: str, e: Refusal) {
+    let .Some(i) = shot_at(s, sha) else { return }
+    if s.album.shots[i].why.len() == 0 { spoiled(mut s, i, if e.code == "noSuchPicture" { "This picture has expired." } else { e.message }) }
+}
+
+/// Lets go of the oldest when there's a lot. The newest always stays.
+priv fn thin_out(mut s: State) {
+    let held: u64 = 0
+    for x in s.album.shots { held += x.data.len() }
+    let i: u64 = 0
+    while held > HOLD && i + 1 < s.album.shots.len() {
+        if !s.album.shots[i].here { i += 1; continue }
+        held -= s.album.shots[i].data.len()
+        let _ = s.album.shots.try_remove(i)
+    }
+}
+
+// ── making one ready ────────────────────────────────────────────────────────────────────────
+
+/// A picture ready to encrypt and send. `gif` is empty when it doesn't move.
+pub struct Parcel { data: Vec<u8>, kind: str, w: u64, h: u64, thumb: Vec<u8>, gif: Vec<u8> = [], frames: u64 = 0, note: str = "" }
+
+pub enum Unfit { NoPicture, TooBig }
+
+pub fn Unfit.words(u: Unfit) -> str {
+    match u { .NoPicture => "That isn't a picture Palscape can read. Try a PNG, JPEG, GIF or WebP.", .TooBig => "That picture is too detailed to send, even shrunk. Try another." }
+}
+
+/// Makes a picture ready from a file's bytes: small enough, turned the right way up, and made anew, so nothing
+/// of where or with what it was taken is left. Slow for a large one, so call it away from the window.
+pub fn prepare(bytes: [u8], can_gif: bool = true) -> Parcel fails { Unfit } {
+    if clean_gif(bytes) is .Some(g) && g.frames > 1 {
+        let p: Parcel = still(first_frame(g.data[..])?)?
+        // The still has the size of the GIF's screen, and both go by it.
+        if can_gif && g.fits() && p.w == g.w && p.h == g.h { p.gif = g.data.clone(); p.frames = g.frames }
+        else { p.note = "This GIF goes as a still picture: it's too big to send moving." }
+        return p
+    }
+    still(upright(bytes)?)?
+}
+
+priv fn upright(bytes: [u8]) -> image.Image fails { Unfit } {
+    let caps = image.Caps { max_pixels: 64000000 }
+    let .Some(h) = image.probe(bytes, caps) else { fail .NoPicture }
+    // A photo from a phone is many times what goes out.
+    let most: u64 = std.num.max(h.w, h.h).to_u64()
+    let pic: image.Image = try { if h.format is .Jpeg && most >= PICTURE_SIDE * 2 { image.jpeg_decode(bytes, caps, 4)? } else { image.decode(bytes, caps)? } } catch { _ => fail Unfit.NoPicture }
+    turned(pic, if h.format is .Jpeg { orientation(bytes) } else { 1 })
+}
+
+priv fn first_frame(gif: [u8]) -> image.Image fails { Unfit } {
+    try {
+        let r = image.gif_open(gif, image.Caps {})?
+        if image.gif_next(gif, mut r)? is .Some(_) { let f = r.shown(); image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() } } else { fail Unfit.NoPicture }
+    } catch { _ => fail Unfit.NoPicture }
+}
+
+priv fn still(pic: image.Image) -> Parcel fails { Unfit } {
+    try {
+        for side in [PICTURE_SIDE, 1600u64, 1200, 900] {
+            let fitted: image.Image = within(pic, side)?
+            let clear: bool = see_through(fitted)
+            if clear {
+                let png: Vec<u8> = image.png_encode(fitted)?
+                if png.len() <= PICTURE_BYTES { return Parcel { data: png, kind: "image/png", w: fitted.w.to_u64(), h: fitted.h.to_u64(), thumb: thumbnail(fitted)? } }
+            }
+            let flat: image.Image = image.flatten_rgba(fitted, 0xFFFFFF)?
+            for quality in [85u32, 75, 60] {
+                let jpeg: Vec<u8> = image.jpeg_encode_420(flat, quality)?
+                if jpeg.len() <= PICTURE_BYTES { return Parcel { data: jpeg, kind: "image/jpeg", w: flat.w.to_u64(), h: flat.h.to_u64(), thumb: thumbnail(flat)? } }
+            }
+        }
+    } catch { _ => fail Unfit.NoPicture }
+    fail .TooBig
+}
+
+priv fn thumbnail(pic: image.Image) -> Vec<u8> fails { image.Error } {
+    for (side, quality) in [(THUMB_SIDE, 70u32), (THUMB_SIDE, 45), (96u64, 40), (64, 40)] {
+        let jpeg: Vec<u8> = image.jpeg_encode_420(image.flatten_rgba(within(pic, side)?, 0xFFFFFF)?, quality)?
+        if jpeg.len() <= THUMB_BYTES { return jpeg }
+    }
+    []
+}
+
+/// `w` by `h` made to fit in a square of `side`.
+pub fn fit_in(w: u64, h: u64, side: u64) -> (u64, u64) {
+    let most: u64 = std.num.max(w, h)
+    if most <= side { (w, h) } else { (std.num.max(w * side / most, 1), std.num.max(h * side / most, 1)) }
+}
+
+/// It, no larger than `side` on either side.
+pub fn within(pic: image.Image, side: u64) -> image.Image fails { image.Error } {
+    let (w, h) = fit_in(pic.w.to_u64(), pic.h.to_u64(), side)
+    if w == pic.w.to_u64() && h == pic.h.to_u64() { image.Image { w: pic.w, h: pic.h, pixels: pic.pixels.clone() } } else { image.resize_with_cap(pic, w.to_u32(), h.to_u32(), 64000000)? }
+}
+
+priv fn see_through(pic: image.Image) -> bool {
+    let at: u64 = 3
+    while at < pic.pixels.len() { if pic.pixels[at] != 255 { return true }; at += 4 }
+    false
+}
+
+/// Which way up a JPEG's camera was held, from its EXIF data: 1 to 8, where 1 is as it is.
+fn orientation(d: [u8]) -> u64 {
+    let at: u64 = 2
+    while at + 4 <= d.len && d[at] == 0xFF && d[at + 1] != 0xDA {
+        let n: u64 = d[at + 2].to_u64() << 8 | d[at + 3].to_u64()
+        if d[at + 1] == 0xE1 && n >= 16 && at + 2 + n <= d.len && d[at + 4] == 'E' && d[at + 5] == 'x' && d[at + 6] == 'i' && d[at + 7] == 'f' {
+            return tiff_orientation(d[at + 10..at + 2 + n])
+        }
+        if n < 2 { return 1 }
+        at += 2 + n
+    }
+    1
+}
+
+priv fn tiff_word(t: [u8], at: u64, small_end: bool) -> u64 { if at + 2 > t.len { 0 } else if small_end { t[at].to_u64() | t[at + 1].to_u64() << 8 } else { t[at].to_u64() << 8 | t[at + 1].to_u64() } }
+
+priv fn tiff_orientation(t: [u8]) -> u64 {
+    if t.len < 10 { return 1 }
+    let small_end: bool = t[0] == 'I'
+    let first: u64 = if small_end { tiff_word(t, 4, small_end) | tiff_word(t, 6, small_end) << 16 } else { tiff_word(t, 4, small_end) << 16 | tiff_word(t, 6, small_end) }
+    for n in 0..tiff_word(t, first, small_end) {
+        let e: u64 = first + 2 + n * 12
+        if e + 12 > t.len { return 1 }
+        if tiff_word(t, e, small_end) == 0x0112 { let v: u64 = tiff_word(t, e + 8, small_end); return if v >= 1 && v <= 8 { v } else { 1 } }
+    }
+    1
+}
+
+/// Turned and mirrored as EXIF's `how` says.
+priv fn turned(move pic: image.Image, how: u64) -> image.Image {
+    if how <= 1 { return pic }
+    let (w, h): (u64, u64) = (pic.w.to_u64(), pic.h.to_u64())
+    let (nw, nh): (u64, u64) = if how >= 5 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..nh {
+        for x in 0..nw {
+            let (fx, fy): (u64, u64) = match how {
+                2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x),
+                6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), _ => (w - 1 - y, x),
+            }
+            let at: u64 = (fy * w + fx) * 4
+            for k in 0..4 { out.push(pic.pixels[at + k]) }
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels: out }
+}
+
+// ── GIFs ────────────────────────────────────────────────────────────────────────────────────
+
+/// A GIF with nothing but its frames, their colors and timing, and how often it loops.
+pub struct CleanGif { data: Vec<u8>, w: u64, h: u64, frames: u64 }
+
+pub fn CleanGif.fits(g: CleanGif) -> bool {
+    g.data.len() <= GIF_BYTES && std.num.max(g.w, g.h) <= GIF_SIDE && g.frames <= GIF_FRAMES && g.w * g.h * g.frames <= GIF_PIXELS
+}
+
+priv fn gif_word(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 }
+priv fn same_bytes(a: [u8], b: [u8]) -> bool { a.len == b.len && (for i in 0..a.len { if a[i] != b[i] { break false } } else { true }) }
+
+/// Where the data blocks from `at` on end, or nothing if they're cut short.
+priv fn blocks_end(d: [u8], from: u64) -> Option<u64> {
+    let at: u64 = from
+    loop {
+        if at >= d.len { return .None }
+        let n: u64 = d[at].to_u64()
+        at += 1 + n
+        if n == 0 { return .Some(at) }
+    }
+}
+
+/// Reads a GIF without decoding it, and leaves out everything that isn't drawn. Nothing if it's damaged. Every
+/// one goes through this before it's sent, and again before it's shown, so none costs more than it may.
+pub fn clean_gif(d: [u8]) -> Option<CleanGif> {
+    if d.len < 13 || !(d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8' && (d[4] == '7' || d[4] == '9') && d[5] == 'a') { return .None }
+    let (w, h): (u64, u64) = (gif_word(d, 6), gif_word(d, 8))
+    if w == 0 || h == 0 { return .None }
+    let at: u64 = 13 + if d[10] & 0x80 != 0 { 3u64 << ((d[10] & 7).to_u64() + 1) } else { 0 }
+    if at > d.len { return .None }
+    let out: Vec<u8> = std.slice.to_vec(d[0..at])
+    let frames: u64 = 0
+    // How the next frame is timed.
+    let (timed, until): (u64, u64) = (0, 0)
+    while at < d.len {
+        let start: u64 = at
+        if d[at] == 0x3B { break }
+        if d[at] == 0x21 {
+            if at + 2 > d.len { return .None }
+            let .Some(end) = blocks_end(d, at + 2) else { return .None }
+            if d[at + 1] == 0xF9 { timed = start; until = end }
+            if d[at + 1] == 0x01 { timed = 0; until = 0 }
+            if d[at + 1] == 0xFF && d[at + 2] == 11 && end >= at + 14 && (same_bytes(d[at + 3..at + 14], "NETSCAPE2.0") || same_bytes(d[at + 3..at + 14], "ANIMEXTS1.0")) { append(mut out, d[start..end]) }
+            at = end
+            continue
+        }
+        if d[at] != 0x2C || at + 10 > d.len { return .None }
+        let (fw, fh): (u64, u64) = (gif_word(d, at + 5), gif_word(d, at + 7))
+        if fw == 0 || fh == 0 || gif_word(d, at + 1) + fw > w || gif_word(d, at + 3) + fh > h { return .None }
+        let size_at: u64 = at + 10 + if d[at + 9] & 0x80 != 0 { 3u64 << ((d[at + 9] & 7).to_u64() + 1) } else { 0 }
+        if size_at >= d.len || d[size_at] < 2 || d[size_at] > 8 { return .None }
+        let .Some(end) = blocks_end(d, size_at + 1) else { return .None }
+        append(mut out, d[timed..until])
+        timed = 0
+        until = 0
+        append(mut out, d[start..end])
+        frames += 1
+        at = end
+    }
+    if frames == 0 { return .None }
+    out.push(0x3B)
+    .Some(CleanGif { data: out, w, h, frames })
+}
+
+// ── sending ─────────────────────────────────────────────────────────────────────────────────
+
+/// A file on its way to the server.
+struct Crate { file: Vec<u8>, key: str, sha: str, id: str = "" }
+
+/// A picture on its way. Its letter waits for it.
+struct Load {
+    n: u64,
+    to: str,
+    parcel: Parcel,
+    crates: Vec<Crate> = [],
+    /// The one being sent, its parts that were sent, and the ones the server has.
+    at: u64 = 0,
+    sent: u64 = 0,
+    got: u64 = 0,
+}
+
+/// Why a picture can't go to conversation `i`, or "".
+pub fn State.no_pictures(s: State, i: u64) -> str {
+    if !(s.chats[i].kind is .Im) { "Pictures only go in IMs." }
+    else if s.cut() || !s.online { "You're not connected just now." }
+    else if !s.can_picture { "This server doesn't take pictures." }
+    else if !(s.sealing.phase is .On) || same_name(s.chats[i].title, s.sealing.host) { "Pictures only go in encrypted IMs, and these aren't." }
+    else { "" }
+}
+
+/// Sends a picture in conversation `i`, with what was said about it.
+pub fn State.send_picture(mut s: State, i: u64, said: str, move parcel: Parcel) {
+    let why: str = s.no_pictures(i)
+    if why.len() > 0 { note_in(mut s, i, why); return }
+    let to: str = s.chats[i].title.clone()
+    let n: u64 = s.album.next_load
+    s.album.next_load += 1
+    s.album.loads.push(Load { n, to: to.clone(), parcel })
+    s.sealing.letters.push(Letter { to, text: said.trim().clone(), load: n })
+    s.sealing.work = true
+}
+
+/// How much of the pictures for conversation `i` is there, in percent.
+pub fn State.sending(s: State, i: u64) -> Option<u64> {
+    let (all, done): (u64, u64) = (0, 0)
+    for l in s.album.loads {
+        if !(s.chats[i].kind is .Im) || !same_name(l.to, s.chats[i].title) { continue }
+        for n in 0..l.crates.len() { let parts: u64 = parts_of(l.crates[n].file.len()); all += parts; done += if n < l.at { parts } else if n == l.at { l.got } else { 0 } }
+        if l.crates.len() == 0 { all += 1 }
+    }
+    if all == 0 { .None } else { .Some(done * 100 / all) }
+}
+
+/// Encrypts the ones that aren't yet, and sends what can go.
+fn load_up(mut s: State) needs { std.sys.Random } fails { Snag } {
+    for i in 0..s.album.loads.len() {
+        if s.album.loads[i].crates.len() > 0 { continue }
+        for plain in [s.album.loads[i].parcel.data.clone(), s.album.loads[i].parcel.gif.clone()] {
+            if plain.len() == 0 { continue }
+            let key: Vec<u8> = random(32)?
+            let file: Vec<u8> = seal_file(key[..], plain[..])?
+            let h = std.crypto.sha256(file[..])
+            s.album.loads[i].crates.push(Crate { file, key: b64(key[..]), sha: b64(h[..]) })
+        }
+    }
+    ship(mut s)
+}
+
+/// Sends parts of the first one. The server takes one at a time, and says with the first part whether it may come.
+priv fn ship(mut s: State) {
+    if s.album.loads.len() == 0 || s.cut() { return }
+    let l: Load = std.mem.replace(mut s.album.loads[0], Load { n: 0, to: "", parcel: Parcel { data: [], kind: "", w: 0, h: 0, thumb: [] } })
+    if l.at < l.crates.len() {
+        let size: u64 = l.crates[l.at].file.len()
+        let count: u64 = parts_of(size)
+        let most: u64 = if l.got == 0 { 1 } else { l.got + AT_ONCE }
+        while l.sent < count && l.sent < most {
+            let from: u64 = l.sent * PART
+            let data: str = b64(l.crates[l.at].file[from..std.num.min(from + PART, size)])
+            send(mut s, "putPicture", std.json.encode(PutPicture { upload: "${l.n}-${l.at}", index: l.sent, count, to: l.to.clone(), data }), .Load { n: l.n })
+            l.sent += 1
+        }
+    }
+    s.album.loads[0] = l
+}
+
+priv fn load_at(s: State, n: u64) -> Option<u64> { for i in 0..s.album.loads.len() { if s.album.loads[i].n == n { break .Some(i) } } else { .None } }
+
+/// The server has another part of load `n`.
+fn on_load(mut s: State, n: u64) { if load_at(s, n) is .Some(i) { s.album.loads[i].got += 1; ship(mut s) } }
+
+/// It has the whole file, under this id.
+fn on_stored(mut s: State, n: u64, r: PictureStored) {
+    let .Some(i) = load_at(s, n) else { return }
+    let at: u64 = s.album.loads[i].at
+    if at >= s.album.loads[i].crates.len() { return }
+    s.album.loads[i].crates[at].id = r.id.clone()
+    s.album.loads[i].at += 1
+    s.album.loads[i].sent = 0
+    s.album.loads[i].got = 0
+    if s.album.loads[i].at < s.album.loads[i].crates.len() { ship(mut s); return }
+    let .Some(l) = s.album.loads.try_remove(i) else { return }
+    let a: Crate = l.crates[0].clone()
+    let p = Picture { id: a.id.clone(), key: a.key.clone(), sha256: a.sha.clone(), bytes: a.file.len(), width: l.parcel.w, height: l.parcel.h, kind: l.parcel.kind.clone(), thumb: if l.parcel.thumb.len() > 0 { .Some(b64(l.parcel.thumb[..])) } else { .None } }
+    // Ours needn't be fetched.
+    s.album.shots.push(Shot { sha: a.sha.clone(), id: a.id, key: a.key, bytes: a.file.len(), here: true, data: l.parcel.data.clone() })
+    if l.crates.len() > 1 {
+        let b: Crate = l.crates[1].clone()
+        p.animation = .Some(Motion { id: b.id.clone(), key: b.key.clone(), sha256: b.sha.clone(), bytes: b.file.len(), frames: l.parcel.frames, kind: "image/gif" })
+        s.album.shots.push(Shot { sha: b.sha, id: b.id, key: b.key, bytes: b.file.len(), here: true, data: l.parcel.gif.clone() })
+    }
+    thin_out(mut s)
+    for j in 0..s.sealing.letters.len() { if s.sealing.letters[j].load == n { s.sealing.letters[j].picture = .Some(p.clone()); s.sealing.letters[j].load = 0 } }
+    s.sealing.work = true
+    ship(mut s)
+}
+
+/// It wouldn't take it, so the letter doesn't go either.
+fn on_load_fault(mut s: State, n: u64, why: str) {
+    let .Some(i) = load_at(s, n) else { return }
+    let _ = s.album.loads.try_remove(i)
+    let at: Option<u64> = for j in 0..s.sealing.letters.len() { if s.sealing.letters[j].load == n { break .Some(j) } } else { .None }
+    if at is .Some(j) && s.sealing.letters.try_remove(j) is .Some(l) { let c: u64 = open_chat(mut s, .Im, l.to); note_in(mut s, c, "Your picture wasn't sent: $why") }
+    s.sealing.work = true
+    ship(mut s)
+}
+
+/// The connection dropped: nothing that was on its way will come, and what was going out has to start over.
+fn album_dropped(mut s: State) {
+    s.album.shots = [x.clone() for x in s.album.shots if x.here]
+    s.album.loads = []
+}
+
+// ── saving, and /picture ────────────────────────────────────────────────────────────────────
+
+/// Where downloads go: what the desktop says, or the usual folder, or home.
+priv fn downloads() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home: str = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? "."
+    let conf: str = "${std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"}/user-dirs.dirs"
+    let said: Vec<u8> = try { std.sys.Fs.read(conf)? } catch { _ => [] }
+    for line in std.text.from_utf8_lossy(said[..]).split("\n") {
+        if !line.starts_with("XDG_DOWNLOAD_DIR=\"") { continue }
+        let dir: str = line[18..].clone().replace("\"", "").replace("$$HOME", home)
+        if is_folder(dir) { return dir }
+    }
+    if is_folder("$home/Downloads") { "$home/Downloads" } else { home }
+}
+
+/// Saves a picture's own bytes among the downloads, and gives where. Nothing if it couldn't.
+pub fn save_picture(bytes: [u8], ext: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir: str = downloads()
+    for n in 1..1000 {
+        let path: str = "$dir/Palscape picture${if n > 1 { " $n" } else { "" }}.$ext"
+        if try { std.sys.Fs.exists(path)? } catch { _ => false } { continue }
+        return try { std.sys.Fs.write(path, std.slice.to_vec(bytes))?; .Some(path) } catch { _ => .None }
+    }
+    .None
+}
+
+/// What to save of a picture: the GIF when there is one, and what its name ends in.
+pub fn State.best_print(s: State, p: Picture) -> Option<(Vec<u8>, str)> {
+    if p.moving() is .Some(m) && s.print(m.sha256) is .Some(d) { return .Some((d, "gif")) }
+    if s.print(p.sha256) is .Some(d) { .Some((d, if p.kind == "image/png" { "png" } else { "jpg" })) } else { .None }
+}
+
+/// `/picture` and `/save`. False when `word` isn't one. The files are for whoever calls `errands`.
+fn picture_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/picture" {
+        let i: u64 = s.active
+        let why: str = s.no_pictures(i)
+        if why.len() > 0 { s.note(why) } else if rest.len() == 0 { s.note("Which one? For example: /picture ~/Pictures/cat.jpg") } else { s.album.picks.push((s.chats[i].id, path_in(rest), "")) }
+        return true
+    }
+    if word != "/save" { return false }
+    let all: Vec<Picture> = [p.clone() for l in s.chats[s.active].lines if l.picture is .Some(p)]
+    if all.len() == 0 { s.note("There's no picture here to save."); return true }
+    let n: u64 = if rest.len() == 0 { all.len() } else { try { std.num.parse_u64(rest)? } catch { _ => 0 } }
+    if n == 0 || n > all.len() { s.note("Say which by its number, for example: /save ${all.len()}"); return true }
+    s.keep_picture(all[n - 1])
+    true
+}
+
+/// Saves it once it's here.
+pub fn State.keep_picture(mut s: State, p: Picture) { let id: u64 = s.chats[s.active].id; s.keep_from(id, p) }
+/// The same, saying how it went in the conversation with that `Chat.id`.
+pub fn State.keep_from(mut s: State, id: u64, p: Picture) { s.album.keeps.push((id, p.clone())) }
+
+/// Takes the files `/picture` asked for, for a program that gets them ready itself: the conversation and the path.
+pub fn State.picks(mut s: State) -> Vec<(u64, str)> { [(id, path.clone()) for (id, path, _) in std.mem.take(mut s.album.picks)] }
+
+/// A path as people type it, paste it or drop it on a terminal: with quotes, as a file: link, or with \ before spaces.
+pub fn path_in(typed: str) -> str {
+    let t: str = typed.trim().clone()
+    if t.len() >= 2 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { return t[1..t.len() - 1].clone() }
+    if t.starts_with("file://") { return unescaped_path(t[7..]) }
+    // Windows has them between folders.
+    if t.starts_with("/") || t.starts_with("~") { t.replace("\\ ", " ") } else { t }
+}
+
+priv fn unescaped_path(t: str) -> str {
+    let out: Vec<u8> = []
+    let b: Vec<u8> = std.bytes.of_str(t)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && b[i + 1] < 128 && b[i + 2] < 128 {
+            let n: u64 = try { std.num.parse_u64_radix(t[i + 1..i + 3], 16)? } catch { _ => 256 }
+            if n < 256 { out.push(n.to_u8()); i += 3; continue }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    // Windows: /C:/Users
+    let s: str = std.text.from_utf8_lossy(out[..])
+    if s.len() > 2 && s.byte(2) == ':' { s[1..].clone() } else { s }
+}
+
+/// Whether a pasted text is the path of one picture.
+pub fn is_picture_path(text: str) -> bool needs { std.sys.Fs } {
+    let t: str = path_in(text)
+    if t.len() == 0 || t.len() > 1000 || t.contains("\n") { return false }
+    let low: str = std.text.lower(t)
+    let named: bool = for e in [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"] { if low.ends_with(e) { break true } } else { false }
+    let full: bool = t.starts_with("/") || (t.len() > 2 && t.byte(1) == ':')
+    named && full && is_file(t)
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .File } catch { _ => false } }
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false } }
+
+/// A path with `~` written out.
+pub fn whole_path(path: str) -> str needs { std.sys.Env } { if path.starts_with("~/") { "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? "~"}${path[1..]}" } else { path.clone() } }
+
+/// Reads a picture's file and makes it ready, or says why not.
+pub fn prepare_file(at: str, can_gif: bool) -> Result<Parcel, str> needs { std.sys.Fs } {
+    if !is_file(at) { return .Err("There's no file called $at.") }
+    let bytes: std.bytes.Bytes = try { std.sys.Fs.read_regular_bounded(at, 100000000)? } catch { _ => return .Err("$at can't be read.") }
+    try { .Ok(prepare(bytes.view_of(), can_gif)?) } catch { u => .Err(u.words()) }
+}
+
+/// Does what `/picture` and `/save` asked for. True when there was something.
+pub fn State.errands(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let did: bool = false
+    for (id, path, said) in std.mem.take(mut s.album.picks) {
+        did = true
+        let .Some(i) = s.chat_at(id) else { continue }
+        match prepare_file(whole_path(path), s.can_gif) { .Ok(p) => { if p.note.len() > 0 { note_in(mut s, i, p.note.clone()) }; s.send_picture(i, said, p) }, .Err(why) => note_in(mut s, i, why.clone()) }
+    }
+    let waiting: Vec<(u64, Picture)> = []
+    for (id, p) in std.mem.take(mut s.album.keeps) {
+        s.develop(p)
+        let why: str = s.print_trouble(p.sha256)
+        // Its GIF comes second. Without that the still is saved.
+        let whole: bool = s.has_print(p.sha256) && (if p.moving() is .Some(m) { s.has_print(m.sha256) || s.print_trouble(m.sha256).len() > 0 || s.cut() } else { true })
+        if !whole && why.len() == 0 && !s.cut() { waiting.push((id, p.clone())); continue }
+        did = true
+        let word: str = if s.best_print(p) is .Some((bytes, ext)) { if save_picture(bytes[..], ext) is .Some(at) { "Saved as $at" } else { "It couldn't be saved." } } else if why.len() > 0 { why } else { "You're not connected just now." }
+        if s.chat_at(id) is .Some(i) { note_in(mut s, i, word) } else { s.note(word) }
+    }
+    s.album.keeps = waiting
+    did
+}
+
+/// What the terminal says for one: its number among the conversation's, for /save.
+pub fn picture_line(c: Chat, at: u64) -> str {
+    let n: u64 = 0
+    for l in c.lines[0..at + 1] { if l.picture is .Some(_) { n += 1 } }
+    if c.lines[at].picture is .Some(p) { "[${p.called()} · /save $n]" } else { "" }
+}
+
+/// The small one in characters, two dots to each: at most `cols` by `rows` of them.
+pub fn Picture.sketched(p: Picture, cols: u64, rows: u64) -> Vec<Vec<Bit>> {
+    let .Some(small) = p.small() else { return [] }
+    let pic: image.Image = try {
+        let all: image.Image = image.decode(small[..], image.Caps { max_pixels: 65536 })?
+        // As large as both allow.
+        let (w, h): (u64, u64) = (all.w.to_u64(), all.h.to_u64())
+        let (tw, th): (u64, u64) = if w * rows * 2 > h * cols { (cols, h * cols / w) } else { (w * rows * 2 / h, rows * 2) }
+        image.resize(all, std.num.max(tw, 1).to_u32(), std.num.max(th, 1).to_u32())?
+    } catch { _ => return [] }
+    let out: Vec<Vec<Bit>> = []
+    let (w, h): (u64, u64) = (pic.w.to_u64(), pic.h.to_u64())
+    let y: u64 = 0
+    while y < h {
+        out.push([Bit { text: "▀", color: .Some(dot(pic, x, y)), back: if y + 1 < h { .Some(dot(pic, x, y + 1)) } else { .None } } for x in 0..w])
+        y += 2
+    }
+    out
+}
+
+priv fn dot(pic: image.Image, x: u64, y: u64) -> u32 { let at: u64 = (y * pic.w.to_u64() + x) * 4; pic.pixels[at].to_u32() << 16 | pic.pixels[at + 1].to_u32() << 8 | pic.pixels[at + 2].to_u32() }
+
+/// What's going on in conversation `i`, for the line over where you write.
+pub fn State.goings_on(s: State, i: u64) -> str { if s.sending(i) is .Some(n) { "Sending your picture… $n%" } else { s.chats[i].typing_now() } }

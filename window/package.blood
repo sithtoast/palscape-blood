@@ -1,10 +1,11 @@
 /// `palscape.window`: the Palscape client in a native window.
 Package {
     name: "palscape.window"
-    version: "0.15.1"
+    version: "0.16.0"
     entry: "palscape.window.main"
     deps: [
         Dep { name: "pal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "image" }
         Dep { name: "pq", allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
@@ -23,8 +24,9 @@ Package {
             "Shell_NotifyIconW", "CreatePopupMenu", "AppendMenuW", "SetMenuDefaultItem", "GetCursorPos",
             "TrackPopupMenu", "DestroyMenu", "palscape_tray_heard", "CoInitializeEx", "CoUninitialize",
             "CoCreateInstance", "DispCallFunc", "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle",
-            "AllowSetForegroundWindow",
+            "AllowSetForegroundWindow", "OpenClipboard", "CloseClipboard", "GetClipboardData", "RegisterClipboardFormatW",
+            "GlobalLock", "GlobalUnlock", "GlobalSize", "DragQueryFileW", "GetOpenFileNameW", "CommDlgExtendedError",
         ]
-        windows: Link { libs: ["user32", "winmm", "shell32", "gdi32", "ole32", "oleaut32"] }
+        windows: Link { libs: ["user32", "winmm", "shell32", "gdi32", "ole32", "oleaut32", "comdlg32"] }
     }
 }

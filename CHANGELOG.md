@@ -9,6 +9,26 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.16.0] - 2027-01-01
+
+### Added
+- **Pictures and GIFs in encrypted IMs** (both), to and from Palscape's own apps too. Each is encrypted with a key of
+  its own, and what you send is made anew first, so it doesn't say where or with what it was taken.
+  - In the window they show under the message, and GIFs move. Click one to open it in a window of its own. Right-click it
+    to save, pause or hide it. To send one, click the picture button by Send, copy a picture or its file and paste, or
+    type `/picture` and where it is. It waits over the message field, so you can add a few words.
+  - In the terminal they show as colored blocks. `/picture FILE` sends one and `/save 2` saves one you got.
+- **Whose pictures you see** (both). Ones from people who aren't your buddies are blurred until you click Show. Change
+  that under Show Pictures From in your profile, or with `/profile pictures` in the terminal.
+- **What your buddies are up to** (both): the song, game, show or stream their app shares. In the window, right-click
+  them to join, watch or open it. In the terminal it's `/open NAME`.
+- **Live alerts** (both). You hear when a buddy starts streaming, in the window with a button to watch. Turn that off in
+  the menu under your name, or with `/live off`.
+- **Don't Play GIFs by Themselves**, in the menu under your name (window).
+
+### Fixed
+- Right-clicking works on Wayland desktops, such as GNOME and KDE Plasma (window, Linux). It never did there.
+
 ## [0.15.1] - 2027-01-01
 
 ### Added

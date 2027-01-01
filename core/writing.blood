@@ -37,6 +37,7 @@ pub fn size_name(size: Option<str>) -> str {
 pub fn State.prefer(mut s: State, kept: Settings) {
     s.idle_after = kept.idle_after
     s.later = kept.later
+    s.hear_live = kept.live
     s.look = tidy("", .Some(TextStyle { size: some_text(kept.size), color: some_text(kept.color) })) ?? TextStyle {}
 }
 
@@ -44,6 +45,7 @@ pub fn State.prefer(mut s: State, kept: Settings) {
 pub fn State.remember(s: State, mut kept: Settings) {
     kept.idle_after = s.idle_after
     kept.later = s.later
+    kept.live = s.hear_live
     kept.size = s.look.size.clone() ?? ""
     kept.color = s.look.color.clone() ?? ""
 }

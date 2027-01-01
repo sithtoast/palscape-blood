@@ -1,0 +1,60 @@
+/// What people are listening to, playing, watching or streaming (PROTOCOL.md, section 6r), and the ways in to
+/// it. We show it; we share nothing of our own but what an app says.
+namespace pal
+
+/// How long a live alert stays, in milliseconds. The Mac app's.
+priv const LIVE_FOR: u64 = 900000
+
+/// "🎵 Everlong — Foo Fighters".
+pub fn Activity.shown(a: Activity) -> str {
+    let mark: str = match a.kind { "music" => "🎵", "game" => "🎮", "watching" => "📺", "live" => "🔴", _ => "✨" }
+    "$mark ${a.title}${if a.detail is .Some(d) && d.len() > 0 { " — $d" } else { "" }}"
+}
+
+/// What the button for its link says.
+pub fn Activity.verb(a: Activity) -> str { match a.kind { "game" => "Join", "watching" | "live" => "Watch", _ => "Open" } }
+
+/// Its link, if it's one to open.
+pub fn Activity.link(a: Activity) -> str { if a.url is .Some(u) && u.starts_with("https://") && !u.contains(" ") && !u.contains("\n") { u.clone() } else { "" } }
+
+/// "🔴 sk8rgrrl is live on zer0.tv".
+pub fn BuddyLive.shown(l: BuddyLive) -> str { "🔴 ${l.name} is live${if l.activity.source is .Some(s) && s.len() > 0 { " on $s" } else { "" }}" }
+
+/// What a buddy is up to, if they say and they're on.
+pub fn Presence.playing(p: Presence) -> Option<Activity> { if p.status == "offline" || p.pending == .Some(true) { .None } else if p.activity is .Some(a) && a.title.len() > 0 { .Some(a.clone()) } else { .None } }
+
+/// Opens an activity's link. An app's takes a ticket first, so we arrive signed in.
+pub fn State.go_to(mut s: State, a: Activity) {
+    let url: str = a.link()
+    if url.len() == 0 { return }
+    if a.app is .Some(app) && !s.cut() { send(mut s, "getTicket", std.json.encode(AppRef { app: app.clone() }), .Ticket { url }) } else { s.open = url }
+}
+
+/// The app trades it for a session of its own. After # it never reaches a log.
+fn on_ticket(mut s: State, t: Ticket, url: str) { let parts: Vec<str> = [x.clone() for x in url.split("#")]; s.open = "${parts[0]}#ticket=${t.token}" }
+
+fn on_live(mut s: State, l: BuddyLive) {
+    if l.activity.title.len() == 0 || !s.hear_live { return }
+    s.live = .Some(l.clone())
+    s.live_until = s.now + LIVE_FOR
+    cue(mut s, .Alert)
+    if s.sealing.loud { s.note("${l.shown()}: ${l.activity.title}${if l.activity.link().len() > 0 { ". /open ${l.name} watches it." } else { "" }}") }
+}
+
+/// Forgets a live alert that's old. True when there was one.
+pub fn State.calm(mut s: State) -> bool { if s.live is .Some(_) && s.now >= s.live_until { s.live = .None; true } else { false } }
+
+/// `/open NAME` and `/live`. False when `word` isn't one.
+fn open_command(mut s: State, word: str, rest: str) -> bool {
+    if word == "/live" {
+        if rest == "on" || rest == "off" { s.hear_live = rest == "on"; if !s.hear_live { s.live = .None } }
+        s.note(if s.hear_live { "You'll hear when a buddy goes live. /live off stops that." } else { "You won't hear when a buddy goes live. /live on brings it back." })
+        return true
+    }
+    if word != "/open" { return false }
+    if rest.len() == 0 { s.note("Whose? For example: /open n00b"); return true }
+    if s.live is .Some(l) && same_name(l.name, rest) && l.activity.link().len() > 0 { let a: Activity = l.activity.clone(); s.go_to(a); return true }
+    for b in s.buddies { if same_name(b.name, rest) && b.playing() is .Some(a) && a.link().len() > 0 { let it: Activity = a.clone(); s.go_to(it); return true } }
+    s.note("$rest isn't doing anything you can join or watch.")
+    true
+}

@@ -301,7 +301,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Edit => (),
             .Account => cmds.focus(old_id()),
             .Chat(_) => cmds.focus(input_id()),
-            .Info(_) => (),
+            .Info(_) | .Picture(_) => (),
         },
         .Tuck => { a.menu = false; if a.tray_up { a.tucked = true } },
         .Untuck => { a.tucked = false; a.raise = true },
@@ -309,6 +309,16 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         // Only when it can come back from there.
         .ShutMain => if a.s.online && a.tray_up && a.kept.tray { a.tucked = true } else { cmds.quit() },
         .Quit => cmds.quit(),
+        .ShowFrom(who) => if a.edit is .Some(e) { a.edit = .Some(Edit { from: who, ..e.clone() }) },
+        .MoveGifs(want) => { a.menu = false; a.kept.gifs = want; a.gallery.stopped = []; a.gallery.started = [] },
+        .GoTo(name) => if a.buddy(name) is .Some(b) && a.s.buddies[b].playing() is .Some(x) { let to: pal.Activity = x.clone(); a.s.go_to(to) },
+        .GoLive => if a.s.live is .Some(l) { let to: pal.Activity = l.activity.clone(); a.s.live = .None; a.s.go_to(to) },
+        .HushLive => a.s.live = .None,
+        .PickPicture(id) => { on_picture(mut a, .PickPicture(id)); cmds.focus(input_id()) },
+        .DropPicture(id) => { on_picture(mut a, .DropPicture(id)); cmds.focus(input_id()) },
+        .Look(id, sha) => on_picture(mut a, .Look(id, sha)),
+        .ShutPicture(id) => on_picture(mut a, .ShutPicture(id)),
+        other => { on_picture(mut a, other); cmds.focus(input_id()) },
     }
 }
 
@@ -357,6 +367,19 @@ priv fn submit(mut a: App, id: u64) {
     let .Some(t) = a.talk_ix(id) else { return }
     let typed: str = a.talks[t].input.text.clone()
     let spans: Vec<pal.Span> = a.talks[t].spans.clone()
+    if a.chat_ix(id) is .Some(c) && a.talks[t].parcel is .Some(x) && (!typed.starts_with("/") || typed.starts_with("/me ")) {
+        // It stays where it is when it can't go.
+        let why: str = a.s.no_pictures(c)
+        if why.len() > 0 { a.s.note_to(c, why); return }
+        let parcel: pal.Parcel = x.clone()
+        a.talks[t].parcel = .None
+        a.talks[t].input.set(a.book, "")
+        a.talks[t].spans = []
+        drafting(mut a, id)
+        a.talks[t].scroll = 0.0
+        a.s.send_picture(c, typed, parcel)
+        return
+    }
     if a.chat_ix(id) is .Some(c) && a.s.holds(c, typed) { return }
     a.talks[t].input.set(a.book, "")
     a.talks[t].spans = []
@@ -487,7 +510,8 @@ priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) ne
     let c: pal.Conn = conn
     let ended: str = ""
     // What just came may be encrypted, and so may what's typed.
-    let opened: bool = a.s.tend()
+    let opened: bool = a.s.errands()
+    if a.s.tend() { opened = true }
     let news: bool = false
     let queued: Vec<str> = std.mem.take(mut a.s.outbox)
     for line in queued {
@@ -570,6 +594,9 @@ priv fn start_over(mut a: App) {
     a.stage = .SignedOff
     a.turn += 1
     a.talks = []
+    a.gallery.viewers = []
+    a.gallery.hidden = []
+    a.gallery.orders = []
     a.rooms_open = false
     a.find_open = false
     a.edit = .None
@@ -617,12 +644,17 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
 }
 
 /// Copies from the box for writing in `win`, or pastes into it.
-priv fn clipboard(mut a: App, win: Win, window: u64, what: Clip) needs { ui.WindowHost } {
+priv fn clipboard(mut a: App, win: Win, window: u64, what: Clip) needs { ui.WindowHost, std.sys.Fs } {
     let picked: str = match win {
         .Chat(id) => if a.talk_ix(id) is .Some(t) { a.talks[t].input.picked() } else { return },
         _ => if a.edit is .Some(e) { e.about.picked() } else { return },
     }
     let to: str = if what is .Paste { ui.engine.host_clipboard_read(window) ?? "" } else { "" }
+    // A picture, or a picture's file, goes over the words.
+    if what is .Paste && win is .Chat(id) && a.chat_ix(id) is .Some(c) && a.s.no_pictures(c).len() == 0 {
+        if to.len() == 0 { a.order(Order { id, what: .Copied, gifs: a.s.can_gif }); return }
+        if pal.is_picture_path(to) { a.order(Order { id, what: .File(pal.path_in(to)), gifs: a.s.can_gif }); return }
+    }
     if what is .Paste && to.len() == 0 { return }
     if !(what is .Paste) && (picked.len() == 0 || !ui.engine.host_clipboard_write(window, picked) || what is .Copy) { return }
     match win { .Chat(id) => type_on(mut a, id, .Text(to)), _ => write_in(mut a, .Text(to)) }
@@ -731,25 +763,34 @@ pub fn main() -> u8 {
         defer { std.sync.Channel.release(move latest) }
         let answers: std.sync.Sink<str> = latest.sink()
         defer { std.sync.Sink.release(move answers) }
+        let orders: std.sync.Channel<Order> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move orders) }
+        let parcels: std.sync.Channel<Brought> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move parcels) }
+        let brings: std.sync.Sink<Brought> = parcels.sink()
+        defer { std.sync.Sink.release(move brings) }
         // `ui` can't watch a socket on Linux yet, so while there's one the loop looks in this often.
         // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
         scope {
         let looker = fork { pal.look_for_updates(looks, answers) }
         let tender = fork { tray_tend(hidden, true) }
+        let fetcher = fork { fetch_pictures(orders, brings) }
         let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
-            r.set_idle_wait_ms(if soon || desk.sounding() || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
+            r.set_idle_wait_ms(if soon || desk.sounding() || a.rolling() || a.gallery.busy != 0 || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
                 desk.meet(hidden, false)
                 desk.take_away()
                 if move conn is .Some(c) { c.close() }
                 // It would hold the program up until it connects or gives up.
-                if a.updates.busy { std.sys.Process.exit(0) }
+                if a.updates.busy || a.gallery.busy != 0 { std.sys.Process.exit(0) }
                 if move call is .Some(k) { let Call { job, .. } = k; std.sys.Process.exit(0); std.tasks.Task.join_ok(move job) }
                 break 0
             }
             if a.clip is .Some((win, what)) { let at: Win = win.clone(); a.clip = .None; clipboard(mut a, at, r.window_handle(at), what); r.invalidate_all(); r.wake_now() }
             if a.browse.len() > 0 || a.copy.len() > 0 { let from: Win = a.copy_from.clone() ?? a.ask_win.clone(); a.copy_from = .None; follow(mut a, r.window_handle(from)) }
             soon = focus_new(mut r, mut a, mut met)
+            // These are made ready on another thread, and wait over where you write.
+            for (id, path) in a.s.picks() { let at: str = pal.whole_path(path); a.order(Order { id, what: .File(at), gifs: a.s.can_gif }) }
             let was: u64 = a.s.now
             a.s.now = now_ms()
             let online: bool = a.s.online
@@ -807,12 +848,22 @@ pub fn main() -> u8 {
             remember(mut a, told)
             if a.kept != saved { saved = a.kept.clone(); pal.save_settings(saved) }
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }
+            if a.gallery.orders.len() > 0 && a.gallery.orders.try_remove(0) is .Some(o) {
+                let asked: Order = Order { owner: ours(a.title(.Chat(o.id))), bus: bus_here(), ..o.clone() }
+                if orders.try_send(asked) is .Ok(_) { a.gallery.busy = o.id; redraw = true }
+            }
+            match parcels.try_recv() { .Ok(b) => { a.brought(b); redraw = true }, .Err(_) => () }
+            if a.s.open.len() > 0 { a.browse = std.mem.take(mut a.s.open); r.wake_now() }
+            if a.s.calm() { redraw = true }
+            if develop(mut r, mut a) { redraw = true }
             if upload(mut r, mut a) { redraw = true }
             if redraw { soon = true; r.invalidate_all(); r.wake_now() }
             continue(next, still)
         }
         std.sync.Channel.close(looks)
         std.tasks.Task.join_ok(move looker)
+        std.sync.Channel.close(orders)
+        std.tasks.Task.join_ok(move fetcher)
         desk.meet(hidden, true)
         desk.close()
         std.tasks.Task.join_ok(move tender)
@@ -831,6 +882,7 @@ pub fn App.windows(a: App) -> Vec<Win> {
     if a.vault.open { out.push(.Account) }
     for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(_) { out.push(.Chat(t.id)) } }
     for i in a.s.infos { out.push(.Info(i.id)) }
+    for w in a.gallery.viewers { out.push(.Picture(w.id)) }
     out
 }
 
@@ -839,6 +891,7 @@ pub fn App.title(a: App, win: Win) -> str {
     match win {
         .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In",
         .Info(id) => if a.info_ix(id) is .Some(i) { "${a.s.infos[i].name}: Info" } else { "" },
+        .Picture(id) => if a.viewer_ix(id) is .Some(i) { a.gallery.viewers[i].picture.called() } else { "" },
         .Chat(id) => {
             let .Some(c) = a.chat_ix(id) else { return "" }
             let chat = a.s.chats[c]
@@ -858,15 +911,16 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
             .Edit => (440.0, 640.0),
             .Account => (380.0, 560.0),
             .Info(_) => (380.0, 440.0),
+            .Picture(id) => { let .Some(i) = a.viewer_ix(id) else { continue }; let (w, h) = photo_size(a.gallery.viewers[i].picture, 900.0, 640.0, 1.0); (std.num.max(w, 300.0), std.num.max(h, 180.0) + 42.0) },
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
                 match a.s.chats[c].kind { .Im => (420.0, 360.0), .Group => (620.0, 420.0), .Room => (860.0, 640.0) }
             },
         }
-        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if win == .Account { ui.app.Size.new(380.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.app.Size.new(330.0, 300.0) } else { ui.app.Size.new(260.0, 300.0) }
+        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if win == .Account { ui.app.Size.new(380.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.app.Size.new(330.0, 300.0) } else if win is .Picture(_) { ui.app.Size.new(280.0, 200.0) } else { ui.app.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id) })
+        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Picture(id) => .ShutPicture(id) })
     }
 }

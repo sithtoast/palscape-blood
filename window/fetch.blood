@@ -1,0 +1,228 @@
+/// Gets a picture to send on a thread of its own, since asking for a file and shrinking a photo both take a while:
+/// one picked in the system's own window, one that was copied, or a file by its name.
+namespace palscape.window
+
+@derive(std.Eq, std.Show)
+pub enum Errand { Pick, Copied, File(str) }
+
+/// `id` is the conversation's, `owner` its window on Windows and `bus` the desktop's, which only the main thread can look up.
+pub struct Order { id: u64, what: Errand, gifs: bool, owner: u64 = 0, bus: str = "" }
+
+pub enum Found { Here(pal.Parcel), Trouble(str), Nothing }
+pub struct Brought { id: u64, got: Found }
+
+priv const BY_HAND: str = "There's no window for choosing a file here. Type /picture and where it is, for example: /picture ~/Pictures/cat.jpg"
+
+/// Does each order, until `asks` closes.
+pub fn fetch_pictures(asks: std.sync.Channel<Order>, line: std.sync.Sink<Brought>)
+    needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
+{
+    loop {
+        let o: Order = try { asks.recv()? } catch { _ => return }
+        let _ = line.try_send(Brought { id: o.id, got: fetched(o) })
+    }
+}
+
+priv fn fetched(o: Order) -> Found needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix } {
+    match o.what {
+        .File(path) => from_file(path, o.gifs),
+        .Pick => match if std.os.target() is .Windows { ask_windows(o.owner) } else { ask_portal(o.bus) } {
+            .Some(path) => if path.len() > 0 { from_file(path, o.gifs) } else { .Nothing },
+            .None => .Trouble(BY_HAND.clone()),
+        },
+        .Copied => {
+            let (path, bytes): (str, Vec<u8>) = if std.os.target() is .Windows { copied_on_windows() } else { ("", copied_on_linux()) }
+            if path.len() > 0 { return if pal.is_picture_path(path) { from_file(path, o.gifs) } else { .Nothing } }
+            if bytes.len() == 0 { return .Nothing }
+            try { .Here(pal.prepare(bytes[..], o.gifs)?) } catch { u => .Trouble(u.words()) }
+        },
+    }
+}
+
+priv fn from_file(path: str, gifs: bool) -> Found needs { std.sys.Fs } { match pal.prepare_file(path, gifs) { .Ok(p) => .Here(p), .Err(why) => .Trouble(why) } }
+
+// ── Linux ───────────────────────────────────────────────────────────────────────────────────
+
+/// A picture on the clipboard. `ui` only reads text there, so this takes one of the usual programs for it.
+priv fn copied_on_linux() -> Vec<u8> needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, "for t in image/gif image/png image/jpeg image/bmp; do if [ -n \"$$WAYLAND_DISPLAY\" ] && command -v wl-paste >/dev/null; then wl-paste -l 2>/dev/null | grep -qx $$t && exec timeout 5 wl-paste -n -t $$t; elif command -v xclip >/dev/null; then timeout 2 xclip -selection clipboard -t TARGETS -o 2>/dev/null | grep -qx $$t && exec timeout 5 xclip -selection clipboard -t $$t -o; fi; done; exit 1")
+    c.stderr = .Null
+    let out: Vec<std.sys.BytesOutput> = try { std.sys.run_capture_batch([c], 1)? } catch { _ => return [] }
+    if out.len() == 1 && out[0].status is .Code { code: 0 } { out[0].stdout.clone() } else { [] }
+}
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+
+/// Asks for a file the way every Linux desktop has it. The path, "" when they changed their mind, or nothing when
+/// there's no such thing here.
+priv fn ask_portal(at: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    let b = Bus {}
+    b.open_at(at)
+    let got: Option<str> = ask_through(mut b)
+    b.close()
+    got
+}
+
+priv fn ask_through(mut b: Bus) -> Option<str> needs { std.sys.Clock, std.sys.Net } {
+    let asked: u32 = 0
+    let began: u64 = std.sys.Clock.now() / 1000000
+    // The window may be open for as long as they like, but the answer that it is comes soon.
+    let taken: bool = false
+    loop {
+        if !b.is_open() { return .None }
+        if asked == 0 && b.me.len() > 0 { asked = b.call_any(PORTAL, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", open_request(), 0) }
+        while b.mail() is .Some(m) {
+            if m.kind == TROUBLE && m.re == asked && asked != 0 { return .None }
+            if m.kind == ANSWER && m.re == asked && asked != 0 { taken = true }
+            if m.kind == SIGNAL && m.iface == "org.freedesktop.portal.Request" && m.member == "Response" { let r = m.reader(); return .Some(path_from(mut r)) }
+        }
+        if !taken && std.sys.Clock.now() / 1000000 > began + 25000 { return .None }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv const KINDS: [str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]
+
+/// What `OpenFile` takes: no parent, a title, and a filter for pictures.
+fn open_request() -> Vec<u8> {
+    let b: Vec<u8> = []
+    put_text(mut b, "")
+    put_text(mut b, "Choose a Picture to Send")
+    let all = begin_list(mut b, 8)
+    even(mut b, 8)
+    put_text(mut b, "filters")
+    put_sign(mut b, "a(sa(us))")
+    let filters = begin_list(mut b, 8)
+    even(mut b, 8)
+    put_text(mut b, "Pictures")
+    let kinds = begin_list(mut b, 8)
+    for k in KINDS { even(mut b, 8); put_u32(mut b, 1); put_text(mut b, k) }
+    end_list(mut b, kinds)
+    end_list(mut b, filters)
+    end_list(mut b, all)
+    b
+}
+
+/// The first file in a `Response`, which is (ua{sv}).
+fn path_from(mut r: Reader) -> str {
+    if r.number() != 0 { return "" }
+    let end: u64 = r.number().to_u64()
+    r.even(8)
+    end += r.at
+    while r.at < end && !r.done() {
+        r.even(8)
+        let key: str = r.text()
+        let of: str = r.sign()
+        if key == "uris" && of == "as" { let _ = r.number(); return pal.path_in(r.text()) }
+        let at: u64 = 0
+        r.skip(of, mut at)
+    }
+    ""
+}
+
+// ── Windows ─────────────────────────────────────────────────────────────────────────────────
+
+/// What `GetOpenFileNameW` fills in and goes by.
+@repr(C) @derive(Copy)
+pub struct WinChoice {
+    size: u32 = 152, owner: u64 = 0, program: u64 = 0, filter: u64 = 0, custom: u64 = 0, custom_len: u32 = 0, which: u32 = 1,
+    file: u64 = 0, file_len: u32 = 0, name: u64 = 0, name_len: u32 = 0, dir: u64 = 0, title: u64 = 0, flags: u32 = 0,
+    name_at: u16 = 0, ext_at: u16 = 0, ext: u64 = 0, data: u64 = 0, hook: u64 = 0, template: u64 = 0, more: u64 = 0, none: u32 = 0, flags2: u32 = 0,
+}
+
+priv fn zeros(n: u64) -> Vec<u8> { let b: Vec<u8> = Vec.with_capacity(n); for _ in 0..n { b.push(0) }; b }
+
+/// Room for a path, in Windows' letters.
+priv const PATH_ROOM: u64 = 4096
+
+priv fn as_bytes(w: Vec<u16>) -> Vec<u8> { let b: Vec<u8> = []; for x in w { b.push((x & 255).to_u8()); b.push((x >> 8).to_u8()) }; b }
+
+/// The words in memory that stays where it is, for `Native.free` later.
+priv fn kept_words(w: Vec<u16>, room: u64) -> u64 needs { Native } {
+    let at: u64 = Native.memory(0x40, std.num.max(room, w.len()) * 2)
+    if at != 0 { Native.copy_in(at, as_bytes(w)) }
+    at
+}
+
+priv fn words_at(at: u64, n: u64) -> str needs { Native } {
+    let b: Vec<u8> = zeros(n * 2)
+    Native.copy_out(mut b, at, n * 2)
+    let w: Vec<u16> = []
+    for i in 0..n { let x: u16 = b[i * 2].to_u16() | b[i * 2 + 1].to_u16() << 8; if x == 0 { break }; w.push(x) }
+    try { std.sys.utf16_slice_to_utf8(w)? } catch { _ => "" }
+}
+
+priv fn ask_windows(owner: u64) -> Option<str> needs { Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    // Its window has folders in it, which want this.
+    let started: bool = Native.com_start(0, 2) >= 0
+    let filter: Vec<u16> = []
+    for part in ["Pictures", "*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp", "All files", "*.*"] { for x in wide(part) { filter.push(x) } }
+    filter.push(0)
+    let (f, t, p): (u64, u64, u64) = (kept_words(filter, 0), kept_words(wide("Choose a Picture to Send"), 0), kept_words([0], PATH_ROOM))
+    // A window like Explorer's, only files that are there, and our own folder stays what it is.
+    let c = WinChoice { owner, filter: f, file: p, file_len: PATH_ROOM.to_u32(), title: t, flags: 0x0008_180C }
+    // Nothing chosen is no fault.
+    let got: Option<str> = if f == 0 || t == 0 || p == 0 { .None } else if Native.choose(mut c) != 0 { .Some(words_at(p, PATH_ROOM)) } else if Native.choose_fault() == 0 { .Some("") } else { .None }
+    for at in [f, t, p] { if at != 0 { let _ = Native.free(at) } }
+    if started { Native.com_end() }
+    got
+}
+
+/// What was copied: a file's path, or a picture itself.
+priv fn copied_on_windows() -> (str, Vec<u8>) needs { Native } {
+    if !(std.os.target() is .Windows) || Native.clip_open(0) == 0 { return ("", []) }
+    let got: (str, Vec<u8>) = from_clip()
+    let _ = Native.clip_shut()
+    got
+}
+
+priv fn from_clip() -> (str, Vec<u8>) needs { Native } {
+    // Files, as Explorer copies them.
+    let files: u64 = Native.clip(15)
+    if files != 0 {
+        let at: u64 = kept_words([0], PATH_ROOM)
+        if at == 0 { return ("", []) }
+        let n: u32 = Native.dropped(files, 0, at, PATH_ROOM.to_u32())
+        let path: str = if n > 0 { words_at(at, PATH_ROOM) } else { "" }
+        let _ = Native.free(at)
+        return (path, [])
+    }
+    // Browsers leave these. They keep what's see-through, and GIFs moving.
+    for name in ["GIF", "PNG"] { let b: Vec<u8> = clip_bytes(Native.clip(Native.clip_kind(wide(name)))); if b.len() > 0 { return ("", b) } }
+    ("", bmp_of(clip_bytes(Native.clip(8))))
+}
+
+priv fn clip_bytes(what: u64) -> Vec<u8> needs { Native } {
+    if what == 0 { return [] }
+    let n: u64 = Native.size_of(what)
+    if n == 0 || n > 300000000 { return [] }
+    let at: u64 = Native.hold(what)
+    if at == 0 { return [] }
+    let b: Vec<u8> = zeros(n)
+    Native.copy_out(mut b, at, n)
+    let _ = Native.let_go(what)
+    b
+}
+
+/// A BMP file from the picture as the clipboard has it, which lacks the file's first 14 bytes.
+fn bmp_of(d: Vec<u8>) -> Vec<u8> {
+    if d.len() < 40 { return [] }
+    let head: u64 = std.bytes.load_u32_le(d, 0).to_u64()
+    let bits: u64 = d[14].to_u64()
+    let kind: u32 = std.bytes.load_u32_le(d, 16)
+    let used: u64 = std.bytes.load_u32_le(d, 32).to_u64()
+    // Three masks follow a short head that says so, and then the colors.
+    let masks: u64 = if head == 40 && kind == 3 { 12 } else { 0 }
+    let colors: u64 = if used > 0 { used } else if bits <= 8 { 1u64 << bits } else { 0 }
+    let out: Vec<u8> = [66, 77]
+    put_u32_raw(mut out, d.len() + 14)
+    put_u32_raw(mut out, 0)
+    put_u32_raw(mut out, 14 + head + masks + colors * 4)
+    for x in d { out.push(x) }
+    out
+}
+
+priv fn put_u32_raw(mut b: Vec<u8>, v: u64) { for s in [0u64, 8, 16, 24] { b.push(((v >> s) & 255).to_u8()) } }

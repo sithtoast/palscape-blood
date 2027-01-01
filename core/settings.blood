@@ -28,6 +28,9 @@ pub struct Settings {
     highlight: str = "#ffff00",
     /// When the reminder to make a recovery code was put off, in milliseconds since 1970, or 0.
     @std.Json(rename: "recoveryPutOff") later: u64 = 0,
+    /// Whether to hear of it when a buddy goes live, and whether GIFs move by themselves.
+    @std.Json(rename: "liveAlerts") live: bool = true,
+    @std.Json(rename: "playGIFs") gifs: bool = true,
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.

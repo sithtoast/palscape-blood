@@ -22,7 +22,10 @@ struct Ring {
 }
 
 /// An IM that isn't sent yet. Each conversation's go one at a time, in order.
-struct Letter { to: str, text: str, style: Option<TextStyle> = .None, again: bool = false, busy: bool = false }
+/// `load` is the number of the picture it waits for, or 0.
+struct Letter { to: str, text: str, style: Option<TextStyle> = .None, picture: Option<Picture> = .None, load: u64 = 0, again: bool = false, busy: bool = false }
+
+priv fn Letter.named(l: Letter) -> str { if l.picture is .Some(_) || l.load > 0 { "your picture" } else { "\"${l.text}\"" } }
 
 /// An encrypted IM that isn't opened yet. `asked`: we've asked for its sender's devices because of it.
 struct Arrived { im: SealedIm, live: bool, asked: bool = false }
@@ -201,18 +204,19 @@ priv fn letter_at(s: State, to: str) -> Option<u64> { for i in 0..s.sealing.lett
 
 priv fn drop_letter(mut s: State, to: str) { if letter_at(s, to) is .Some(i) { let _ = s.sealing.letters.try_remove(i) } }
 
-priv fn not_sent(mut s: State, to: str, text: str, why: str) { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent (\"$text\"): $why") }
+priv fn not_sent(mut s: State, to: str, what: str, why: str) { let i: u64 = open_chat(mut s, .Im, to); note_in(mut s, i, "Not sent ($what): $why") }
 
 /// The server took one: it goes on screen, and into what's kept.
 fn on_letter_sent(mut s: State, to: str, text: str, number: u64, style: Option<TextStyle>, r: Sent) {
+    let picture: Option<Picture> = if letter_at(s, to) is .Some(j) { s.sealing.letters[j].picture.clone() } else { .None }
     drop_letter(mut s, to)
     let _ = s.seen.insert(r.id.clone())
     let i: u64 = open_chat(mut s, .Im, to)
     let me: str = s.me.clone()
-    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at, style: style.clone() })
+    add_line(mut s, i, ChatLine { kind: .Mine, from: me, text: text.clone(), at: r.at, style: style.clone(), picture: picture.clone() })
     cue(mut s, .Sent)
     if r.stored == .Some(true) { note_in(mut s, i, "$to is offline and will get this later.") }
-    s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone(), style: style.clone() })
+    s.sealing.keep.push(Kept { id: r.id.clone(), at: r.at, with: to.clone(), number, mine: true, text: text.clone(), style: style.clone(), picture })
     s.sealing.work = true
 }
 
@@ -226,8 +230,9 @@ fn on_letter_fault(mut s: State, to: str, text: str, e: Refusal) {
         spoil(mut s, me)
         return
     }
+    let what: str = if letter_at(s, to) is .Some(i) { s.sealing.letters[i].named() } else { "\"$text\"" }
     drop_letter(mut s, to)
-    not_sent(mut s, to, text, if e.code == "e2eDevicesChanged" { "Their devices keep changing. Try again in a moment." } else { e.message })
+    not_sent(mut s, to, what, if e.code == "e2eDevicesChanged" { "Their devices keep changing. Try again in a moment." } else { e.message })
 }
 
 fn on_keys_fault(mut s: State, who: str, e: Refusal) {
@@ -238,7 +243,8 @@ fn on_keys_fault(mut s: State, who: str, e: Refusal) {
 
 /// The connection dropped. What was on its way may have arrived: `busy` ones say so themselves.
 fn sealed_dropped(mut s: State) {
-    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.text, "the connection dropped.") } }
+    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.named(), "the connection dropped.") } }
+    album_dropped(mut s)
     // The server sends the rest again.
     s.sealing.arrived = []
     s.sealing.came = []
@@ -247,7 +253,8 @@ fn sealed_dropped(mut s: State) {
 /// Encryption can't go on, so nothing waits for it. What was to be encrypted isn't sent as it is.
 fn sealing_off(mut s: State, why: str) {
     s.sealing.phase = .Off
-    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.text, "it couldn't be encrypted.") } }
+    for l in std.mem.take(mut s.sealing.letters) { if !l.busy { not_sent(mut s, l.to, l.named(), "it couldn't be encrypted.") } }
+    s.album.loads = []
     s.sealing.arrived = []
     s.sealing.came = []
     s.sealing.tell = .None
@@ -300,6 +307,7 @@ priv fn tend_with(mut s: State, v: Vault) needs { pq.Native, std.sys.Fs, std.sys
             let had: Vec<Kept> = v.reading(s.now)?
             if open_arrived(mut s, mut d, me, had, mut keep, mut then) { dirty = true }
         }
+        if s.sealing.phase is .On && s.album.loads.len() > 0 { try { load_up(mut s)? } catch { e => fail no_good(e) } }
         if s.sealing.phase is .On && post(mut s, mut d, me, mut then) { dirty = true }
     }
     v.keep(keep, s.now)?
@@ -426,9 +434,10 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
             continue
         }
         if said.control is .Some(c) { on_control(mut s, d, m, c); let _ = s.seen.insert(m.id.clone()); continue }
-        let text: str = words_of(said.text, said.picture is .Some(_))
+        let picture: Option<Picture> = if said.picture is .Some(x) && x.sound() { said.picture.clone() } else { .None }
+        let text: str = if said.picture is .Some(_) { picture_words(said.text, picture is .Some(_)) } else { said.text.clone() }
         let proof: Option<Proof> = if m.stamp.len() > 0 { .Some(Proof { id: m.id.clone(), at: m.at, payload, key, commitment: m.commitment.clone(), stamp: m.stamp.clone() }) } else { .None }
-        let k = Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text, style: if said.picture is .Some(_) { .None } else { tidy(said.text, said.style) }, proof }
+        let k = Kept { id: m.id.clone(), at: m.at, with, number: if mine { m.to_number } else { m.from_number }, mine, text, style: if said.picture is .Some(_) { .None } else { tidy(said.text, said.style) }, proof, picture }
         keep.push(k.clone())
         then.push(.Line(m, a.live, k))
     }
@@ -437,14 +446,12 @@ priv fn open_arrived(mut s: State, mut d: Device, me: Identity, had: Vec<Kept>, 
     moved
 }
 
-/// What an IM's text looks like here. With a picture, it's the caption.
-fn words_of(text: str, picture: bool) -> str { if !picture { text.clone() } else if text.len() > 0 { "[Picture: this app can't show it yet] $text" } else { "[Picture: this app can't show it yet]" } }
-
 priv fn show_opened(mut s: State, m: SealedIm, live: bool, k: Kept) {
     if !s.seen.insert(m.id.clone()) { return }
     let mine: bool = m.from_number == s.number
     let with: str = if mine { m.to.clone() } else { m.from.clone() }
-    let line = ChatLine { kind: if mine { .Mine } else { .Theirs }, from: m.from.clone(), text: k.text.clone(), at: m.at, late: !live && !mine, style: k.style.clone(), proof: k.proof.clone() }
+    let (text, picture) = k.shown()
+    let line = ChatLine { kind: if mine { .Mine } else { .Theirs }, from: m.from.clone(), text, picture, at: m.at, late: !live && !mine, style: k.style.clone(), proof: k.proof.clone() }
     let i: u64 = open_chat(mut s, .Im, with)
     if !mine { heard_typing(mut s, i, with, false); cue_im(mut s, i) }
     if live { add_line(mut s, i, line) } else { slot_in(mut s, with, line) }
@@ -461,7 +468,8 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
         loop {
             let .Some(at) = letter_at(s, to) else { break }
             let l: Letter = s.sealing.letters[at].clone()
-            if l.busy { break }
+            // A picture is still on its way up.
+            if l.busy || l.load > 0 { break }
             ask_keys(mut s, to, false)
             ask_keys(mut s, own, false)
             // Whichever of the two failed.
@@ -470,7 +478,7 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
                 drop_letter(mut s, to)
                 // Ask again for the next one.
                 s.sealing.rings = [r.clone() for r in s.sealing.rings if !(r.known is .No(_))]
-                then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): $why"))
+                then.push(.Note(to.clone(), "Not sent (${l.named()}): $why"))
                 continue
             }
             let .Some(theirs) = ready(s, to) else { break }
@@ -482,7 +490,8 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
                     // They could decrypt until now. Whoever runs the server could make it look like this.
                     d.wary = [n for n in d.wary if n != number]
                     moved = true
-                    then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): $to could read encrypted IMs before, and now has no device that can. Send it again to send it without encryption."))
+                    then.push(.Note(to.clone(), "Not sent (${l.named()}): $to could read encrypted IMs before, and now has no device that can. Send it again to send it without encryption."))
+                } else if l.picture is .Some(_) { then.push(.Note(to.clone(), "Not sent (your picture): $to is using an app that can't get pictures."))
                 } else { then.push(.Send("im", std.json.encode(SendIm { to: to.clone(), text: l.text.clone(), style: l.style.clone() }), .Im { chat: to.clone(), text: l.text.clone(), style: l.style.clone() })) }
                 continue
             }
@@ -490,9 +499,9 @@ priv fn post(mut s: State, mut d: Device, me: Identity, mut then: Vec<Then>) -> 
             if number != s.number { for k in s.sealing.rings[theirs].devices { devices.push((number, k.clone())) } }
             let name: str = s.sealing.rings[theirs].name.clone()
             let after: Device = d.clone()
-            let sealed: Option<SendSealed> = try { .Some(after.seal_im(me, std.json.encode(Say { text: l.text.clone(), style: l.style.clone() }), name, devices)?) } catch { _ => .None }
+            let sealed: Option<SendSealed> = try { .Some(after.seal_im(me, std.json.encode(Say { text: if l.picture is .Some(_) && l.text.len() == 0 { NO_CAPTION.clone() } else { l.text.clone() }, style: l.style.clone(), picture: l.picture.clone() }), name, devices)?) } catch { _ => .None }
             let .Some(m) = sealed else {
-                if l.again { drop_letter(mut s, to); then.push(.Note(to.clone(), "Not sent (\"${l.text}\"): their keys didn't check out.")); continue }
+                if l.again { drop_letter(mut s, to); then.push(.Note(to.clone(), "Not sent (${l.named()}): their keys didn't check out.")); continue }
                 s.sealing.letters[at].again = true
                 spoil(mut s, to)
                 spoil(mut s, own)
@@ -518,7 +527,8 @@ priv fn recall(mut s: State, i: u64, all: Vec<Kept>) {
     for n in 0..all.len() {
         let k = all[all.len() - 1 - n]
         if (if number > 0 { k.number != number } else { !same_name(k.with, who) }) || !s.seen.insert(k.id.clone()) { continue }
-        let _ = file_line(mut s, i, ChatLine { kind: if k.mine { .Mine } else { .Theirs }, from: if k.mine { me.clone() } else { who.clone() }, text: k.text.clone(), at: k.at, style: k.style.clone(), proof: k.proof.clone() })
+        let (text, picture) = k.shown()
+        let _ = file_line(mut s, i, ChatLine { kind: if k.mine { .Mine } else { .Theirs }, from: if k.mine { me.clone() } else { who.clone() }, text, picture, at: k.at, style: k.style.clone(), proof: k.proof.clone() })
     }
 }
 

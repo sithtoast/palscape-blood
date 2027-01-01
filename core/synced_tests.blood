@@ -83,7 +83,7 @@ test "a new computer asks for the key, and what came before fills in when it's a
             assert talk(n, "alice") == "<now"
             tell_own(mut h, mut b, "bob", Control { key: .Some(f.key.clone()), to: .Some(n.sealing.device.clone()) })?
             h.deliver(mut n)
-            assert talk(n, "alice") == "<are you up? 🎮|>always|<[Picture: this app can't show it yet]|<night|<now"
+            assert talk(n, "alice") == "<are you up? 🎮|>always|<[A picture that can't be opened]|<night|<now"
             assert n.alert == "Added 4 encrypted IMs from your other devices." && h.fetched == ["c1", "c2"] && talk(n, "bob") == "none"
             let .Some(i) = n.find_chat(.Im, "alice") else { assert false; return }
             assert n.chats[i].lines[1].style is .Some(_) && n.chats[i].lines[3].proof is .Some(_)
@@ -93,7 +93,7 @@ test "a new computer asks for the key, and what came before fills in when it's a
             assert told(again) == 0 && again.alert == "" && h.fetched.len() == 2
             again.submit("/im alice")
             h.serve(mut again)
-            assert talk(again, "alice") == "<are you up? 🎮|>always|<[Picture: this app can't show it yet]|<night|<now"
+            assert talk(again, "alice") == "<are you up? 🎮|>always|<[A picture that can't be opened]|<night|<now"
             // Every ten minutes it looks for more.
             h.history.push(Stored { info: PieceInfo { id: "gone", key: f.chunks[0].key.clone(), at: 1790000000500 }, data: "" })
             again.now += 599000

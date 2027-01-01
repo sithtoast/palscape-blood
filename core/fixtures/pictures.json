@@ -1,0 +1,182 @@
+{
+ "about": "Pictures in IMs (PROTOCOL.md, sections 6ar and 6as): the encryption, which pictures show at once, cleaning animated GIFs, and which pasted links are offered as \"Send the picture at this link\". Read by PictureTests and GIFTests (Swift), pictures.test.mjs, and picture_links.rs (desktop); the vector was made with WebCrypto and checked by CryptoKit, and the GIFs by scripts in Python.",
+ "crypto": {
+  "key": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw=",
+  "picture": "Tm90IHJlYWxseSBhIEpQRUcsIGJ1dCB0aGUgYnl0ZXMgYXJlIHdoYXQgbWF0dGVyLg==",
+  "file": "w58h5im4+3to0+PTz+93kDb+O2jtQXpq4e4fFAnyT2f+tDjQTb47rs4M6A2LiCNM6obf1i8C0W2TNnNZ8jw8Evw=",
+  "sha256": "5ZExCP0cxQ3HMtWIsB+NNFHvtJtVx0r5Wb1CvGgOTEk="
+ },
+ "display": [
+  {
+   "mine": true,
+   "buddy": false,
+   "policy": "nobody",
+   "shows": true
+  },
+  {
+   "mine": false,
+   "buddy": true,
+   "policy": "buddies",
+   "shows": true
+  },
+  {
+   "mine": false,
+   "buddy": false,
+   "policy": "buddies",
+   "shows": false
+  },
+  {
+   "mine": false,
+   "buddy": false,
+   "policy": "everyone",
+   "shows": true
+  },
+  {
+   "mine": false,
+   "buddy": true,
+   "policy": "nobody",
+   "shows": false
+  },
+  {
+   "mine": false,
+   "buddy": false,
+   "policy": "nobody",
+   "shows": false
+  }
+ ],
+ "fallbackText": "[Picture — update Palscape to see it]",
+ "limits": {
+  "maximumSide": 2048,
+  "maximumBytes": 1048576,
+  "thumbnailSide": 128,
+  "thumbnailBytes": 8192,
+  "chunkSize": 32768,
+  "animationBytes": 4194304,
+  "animationSide": 1024,
+  "animationFrames": 500,
+  "animationPixels": 150000000
+ },
+ "gif": {
+  "cases": [
+   {
+    "name": "an animation stays as it is",
+    "gif": "R0lGODlhAgACAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQECgAAACwAAAAAAQABAAACAkQBACH5BAQKAAAALAEAAQABAAEAAAICRAEAOw==",
+    "cleaned": "R0lGODlhAgACAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQECgAAACwAAAAAAQABAAACAkQBACH5BAQKAAAALAEAAQABAAEAAAICRAEAOw==",
+    "width": 2,
+    "height": 2,
+    "frames": 2
+   },
+   {
+    "name": "one frame, GIF87a, no color table",
+    "gif": "R0lGODdhAQABAAAAACwAAAAAAQABAIAAAP////8CAkQBADs=",
+    "cleaned": "R0lGODdhAQABAAAAACwAAAAAAQABAIAAAP////8CAkQBADs=",
+    "width": 1,
+    "height": 1,
+    "frames": 1
+   },
+   {
+    "name": "comments, XMP, a color profile, text, and what's after the end go",
+    "gif": "R0lGODlhAgACAIAAAP///wAAACH+KG1hZGUgYnkgc29tZWJvZHkncyBwaG9uZSwgR1BTIDUxLjUsLTAuMTIAIf8LTkVUU0NBUEUyLjADAQAAACH/C1hNUCBEYXRhWE1QHTx4OnhtcG1ldGE+c2VjcmV0PC94OnhtcG1ldGE+ACH5BAQKAAAALAAAAAABAAEAAAICRAEAIf8LSUNDUkdCRzEwMTINcHJvZmlsZSBieXRlcwAh+QQEFAAAACEBDAAAAAAAAAAAAAAAAAVoZWxsbwAh+QQECgAAACwBAAAAAQABAAACAkQBACH+KG1hZGUgYnkgc29tZWJvZHkncyBwaG9uZSwgR1BTIDUxLjUsLTAuMTIAO3RyYWlsaW5nIGJ5dGVz",
+    "cleaned": "R0lGODlhAgACAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQECgAAACwAAAAAAQABAAACAkQBACH5BAQKAAAALAEAAAABAAEAAAICRAEAOw==",
+    "width": 2,
+    "height": 2,
+    "frames": 2
+   },
+   {
+    "name": "an ANIMEXTS loop stays",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACH/C0FOSU1FWFRTMS4wAwEFAAAsAAAAAAEAAQAAAgJEAQAsAAAAAAEAAQAAAgJEAQA7",
+    "cleaned": "R0lGODlhAQABAIAAAP///wAAACH/C0FOSU1FWFRTMS4wAwEFAAAsAAAAAAEAAQAAAgJEAQAsAAAAAAEAAQAAAgJEAQA7",
+    "width": 1,
+    "height": 1,
+    "frames": 2
+   },
+   {
+    "name": "a missing end is put back",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBACwAAAAAAQABAAACAkQBAA==",
+    "cleaned": "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBACwAAAAAAQABAAACAkQBADs=",
+    "width": 1,
+    "height": 1,
+    "frames": 2
+   },
+   {
+    "name": "not a GIF",
+    "gif": "iVBORw0KGgoAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+    "problem": "notGIF"
+   },
+   {
+    "name": "cut short in a frame",
+    "gif": "R0lGODlhAgACAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQECgAAACwAAAAAAQABAAACAkQBACH5BAQKAAAALAEAAQABAAEAAAIC",
+    "problem": "damaged"
+   },
+   {
+    "name": "no frames",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAA7",
+    "problem": "damaged"
+   },
+   {
+    "name": "a frame outside its screen",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACwBAAAAAQABAAACAkQBADs=",
+    "problem": "damaged"
+   },
+   {
+    "name": "a zero-sized screen",
+    "gif": "R0lGODlhAAABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=",
+    "problem": "damaged"
+   },
+   {
+    "name": "an unknown block",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBAJk7",
+    "problem": "damaged"
+   },
+   {
+    "name": "a bad code size",
+    "gif": "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAAMAkQBADs=",
+    "problem": "damaged"
+   }
+  ],
+  "fits": [
+   {
+    "width": 480,
+    "height": 270,
+    "frames": 100,
+    "bytes": 2000000,
+    "fits": true
+   },
+   {
+    "width": 1024,
+    "height": 1024,
+    "frames": 143,
+    "bytes": 4194304,
+    "fits": true
+   },
+   {
+    "width": 1025,
+    "height": 10,
+    "frames": 2,
+    "bytes": 1000,
+    "fits": false
+   },
+   {
+    "width": 100,
+    "height": 100,
+    "frames": 501,
+    "bytes": 1000,
+    "fits": false
+   },
+   {
+    "width": 1024,
+    "height": 1024,
+    "frames": 144,
+    "bytes": 1000,
+    "fits": false
+   },
+   {
+    "width": 100,
+    "height": 100,
+    "frames": 2,
+    "bytes": 4194305,
+    "fits": false
+   }
+  ]
+ }
+}

@@ -94,6 +94,8 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(Line { text: "Show Me as Idle…", msg: Msg.Pop(Popup { win: .Main, of: .Idle, x: 44.0, y: 38.0 }) })
     out.push(Line { text: "Sounds…", msg: Msg.Pop(Popup { win: .Main, of: .Sounds, x: 44.0, y: 38.0 }) })
     out.push(Line { text: if a.dark { "Light Mode" } else { "Dark Mode" }, msg: Msg.Dark(!a.dark) })
+    if s.can_gif { out.push(Line { text: if a.kept.gifs { "Don't Play GIFs by Themselves" } else { "Play GIFs by Themselves" }, msg: Msg.MoveGifs(!a.kept.gifs) }) }
+    out.push(Line { text: if s.hear_live { "No Alerts When Buddies Go Live" } else { "Alerts When Buddies Go Live" }, msg: Msg.Command(if s.hear_live { "/live off" } else { "/live on" }) })
     out.push(Line { text: "New Versions…", msg: Msg.Pop(Popup { win: .Main, of: .Updates, x: 44.0, y: 38.0 }) })
     if s.can_report { out.push(Line { text: "Password and Sign-In…", msg: Msg.Account(true) }) }
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }

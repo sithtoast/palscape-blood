@@ -129,6 +129,7 @@ pub struct Kept {
     text: str,
     @std.Json(omit_empty: true) style: Option<TextStyle> = .None,
     @std.Json(omit_empty: true) proof: Option<Proof> = .None,
+    @std.Json(omit_empty: true) picture: Option<Picture> = .None,
     /// It came from another of our devices. Our own copy may still be on its way.
     @std.Json(omit_empty: true) synced: Option<bool> = .None,
 }

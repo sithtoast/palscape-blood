@@ -58,6 +58,8 @@ pub struct App {
     /// When a key was last pressed, and the buzzes we've rung the bell for.
     touched_at: u64 = 0,
     rung: u64 = 0,
+    /// Pictures in characters, by their hash. Empty for one that has none.
+    art: Map<str, Vec<Vec<pal.Bit>>> = Map.new(),
     /// What's remembered for next time, and whether the name typed here is.
     kept: pal.Settings = pal.Settings {},
     keep_name: bool = false,
@@ -99,6 +101,18 @@ pub fn App.new(name: str, password: str, place: str, zone: i64) -> App {
     App { s: pal.State.new(), form, input: tui.TextInputState.multiline(), secret: tui.TextInputState.single_line(), place: place.clone(), zone }
 }
 
+/// Draws the pictures in what's on screen that may show.
+pub fn App.hang(mut a: App) {
+    let i: u64 = a.s.active
+    for l in a.s.chats[i].lines {
+        if l.picture is .Some(p) && !a.art.contains(p.sha256) && a.s.shows(i, l) { a.art.insert(p.sha256.clone(), p.sketched(ART_COLS, ART_ROWS)) }
+    }
+}
+
+/// The most room a picture takes, in characters.
+priv const ART_COLS: u64 = 40
+priv const ART_ROWS: u64 = 12
+
 /// Untrusted text on one line, with control characters and escape sequences taken out.
 pub fn clean(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
@@ -125,7 +139,8 @@ priv fn cut_parts(parts: Vec<pal.Bit>, from: u64, to: u64) -> Vec<pal.Bit> {
 
 /// Wraps a conversation to `cols` cells. Only a message's first row carries its time and sender.
 /// A day that isn't the one before's gets a row over it, once `now` is known.
-pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
+/// `art` has the pictures that may show, by their hash.
+pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0, art: Map<str, Vec<Vec<pal.Bit>>> = Map.new()) -> Vec<Row> {
     let rows: Vec<Row> = []
     for i in 0..c.lines.len() {
         let l = c.lines[i]
@@ -135,6 +150,7 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
         let parts: Vec<pal.Bit> = if l.kind is .Note | .Buzz { [pal.Bit { text: l.text.clone() }] } else {
             pal.bits(action ?? l.text, if does { pal.cut_style(l.style, l.text, 4) } else { l.style.clone() }, PAPER, INK)
         }
+        if l.picture is .Some(_) { parts.push(pal.Bit { text: "${if l.text.len() > 0 { " " } else { "" }}${pal.picture_line(c, i)}", color: .Some(MUTED) }) }
         for b in 0..parts.len() { parts[b].text = terminal.sanitize(parts[b].text) }
         let body: str = std.text.join([b.text.clone() for b in parts], "")
         let from: str = clean(l.from)
@@ -154,6 +170,7 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0) -> Vec<Row> {
             })
             first = false
         }
+        if l.picture is .Some(p) && art.lookup(p.sha256) is .Some(lines) && lines.len() > 0 && lines[0].len() + 2 <= cols { for x in lines { rows.push(Row { kind: l.kind, time: "", from: "", text: "", parts: x.clone() }) } }
         if l.late { rows.push(Row { kind: .Note, time: "", from: "", text: pal.LATE }) }
     }
     rows
@@ -361,14 +378,14 @@ priv fn log_cols(w: u16) -> u64 {
 
 /// The furthest the conversation on screen scrolls.
 pub fn App.max_scroll(a: App, w: u16, h: u16) -> u64 {
-    let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone, a.s.now).len()
+    let n: u64 = wrap_chat(a.s.chats[a.s.active], log_cols(w), a.zone, a.s.now, a.art).len()
     if n > a.log_rows(h) { n - a.log_rows(h) } else { 0 }
 }
 
 priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
     let line: u64 = if log_cols(w) > 4 { log_cols(w) - 2 } else { 4 }
     let c = a.s.chats[a.s.active]
-    let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone, a.s.now)
+    let rows: Vec<Row> = wrap_chat(c, log_cols(w), a.zone, a.s.now, a.art)
     let fit: u64 = a.log_rows(h)
     let most: u64 = if rows.len() > fit { rows.len() - fit } else { 0 }
     let first: u64 = most - std.num.min(a.scroll, most)
@@ -387,7 +404,7 @@ priv fn conversation(mut v: tui.View<Msg>, a: App, w: u16, h: u16) {
         v.col(width: .Fill, height: .fixed(fit.to_u16()), padding: .x(1), clip: true) { v =>
             for i in first..last { chat_row(mut v, rows[i]) }
         }
-        let below: str = if a.asking is .Some(q) { "${if q.wrong.len() > 0 { "${q.wrong} " } else { "" }}${q.need.words()}:   (Esc: never mind)" } else if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(c.typing_now()) }
+        let below: str = if a.asking is .Some(q) { "${if q.wrong.len() > 0 { "${q.wrong} " } else { "" }}${q.need.words()}:   (Esc: never mind)" } else if a.scroll > 0 && most > 0 { "↓ Page Down for newer" } else if a.s.lost is .Some(l) { "${l.why} ${a.s.next_try()}" } else { clean(a.s.goings_on(a.s.active)) }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v => v.text(below, foreground: hue(MUTED), italic: true) }
         v.col(width: .Fill, height: .fixed((a.box_rows(h) + 2).to_u16()), border: .Rounded, border_color: hue(ACCENT2), padding: .x(1)) { v =>
             if a.asking is .Some(q) { if q.need.hidden() { hidden_line(mut v, a.secret, true, line) } else { edit_line(mut v, a.secret.text(), a.secret.caret(), true, line) } }

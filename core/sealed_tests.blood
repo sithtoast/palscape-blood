@@ -6,7 +6,8 @@ struct Box { device: str, im: SealedIm }
 struct Their { keys: Publish, once: Vec<PublicKey> }
 struct Account { name: str, number: u64, devices: Vec<Their> = [], boxes: Vec<Box> = [] }
 /// A client that's on, which of its accounts it is, and which device once it said so.
-struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false, history: Vec<Stored> = [], keeps: bool = false, fetched: Vec<str> = [], backup: bool = false }
+struct Hub { accounts: Vec<Account>, next: u64 = 1, plain: Vec<str> = [], asked: u64 = 0, broken: bool = false, history: Vec<Stored> = [], keeps: bool = false, fetched: Vec<str> = [], backup: bool = false, pictures: bool = false, files: Vec<Filed> = [], upload: str = "", parts: Vec<u8> = [], no_pictures: str = "" }
+struct Filed { id: str, file: Vec<u8> }
 struct Stored { info: PieceInfo, data: str }
 
 @derive(std.Json)
@@ -21,6 +22,9 @@ priv struct Asked {
     @std.Json(rename: "listHistory") list: Option<ListSince> = .None,
     @std.Json(rename: "getHistoryBackup") backup: Option<Nothing> = .None,
     @std.Json(rename: "getHistory") piece: Option<PieceRef> = .None,
+    @std.Json(rename: "putPicture") put: Option<PutPicture> = .None,
+    @std.Json(rename: "getPicturePart") part: Option<GetPart> = .None,
+    @std.Json(rename: "getProfile") profile: Option<NameRef> = .None,
 }
 
 @derive(std.Json)
@@ -37,7 +41,7 @@ fn Hub.welcome(h: Hub, mut s: State, who: str) {
     let a: u64 = h.at(who)
     s.now += 1000
     s.outbox.clear()
-    hear(mut s, "{\"welcome\":{\"name\":\"${h.accounts[a].name}\",\"number\":${h.accounts[a].number},\"protocolVersion\":2,\"capabilities\":[\"e2e\"${if h.keeps { ",\"history\"" } else { "" }}]}}")
+    hear(mut s, "{\"welcome\":{\"name\":\"${h.accounts[a].name}\",\"number\":${h.accounts[a].number},\"protocolVersion\":2,\"capabilities\":[\"e2e\"${if h.keeps { ",\"history\"" } else { "" }}${if h.pictures { ",\"pictures\",\"gifs\"" } else { "" }}]}}")
 }
 
 fn client(h: Hub, who: str, place: str) -> State {
@@ -133,6 +137,26 @@ fn Hub.answer(mut h: Hub, mut s: State, line: str) {
         h.fetched.push(p.id.clone())
         let got: str = for x in h.history { if x.info.id == p.id { break std.json.encode(Piece { id: x.info.id.clone(), data: x.data.clone() }) } } else { "" }
         hear(mut s, if got.len() > 0 { "$re\"historyChunk\":{\"chunk\":$got}}" } else { "$re\"error\":{\"code\":\"badRequest\",\"message\":\"There's no such chunk.\"}}" })
+    } else if q.put is .Some(p) {
+        if p.index == 0 { h.upload = p.upload.clone(); h.parts = [] }
+        if h.no_pictures.len() > 0 { hear(mut s, "$re\"error\":{\"code\":\"noPictures\",\"message\":\"${h.no_pictures}\"}}"); return }
+        let bytes: Vec<u8> = try { unb64(p.data)? } catch { _ => { assert false; return } }
+        assert p.upload == h.upload && h.parts.len() == p.index * PART && bytes.len() > 0 && bytes.len() <= PART
+        append(mut h.parts, bytes[..])
+        if p.index + 1 < p.count { hear(mut s, "$re\"ok\":{}}"); return }
+        let id: str = "abcdefghijklmnopqrst${["a", "b", "c", "d", "e", "f"][h.files.len()]}2"
+        h.files.push(Filed { id: id.clone(), file: std.mem.take(mut h.parts) })
+        hear(mut s, "$re\"pictureStored\":{\"upload\":\"${p.upload}\",\"id\":\"$id\"}}")
+    } else if q.part is .Some(g) {
+        for f in h.files {
+            if f.id != g.id { continue }
+            let data: str = b64(f.file[g.index * PART..std.num.min((g.index + 1) * PART, f.file.len())])
+            hear(mut s, "$re\"picturePart\":{\"id\":\"${g.id}\",\"index\":${g.index},\"count\":9,\"data\":\"$data\"}}")
+            return
+        }
+        hear(mut s, "$re\"error\":{\"code\":\"noSuchPicture\",\"message\":\"That picture isn't here any more.\"}}")
+    } else if q.profile is .Some(_) {
+        hear(mut s, "$re\"profile\":{\"info\":{\"name\":\"${h.accounts[me].name}\",\"picturesFrom\":\"buddies\"}}}")
     } else if q.im is .Some(m) {
         h.plain.push(m.text.clone())
         let at: u64 = 1790000000000 + h.next * 1000

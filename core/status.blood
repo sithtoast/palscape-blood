@@ -41,7 +41,7 @@ pub fn State.custom_now(s: State) -> Option<CustomStatus> {
 /// What goes under your own name: "Away: brb", "🎮 Gaming", "👻 Invisible · Available".
 pub fn State.my_standing(s: State) -> str {
     let mine: Option<CustomStatus> = s.custom_now()
-    let is: str = if s.away is .Some(m) { "Away: $m" } else if mine is .Some(c) { c.shown() } else { "" }
+    let is: str = if s.away is .Some(m) { "Away: $m" } else if mine is .Some(c) { c.shown() } else if s.doing is .Some(a) && a.title.len() > 0 { a.shown() } else { "" }
     let all: str = if s.invisible { if is.len() > 0 { "👻 Invisible · $is" } else { "👻 Invisible" } } else if is.len() > 0 { is } else { "Available" }
     if s.warning > 0 { "$all · Warned ${s.warning}%" } else { all }
 }

@@ -1,0 +1,13 @@
+diff --git a/pkg/image/gif.blood b/pkg/image/gif.blood
+--- a/pkg/image/gif.blood
++++ b/pkg/image/gif.blood
+@@ -49,6 +49,9 @@
+     priv compressed: Vec<u8>,
+     priv indices: Vec<u8>,
+ }
++
++/// The whole picture as of the last frame `gif_next` read.
++pub fn GifReader.shown(r: GifReader) -> view Image { r.frame }
+ 
+ priv fn gif_interlaced_row(y: u32, h: u32) -> u32 {
+     let first = (h + 7) / 8

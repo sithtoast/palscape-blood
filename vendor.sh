@@ -15,15 +15,15 @@ if [ -z "$src" ]; then
 fi
 rm -rf pkg; mkdir pkg
 cp "$src/LICENSE" "$src/THIRD-PARTY-NOTICES.md" pkg/
-for p in abi ansi fuzzy http schedule terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
+for p in abi ansi fuzzy http image schedule terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
 # Parts of `ui` for other platforms and apps, and Blood's own tests.
 for p in android desktop examples inbox ios terminal web; do rm -rf "pkg/ui/$p"; done
-rm -rf pkg/abi/export_tests
+rm -rf pkg/abi/export_tests pkg/image/fixtures pkg/image/cabi
 # HTTP/3, and another way to TLS than the one its client uses.
 rm -rf pkg/http/h3 pkg/http/tls
 find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
-# What Blood's `ui` and `terminal` don't do, or not for us. Each fits on top of the ones before it.
+# What Blood's `ui`, `image` and `terminal` don't do, or not for us. Each fits on top of the ones before it.
 patches="
     ui-gpu           draws on the GPU under WSL, where ui only finds the CPU
     ui-icon          windows have an icon
@@ -36,6 +36,7 @@ patches="
     ui-title-bar     a title bar on Wayland desktops that leave it to the program, as GNOME does
     ui-lost          tells whether the desktop has gone, for the buddy list that hides in the tray
     ui-text-box      input methods and screen readers know our own box for writing
+    image-gif-frame  a GIF's frames can be had one by one
     terminal-ctrl-j  a terminal's Ctrl-J isn't Enter: it starts a new line
 "
 echo "$patches" | while read -r name _; do [ -z "$name" ] || git apply "tools/$name.patch"; done

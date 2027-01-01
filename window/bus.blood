@@ -160,14 +160,21 @@ priv fn unescaped(t: str) -> str {
 
 priv fn hex(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 } }
 
-/// Joins the bus. What's asked before it has let us in goes along with that.
-pub fn Bus.open(mut b: Bus) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+/// Where the bus is, or "".
+pub fn bus_here() -> str needs { std.sys.Env } {
     let run: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     let path: str = bus_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+    if path.len() > 0 { path } else if run.len() > 0 { "$run/bus" } else { "" }
+}
+
+/// Joins the bus. What's asked before it has let us in goes along with that.
+pub fn Bus.open(mut b: Bus) needs { std.sys.Env, std.sys.Unix, std.sys.Net } { b.open_at(bus_here()) }
+
+pub fn Bus.open_at(mut b: Bus, path: str) needs { std.sys.Unix, std.sys.Net } {
     b.shut()
     b.serial = 0
     b.me = ""
-    b.line.open(if path.len() > 0 { path } else if run.len() > 0 { "$run/bus" } else { "" })
+    b.line.open(path)
     // It knows who we are from the socket.
     b.line.put(b"\x00AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
     let _ = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", [])
@@ -180,9 +187,11 @@ pub fn Bus.close(move b: Bus) needs { std.sys.Net } { let Bus { line, .. } = b; 
 priv fn Bus.next(mut b: Bus) -> u32 { b.serial += 1; b.serial }
 
 /// Asks for something without starting the program that would know. The answer has this number as its `re`.
-pub fn Bus.call(mut b: Bus, to: str, path: str, iface: str, member: str, sign: str, body: [u8]) -> u32 {
+pub fn Bus.call(mut b: Bus, to: str, path: str, iface: str, member: str, sign: str, body: [u8]) -> u32 { b.call_any(to, path, iface, member, sign, body, 2) }
+/// The same, and starts the program when `flags` is 0.
+pub fn Bus.call_any(mut b: Bus, to: str, path: str, iface: str, member: str, sign: str, body: [u8], flags: u8) -> u32 {
     let n: u32 = b.next()
-    b.line.put(letter(CALL, 2, n, 0, to, path, iface, member, "", sign, body))
+    b.line.put(letter(CALL, flags, n, 0, to, path, iface, member, "", sign, body))
     n
 }
 

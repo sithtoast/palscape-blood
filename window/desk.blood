@@ -124,7 +124,7 @@ pub fn browse(link: str) -> bool needs { Native, std.sys.Process } {
 }
 
 /// Our window with that title, on Windows, or 0.
-priv fn ours(title: str) -> u64 needs { Native } {
+pub fn ours(title: str) -> u64 needs { Native } {
     if !(std.os.target() is .Windows) { return 0 }
     let name: Vec<u16> = wide(title)
     let me: u32 = Native.thread()

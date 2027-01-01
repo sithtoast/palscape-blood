@@ -1,0 +1,252 @@
+/// Pictures in IMs, against what Palscape's other apps are tested with (fixtures/pictures.json), and through a
+/// small server.
+namespace pal
+
+@derive(std.Json)
+priv struct Sheets { crypto: Sealing1, display: Vec<Rule>, @std.Json(rename: "fallbackText") fallback: str, limits: Limits1, gif: Gifs }
+@derive(std.Json)
+priv struct Sealing1 { key: str, picture: str, file: str, sha256: str }
+@derive(std.Json)
+priv struct Rule { mine: bool, buddy: bool, policy: str, shows: bool }
+@derive(std.Json)
+priv struct Limits1 {
+    @std.Json(rename: "maximumSide") side: u64, @std.Json(rename: "maximumBytes") bytes: u64, @std.Json(rename: "thumbnailSide") small: u64,
+    @std.Json(rename: "thumbnailBytes") small_bytes: u64, @std.Json(rename: "chunkSize") part: u64, @std.Json(rename: "animationBytes") gif: u64,
+    @std.Json(rename: "animationSide") gif_side: u64, @std.Json(rename: "animationFrames") frames: u64, @std.Json(rename: "animationPixels") pixels: u64,
+}
+@derive(std.Json)
+priv struct Gifs { cases: Vec<GifCase> }
+@derive(std.Json)
+priv struct GifCase { name: str, gif: str, cleaned: Option<str> = .None, width: u64 = 0, height: u64 = 0, frames: u64 = 0 }
+
+priv fn sheets() -> Sheets needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let text: Vec<u8> = std.sys.Fs.read("core/fixtures/pictures.json")?
+    std.json.Cursor.new(text[..]).decode<Sheets>()?
+}
+
+test "files are sealed, opened and limited the way the other apps do it" {
+    provide { std.sys.Host } {
+        let f = sheets()?
+        let plain: Vec<u8> = unb64(f.crypto.picture)?
+        assert b64(seal_file(unb64(f.crypto.key)?[..], plain[..])?[..]) == f.crypto.file
+        assert open_file(unb64(f.crypto.file)?[..], f.crypto.key, f.crypto.sha256)? == plain
+        // One byte off, in the file or in its hash.
+        let bad: Vec<u8> = unb64(f.crypto.file)?
+        bad[3] = bad[3] ^ 1
+        assert (try { open_file(bad[..], f.crypto.key, f.crypto.sha256)?; false } catch { _ => true })
+        let h = std.crypto.sha256(bad[..])
+        assert (try { open_file(bad[..], f.crypto.key, b64(h[..]))?; false } catch { _ => true })
+        for r in f.display { assert shows_at_once(r.mine, r.buddy, r.policy) == r.shows }
+        let l = f.limits
+        assert f.fallback == NO_CAPTION && l.side == PICTURE_SIDE && l.bytes == PICTURE_BYTES && l.small == THUMB_SIDE && l.small_bytes == THUMB_BYTES
+        assert l.part == PART && l.gif == GIF_BYTES && l.gif_side == GIF_SIDE && l.frames == GIF_FRAMES && l.pixels == GIF_PIXELS
+    }
+}
+
+test "GIFs are cleaned the way the other apps do it" {
+    provide { std.sys.Host } {
+        let f = sheets()?
+        assert f.gif.cases.len() > 5
+        for c in f.gif.cases {
+            let got = clean_gif(unb64(c.gif)?[..])
+            if c.cleaned is .Some(want) {
+                let .Some(g) = got else { assert false; return }
+                assert b64(g.data[..]) == want && g.w == c.width && g.h == c.height && g.frames == c.frames
+            } else { assert got is .None }
+        }
+    }
+}
+
+/// `w` by `h`, red at the top left, going green to the right and blue down.
+fn painted(w: u64, h: u64, alpha: u8 = 255) -> image.Image {
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h { for x in 0..w { px.push((255 - 255 * (x + y) / (w + h)).to_u8()); px.push((255 * x / w).to_u8()); px.push((255 * y / h).to_u8()); px.push(alpha) } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }
+}
+
+/// Nothing in it repeats, so it stays large.
+fn speckled(w: u64, h: u64) -> image.Image {
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let n: u64 = 1
+    for _ in 0..w * h { n = (n * 1103515245 + 12345) % 2147483648; for k in [8u64, 14, 20] { px.push(((n >> k) & 255).to_u8()) }; px.push(255) }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }
+}
+
+fn sketch(w: u64, h: u64) -> Parcel fails { Unfit, image.Error } { prepare(image.png_encode(painted(w, h))?[..])? }
+
+test "a picture is made small enough, keeps what's see-through, and loses everything else" {
+    let big: Parcel = sketch(3000, 1500)?
+    assert big.w == 2048 && big.h == 1024 && big.kind == "image/jpeg" && big.data.len() <= PICTURE_BYTES
+    let small: image.Image = image.decode(big.thumb[..], image.Caps {})?
+    assert small.w == 128 && small.h == 64 && big.thumb.len() <= THUMB_BYTES
+    let clear: Parcel = prepare(image.png_encode(painted(40, 30, 100))?[..])?
+    assert clear.kind == "image/png" && clear.w == 40 && clear.h == 30 && clear.gif.len() == 0
+    assert (try { prepare("not a picture")?; false } catch { u => u is .NoPicture })
+}
+
+test "a photo taken sideways comes out upright" {
+    let jpeg: Vec<u8> = image.jpeg_encode(painted(64, 32), 90)?
+    // EXIF that says "turn it a quarter to the right", and that it's a secret where.
+    let exif: Vec<u8> = [0xFF, 0xE1, 0, 40]
+    append(mut exif, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])
+    append(mut exif, "HOME")
+    exif.push(0)
+    exif.push(0)
+    let photo: Vec<u8> = std.slice.to_vec(jpeg[0..2])
+    append(mut photo, exif[..])
+    append(mut photo, jpeg[2..])
+    assert orientation(photo[..]) == 6 && orientation(jpeg[..]) == 1
+    let p: Parcel = prepare(photo[..])?
+    assert p.w == 32 && p.h == 64
+    let out: image.Image = image.decode(p.data[..], image.Caps {})?
+    // The red corner goes to the top right, and the blue one from the bottom left to the top left.
+    assert out.pixels[31 * 4] > 200 && out.pixels[2] > 150 && out.pixels[0] < 190
+    for i in 0..p.data.len() - 4 { assert !same_bytes(p.data[i..i + 4], "HOME") }
+}
+
+priv fn moving_gif() -> Vec<u8> needs { std.sys.Fs } { try { unb64(sheets()?.gif.cases[0].gif)? } catch { _ => [] } }
+
+priv fn first(s: State, who: str) -> ChatLine { let i: u64 = s.find_chat(.Im, who) ?? 0; for l in s.chats[i].lines { if l.picture is .Some(_) { return l.clone() } }; ChatLine { kind: .Note, from: "", text: "none", at: 0 } }
+
+test "a picture goes from one to the other, and whoever isn't a buddy waits to be let in" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.pictures = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            im(mut h, mut a, "bob", "hi")
+            let i: u64 = a.find_chat(.Im, "bob") ?? 0
+            let p: Parcel = sketch(600, 400)?
+            // Several parts.
+            p.data = image.jpeg_encode(speckled(600, 400), 80)?
+            assert p.data.len() > PART * 3
+            let sent: Vec<u8> = p.data.clone()
+            a.send_picture(i, " my cat ", p)
+            a.submit("after")
+            h.serve(mut a)
+            assert talk(a, "bob") == ">hi|>my cat|>after" && h.files.len() == 1 && h.plain.len() == 0
+            // What the server holds isn't the picture.
+            assert image.probe(h.files[0].file[..], image.Caps {}) is .None
+            h.deliver(mut b)
+            assert talk(b, "alice") == "<hi|<my cat|<after"
+            let l: ChatLine = first(b, "alice")
+            let .Some(q) = l.picture else { assert false; return }
+            assert q.called() == "Picture, 600×400" && q.small() is .Some(_) && picture_line(b.chats[1], 1) == "[Picture, 600×400 · /save 1]"
+            assert !b.shows(1, l) && a.shows(i, first(a, "bob"))
+            b.bare(q.sha256)
+            assert b.shows(1, l) && !b.has_print(q.sha256)
+            b.develop(q)
+            h.serve(mut b)
+            assert b.print_trouble(q.sha256) == ""
+            assert b.has_print(q.sha256)
+            assert (b.print(q.sha256) ?? []) == sent
+            // It's still known after signing on again.
+            let again = client(h, "bob", "b")
+            h.serve(mut again)
+            again.submit("/im alice")
+            h.serve(mut again)
+            assert first(again, "alice").picture == .Some(q.clone())
+            // And gone when the server says so.
+            h.files = []
+            again.develop(q)
+            h.serve(mut again)
+            assert again.print_trouble(q.sha256) == "This picture has expired."
+        }
+    }
+}
+
+test "a GIF goes as two files and comes back whole" {
+    provide { std.sys.Host, pq.Native } {
+        let td = std.r#test.TempDir.with_prefix("palscape")?
+        defer { std.r#test.TempDir.close_quiet(move td) }
+        let home: str = td.path().clone()
+        provide { std.sys.Env.Test } {
+            for v in ["XDG_CONFIG_HOME", "APPDATA", "HOME", "USERPROFILE"] { std.sys.Env.Test.set(v, home) }
+            let h = hub()
+            h.pictures = true
+            let a = client(h, "alice", "a")
+            h.serve(mut a)
+            let b = client(h, "bob", "b")
+            h.serve(mut b)
+            let gif: Vec<u8> = moving_gif()
+            let path: str = "$home/a cat.gif"
+            std.sys.Fs.write(path, gif)?
+            a.submit("/im bob")
+            h.serve(mut a)
+            a.submit("/picture \"$path\"")
+            assert a.errands()
+            h.serve(mut a)
+            h.deliver(mut b)
+            assert h.files.len() == 2 && talk(b, "alice") == "<"
+            let .Some(q) = first(b, "alice").picture else { assert false; return }
+            assert q.called() == "GIF, 2×2"
+            b.show(1)
+            b.submit("/save")
+            for _ in 0..3 { let _ = b.errands(); h.serve(mut b) }
+            assert talk(b, "alice").contains("Saved as") && talk(b, "alice").ends_with("Palscape picture.gif")
+            assert std.sys.Fs.read("$home/Palscape picture.gif")? == gif
+            // A file that isn't there, and one that isn't a picture.
+            a.submit("/picture /nowhere.png")
+            let _ = a.errands()
+            assert talk(a, "bob").ends_with("There's no file called /nowhere.png.")
+            // The server won't have it.
+            h.no_pictures = "bob doesn't take pictures."
+            a.submit("/picture $path")
+            let _ = a.errands()
+            h.serve(mut a)
+            assert talk(a, "bob").ends_with("Your picture wasn't sent: bob doesn't take pictures.") && a.sending(1) is .None
+            im(mut h, mut a, "bob", "never mind")
+            assert talk(a, "bob").ends_with(">never mind")
+        }
+    }
+}
+
+test "a picture with something wrong about it is never fetched" {
+    let good = Picture { id: "abcdefghijklmnopqrst22", key: b64(ZEROS[..]), sha256: b64(ZEROS[..]), bytes: 100, width: 10, height: 10, kind: "image/png" }
+    assert good.sound()
+    for bad in [Picture { id: "../../etc/passwd", ..good.clone() }, Picture { bytes: PICTURE_BYTES + 17, ..good.clone() }, Picture { width: 0, ..good.clone() }, Picture { height: 2049, ..good.clone() }, Picture { kind: "image/svg+xml", ..good.clone() }, Picture { key: "AAAA", ..good.clone() }] { assert !bad.sound() }
+    let m = Motion { id: good.id.clone(), key: good.key.clone(), sha256: good.sha256.clone(), bytes: 100, frames: 2, kind: "image/gif" }
+    assert Picture { animation: .Some(m.clone()), ..good.clone() }.moving() is .Some(_) && Picture { animation: .Some(Motion { frames: 501, ..m }), ..good }.moving() is .None
+}
+
+test "paths come the way people paste them" {
+    assert path_in("\"C:\\My Pics\\cat.png\"") == "C:\\My Pics\\cat.png" && path_in(" '/a b/c.png' ") == "/a b/c.png"
+    assert path_in("file:///home/me/a%20cat.png") == "/home/me/a cat.png" && path_in("file:///C:/a%20b.png") == "C:/a b.png" && path_in("/a\\ b.png") == "/a b.png"
+}
+
+test "what buddies play shows, and its link takes a ticket when an app said so" {
+    let s = State.new()
+    s.sealing.loud = true
+    hear(mut s, "{\"welcome\":{\"name\":\"me\",\"number\":1,\"protocolVersion\":2,\"capabilities\":[]}}")
+    hear(mut s, "{\"buddies\":{\"list\":[{\"name\":\"amy\",\"status\":\"online\",\"activity\":{\"kind\":\"music\",\"title\":\"Everlong\",\"detail\":\"Foo Fighters\"}},{\"name\":\"bo\",\"status\":\"online\",\"activity\":{\"kind\":\"game\",\"title\":\"Spades\",\"url\":\"https://kibitz.games/t/12#x\",\"app\":\"kibitz\"}},{\"name\":\"cy\",\"status\":\"offline\",\"activity\":{\"kind\":\"game\",\"title\":\"x\"}}]}}")
+    assert [b.doing(0) for b in s.buddies] == ["🎵 Everlong — Foo Fighters", "🎮 Spades", ""]
+    s.outbox.clear()
+    s.submit("/open bo")
+    assert s.open == "" && s.outbox[0].contains("\"getTicket\":{\"app\":\"kibitz\"}")
+    let id: u64 = s.next_id - 1
+    hear(mut s, "{\"re\":$id,\"ticket\":{\"app\":\"kibitz\",\"token\":\"T.1\",\"expiresAt\":5}}")
+    assert s.open == "https://kibitz.games/t/12#ticket=T.1"
+    hear(mut s, "{\"buddyLive\":{\"name\":\"amy\",\"number\":2,\"activity\":{\"kind\":\"live\",\"title\":\"DJ set\",\"source\":\"zer0.tv\",\"url\":\"https://zer0.tv/amy\"}}}")
+    assert s.chats[0].lines[s.chats[0].lines.len() - 1].text == "🔴 amy is live on zer0.tv: DJ set. /open amy watches it."
+    s.submit("/open amy")
+    assert s.open == "https://zer0.tv/amy"
+    s.now += 900000
+    assert s.calm() && !s.calm()
+    assert Activity { url: .Some("javascript:alert(1)") }.link() == ""
+}
+
+test "the terminal's picture has two dots to a character" {
+    let p: Parcel = sketch(200, 100)?
+    let rows: Vec<Vec<Bit>> = Picture { thumb: .Some(b64(p.thumb[..])) }.sketched(32, 10)
+    assert rows.len() == 8 && rows[0].len() == 32 && rows[0][0].text == "▀"
+    let .Some(c) = rows[0][0].color else { assert false; return }
+    assert c >> 16 > 200 && c & 255 < 60
+    assert Picture { thumb: .Some("AAAA") }.sketched(32, 10).len() == 0
+}

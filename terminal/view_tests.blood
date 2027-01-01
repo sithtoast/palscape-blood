@@ -333,3 +333,25 @@ test "Shift, Alt or Ctrl-J start a new line, the box grows for them, and Enter s
     let _ = press(mut a, terminal.KEY_ENTER)
     assert a.s.outbox.len() == 1 && a.s.outbox[0].contains("a\\nb\\nc\\nd\\n1\\n\\n3") && a.box_rows(24) == 1
 }
+
+test "a picture shows in colored blocks under its line, and /save has its number" {
+    let a = app()?
+    a.s.submit("/im amy")
+    // Four dots by two, blue over red.
+    let small: str = "Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AAD/AAD/AAD//wAA/wAA/wAA/wAA"
+    let key: str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+    let p = pal.Picture { id: "abcdefghijklmnopqrstu2", key: key.clone(), sha256: key.clone(), bytes: 5000, width: 640, height: 320, kind: "image/jpeg", thumb: .Some(small) }
+    a.s.chats[a.s.active].lines.push(pal.ChatLine { kind: .Theirs, from: "amy", text: "look", at: 1, picture: .Some(p.clone()) })
+    a.hang()
+    let t = tui.TestApp.new<Msg>(100, 40)
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("[Picture, 640×320 · /save 1]") && t.contains("▀▀▀▀")
+    // A stranger's is only its name until it's asked for.
+    a.s.submit("/im h4x0r")
+    let q: pal.Picture = p.clone()
+    q.sha256 = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="
+    a.s.chats[a.s.active].lines.push(pal.ChatLine { kind: .Theirs, from: "h4x0r", text: "look", at: 1, picture: .Some(q) })
+    a.hang()
+    let _ = t.draw { v => draw(mut v, a) }
+    assert t.contains("[Picture, 640×320 · /save 1]") && !t.contains("▀▀▀▀")
+}

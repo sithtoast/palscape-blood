@@ -10,7 +10,7 @@ pub enum LineKind { Mine, Theirs, Auto, Buzz, Note }
 
 /// A group chat's lines keep the server's id and order. A note there takes the order of the line before it.
 /// `late` marks an IM that waited for us to sign on.
-pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0, late: bool = false, style: Option<TextStyle> = .None, proof: Option<Proof> = .None }
+pub struct ChatLine { kind: LineKind, from: str, text: str, at: u64, mid: str = "", seq: u64 = 0, late: bool = false, style: Option<TextStyle> = .None, proof: Option<Proof> = .None, picture: Option<Picture> = .None }
 
 /// Said under a late one.
 pub const LATE: str = "Sent while you were offline"
@@ -148,6 +148,8 @@ pub enum Pending {
     Partner { tell: bool },
     /// Our own profile, for its settings. `tell` answers in notes, for a typed command.
     Mine { tell: bool },
+    /// The same, just to know it.
+    Policy,
     Save { tell: bool },
     Rename { tell: bool },
     Avatar { to: str },
@@ -173,6 +175,11 @@ pub enum Pending {
     Approve(str),
     Listing,
     Piece,
+    /// A part of the picture with that hash, and a part of one of ours.
+    Part { sha: str },
+    Load { n: u64 },
+    /// A way into an app, for this link.
+    Ticket { url: str },
     /// Taking this computer off the account.
     Forget,
     /// Taking another device off it, by name.
@@ -273,6 +280,18 @@ pub struct State {
     /// How many times anyone buzzed us, ever.
     buzzes: u64 = 0,
     sealing: Sealing = Sealing {},
+    /// Whether the server takes pictures and GIFs, and the ones we have.
+    can_picture: bool = false,
+    can_gif: bool = false,
+    pub album: Album = Album {},
+    /// What an app says we're doing, and the buddy who went live last, until someone has looked.
+    doing: Option<Activity> = .None,
+    live: Option<BuddyLive> = .None,
+    live_until: u64 = 0,
+    /// Whether to hear of it when a buddy goes live.
+    hear_live: bool = true,
+    /// A link that's ready to open.
+    open: str = "",
     /// The account wants a sign-in code too.
     code_wanted: bool = false,
     /// What the server gave this computer so it needs none, and whether that's still to be saved.
@@ -369,6 +388,8 @@ pub fn State.sign_up(mut s: State, name: str, password: str, avatar: str, invite
 }
 
 /// Adds a note to conversation `i`.
+pub fn State.note_to(mut s: State, i: u64, text: str) { note_in(mut s, i, text.clone()) }
+
 priv fn note_in(mut s: State, i: u64, move text: str) {
     let n: u64 = s.chats[i].lines.len()
     let seq: u64 = if n > 0 { s.chats[i].lines[n - 1].seq } else { 0 }
@@ -458,6 +479,9 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_topic = w.capabilities.contains("topicRooms")
             s.can_recover = w.capabilities.contains("recovery")
             s.can_code = w.capabilities.contains("twoFactor")
+            s.can_picture = s.sealing.able && w.capabilities.contains("pictures")
+            s.can_gif = w.capabilities.contains("gifs")
+            s.doing = .None
             s.warning = 0
             // The server says so next if we still have or do these.
             s.custom = .None
@@ -465,6 +489,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.visible_to = []
             sealed_welcome(mut s, w)
             if s.cut() { returned(mut s); return }
+            // Whose pictures show is in our profile.
+            if s.can_picture { send(mut s, "getProfile", std.json.encode(NameRef { name: w.name.clone() }), .Policy) }
             s.secret_due = s.secret is .Some(_)
             cue(mut s, .SignOn)
             s.im_at = s.now
@@ -553,6 +579,7 @@ pub fn State.apply(mut s: State, move f: Frame) {
                 if s.infos[i].id == id { s.infos[i].name = p.name.clone(); s.infos[i].trouble = ""; s.infos[i].profile = .Some(p.clone()) }
             },
             .Tell { .. } => tell(mut s, p),
+            .Policy => s.mine = .Some(p),
             .Mine { tell } => { if tell { tell_mine(mut s, p) }; s.mine = .Some(p) },
             .Save { tell } => {
                 if tell { s.note("Saved."); tell_mine(mut s, p) } else { s.editing.busy = false; s.editing.trouble = ""; s.editing.saved += 1 }
@@ -650,6 +677,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.avatar = to.clone()
             for i in 0..s.infos.len() { if s.infos[i].profile is .Some(p) && same_name(p.name, me) { s.infos[i].profile = .Some(Profile { avatar: to.clone(), ..p.clone() }) } }
             for c in 1..s.chats.len() { for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, me) { s.chats[c].people[w].avatar = to.clone() } } }
+        } else if why is .Load { n } {
+            on_load(mut s, n)
         } else if why is .Oust(_) {
             ousted(mut s)
         } else if why is .Forget {
@@ -698,6 +727,11 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .HistoryList(l) => on_history_list(mut s, l),
         .HistoryBackup(there) => on_history_backup(mut s, there),
         .HistoryPiece(p) => on_history_piece(mut s, p),
+        .PicturePart(p) => if why is .Part { sha } { on_part(mut s, p, sha) },
+        .PictureStored(r) => if why is .Load { n } { on_stored(mut s, n, r) },
+        .AppActivity(a) => s.doing = a,
+        .Live(l) => on_live(mut s, l),
+        .Ticket(t) => if why is .Ticket { url } { on_ticket(mut s, t, url) },
         .RoomChanged(r) => on_room_changed(mut s, r, why),
         .RoomRenamed(r) => on_room_renamed(mut s, r.from, r.to, why),
         .RoomPeople(p) => on_room_people(mut s, p.room, p.people, why),
@@ -771,6 +805,9 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Approve(name) => on_approve_fault(mut s, name, e),
         .Listing => on_history_fault(mut s, e, false),
         .Piece => on_history_fault(mut s, e, true),
+        .Part { sha } => on_part_fault(mut s, sha, e),
+        .Load { n } => on_load_fault(mut s, n, e.message),
+        .Policy => (),
         // Not in it any more, so there's nothing to wait for.
         .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
         _ => {
@@ -1243,7 +1280,7 @@ priv fn tell_mine(mut s: State, p: Profile) {
     s.note("location: ${if p.location.len() > 0 { p.location.clone() } else { "(nothing)" }}   country: ${match p.country { .Some(c) => country_name(c), .None => "none" }}")
     s.note("interests: ${if p.interests.len() > 0 { std.text.join(p.interests, ", ") } else { "(none)" }}")
     s.note("random: ${on_off(p.random_chat ?? false)}   listed: ${on_off(p.searchable ?? true)}   lastseen: ${on_off(!(p.hide_last_seen ?? false))}   oldnames: ${on_off(!(p.hide_former_names ?? false))}")
-    s.note("messages: ${if (p.messages_from ?? "everyone") == "buddies" { "buddies" } else { "anyone" }}   ask: ${on_off(p.require_authorization ?? false)}")
+    s.note("messages: ${if (p.messages_from ?? "everyone") == "buddies" { "buddies" } else { "anyone" }}   ask: ${on_off(p.require_authorization ?? false)}   pictures: ${match p.pictures_from ?? "buddies" { "everyone" => "anyone", x => x.clone() }}")
 }
 
 priv fn on_off(b: bool) -> str { if b { "on" } else { "off" } }
@@ -1272,6 +1309,7 @@ priv fn own_command(mut s: State, word: str, rest: str) -> bool {
         e.country = .Some(code)
     }
     else if what == "messages" && (to == "anyone" || to == "buddies") { e.messages_from = .Some(if to == "buddies" { "buddies" } else { "everyone" }) }
+    else if what == "pictures" && (to == "anyone" || to == "buddies" || to == "nobody") { e.pictures_from = .Some(if to == "anyone" { "everyone" } else { to.clone() }) }
     else if to == "on" || to == "off" {
         let on: bool = to == "on"
         if what == "random" { e.random_chat = .Some(on) }
@@ -1286,13 +1324,14 @@ priv fn own_command(mut s: State, word: str, rest: str) -> bool {
     true
 }
 
-priv const PROFILE_HELP: [str; 7] = [
+priv const PROFILE_HELP: [str; 8] = [
     "/profile                  show yours, with its settings",
     "/profile about TEXT       \\n starts a new line    /profile location TEXT",
     "/profile interests A, B   up to 10                /profile country NAME, or none",
     "/profile random on|off    let Random Chat pick you",
     "/profile listed on|off    be in the White Pages   /profile lastseen on|off   show when you were on",
     "/profile messages anyone|buddies  who can IM you  /profile ask on|off  OK who adds you",
+    "/profile pictures anyone|buddies|nobody  whose pictures you get without asking",
     "/profile oldnames on|off  show names you've had to people who don't have you as a buddy",
 ]
 
@@ -1381,7 +1420,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
+    if picture_command(mut s, word, rest) || open_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1412,7 +1451,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 32] = [
+priv const HELP: [str; 35] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1438,6 +1477,9 @@ priv const HELP: [str; 32] = [
     "/away MESSAGE go away              /back         come back",
     "/status 🎮 Gaming   what you're up to    /busy  the same, but busy",
     "/status off   clear it             /idle MINUTES  when you look idle",
+    "/picture FILE send a picture       /save 2       save one you got",
+    "/open NAME    join or watch what they're doing",
+    "/live off     don't tell me who goes live        /live on       do",
     "/invisible    look offline         /visible      stop that",
     "/visible NAME they still see you   /hide NAME    or they don't",
     "/update       look for a new version    /update off   don't look by itself",
@@ -1565,6 +1607,7 @@ pub fn Presence.doing(p: Presence, now: u64) -> str {
     if p.status == "offline" { return "" }
     if p.status == "away" { return if p.away_message is .Some(m) { m.clone() } else { "" } }
     if p.custom is .Some(c) { return c.shown() }
+    if p.playing() is .Some(a) { return a.shown() }
     if p.status != "idle" { return "" }
     let since: u64 = p.idle_since ?? now
     let m: u64 = if now > since { (now - since) / 60000 } else { 0 }

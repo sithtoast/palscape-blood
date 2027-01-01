@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.15.1"
+pub const VERSION: str = "0.16.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -117,6 +117,8 @@ pub struct ProfileEdit {
     /// "everyone" or "buddies".
     @std.Json(rename: "messagesFrom", omit_empty: true) messages_from: Option<str> = .None,
     @std.Json(rename: "requireAuthorization", omit_empty: true) require_authorization: Option<bool> = .None,
+    /// "everyone", "buddies" or "nobody".
+    @std.Json(rename: "picturesFrom", omit_empty: true) pictures_from: Option<str> = .None,
 }
 @derive(std.Json)
 pub struct Since { since: u64 }
@@ -205,7 +207,7 @@ pub struct SendSealedBox { message: SendSealed }
 pub struct DeviceRef { device: str }
 /// What's inside one. The bytes of its JSON are what the commitment is for.
 @derive(std.Json)
-pub struct Say { text: str, @std.Json(omit_empty: true) style: Option<TextStyle> = .None }
+pub struct Say { @std.Json(omit_empty: true) picture: Option<Picture> = .None, @std.Json(omit_empty: true) style: Option<TextStyle> = .None, text: str }
 
 /// One request line, newline included. `body` is already JSON.
 pub fn request(id: u64, message: str, body: str) -> str { "{\"id\":$id,\"$message\":$body}\n" }
@@ -228,8 +230,8 @@ pub fn sign_up_line(id: u64, name: str, password: str, avatar: str, invite: str,
 }
 
 priv fn introduction(name: str, password: str, avatar: Option<str>, device: str, sealing: bool) -> SignOn {
-    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery"]
-    if sealing { capabilities.push("e2e"); capabilities.push("history") }
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery", "activity", "appActivity", "liveAlerts", "apps"]
+    if sealing { for c in ["e2e", "history", "pictures", "gifs"] { capabilities.push(c.clone()) } }
     SignOn {
         name: name.clone(),
         password: password.clone(),
@@ -349,7 +351,30 @@ pub struct Presence {
     custom: Option<CustomStatus> = .None,
     /// How often they've been warned, in percent.
     warning: Option<u64> = .None,
+    activity: Option<Activity> = .None,
 }
+
+/// What someone is listening to, playing, watching or streaming. `app` is the server's word on which app
+/// said so: its link takes a ticket.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Activity {
+    kind: str = "",
+    title: str = "",
+    detail: Option<str> = .None,
+    source: Option<str> = .None,
+    url: Option<str> = .None,
+    app: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct ActivityBox { activity: Option<Activity> = .None }
+/// A buddy has started streaming.
+@derive(std.Json)
+pub struct BuddyLive { name: str, number: u64 = 0, activity: Activity }
+@derive(std.Json)
+struct AppRef { app: str }
+/// Signs us on to an app, once and soon.
+@derive(std.Json)
+pub struct Ticket { app: str = "", token: str }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct Im {
@@ -481,6 +506,7 @@ pub struct Profile {
     @std.Json(rename: "hideFormerNames") hide_former_names: Option<bool> = .None,
     @std.Json(rename: "messagesFrom") messages_from: Option<str> = .None,
     @std.Json(rename: "requireAuthorization") require_authorization: Option<bool> = .None,
+    @std.Json(rename: "picturesFrom") pictures_from: Option<str> = .None,
 }
 
 /// Someone's new screen name. The number is what stays.
@@ -611,9 +637,9 @@ pub struct SealedIm {
 pub struct SealedBox { message: SealedIm }
 @derive(std.Json)
 pub struct SealedList { list: Vec<SealedIm> }
-/// What an encrypted IM says. We only need to know that a picture or a note between devices is there.
+/// What an encrypted IM says.
 @derive(std.Json)
-pub struct Payload { text: str = "", style: Option<TextStyle> = .None, picture: Option<Marker> = .None, control: Option<Control> = .None }
+pub struct Payload { text: str = "", style: Option<TextStyle> = .None, picture: Option<Picture> = .None, control: Option<Control> = .None }
 @derive(std.Json)
 pub struct Marker {}
 
@@ -656,7 +682,7 @@ struct Entry {
     text: str = "",
     style: Option<TextStyle> = .None,
     proof: Option<Proof> = .None,
-    picture: Option<Marker> = .None,
+    picture: Option<Picture> = .None,
     control: Option<Marker> = .None,
 }
 
@@ -765,6 +791,12 @@ pub enum Event {
     /// Whether there's a backup of the key to the synced history.
     HistoryBackup(bool),
     HistoryPiece(Piece),
+    PictureStored(PictureStored),
+    PicturePart(PicturePart),
+    /// What an app says we're doing, and a buddy who just went live.
+    AppActivity(Option<Activity>),
+    Live(BuddyLive),
+    Ticket(Ticket),
     RoomChanged(RoomInfo),
     RoomRenamed(RoomRenamed),
     RoomPeople(RoomPeople),
@@ -854,6 +886,11 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "historyBackup" { let b = v.decode<BackupBox>()?; return .HistoryBackup(b.wrapped is .Some(_)) }
     if name == "historyList" { return .HistoryList(v.decode<HistoryList>()?) }
     if name == "historyChunk" { let b = v.decode<PieceBox>()?; return .HistoryPiece(b.chunk) }
+    if name == "pictureStored" { return .PictureStored(v.decode<PictureStored>()?) }
+    if name == "picturePart" { return .PicturePart(v.decode<PicturePart>()?) }
+    if name == "appActivity" { let b = v.decode<ActivityBox>()?; return .AppActivity(b.activity) }
+    if name == "buddyLive" { return .Live(v.decode<BuddyLive>()?) }
+    if name == "ticket" { return .Ticket(v.decode<Ticket>()?) }
     if name == "roomChanged" { let b = v.decode<RoomBox>()?; return .RoomChanged(b.room) }
     if name == "roomRenamed" { return .RoomRenamed(v.decode<RoomRenamed>()?) }
     if name == "roomPeople" { return .RoomPeople(v.decode<RoomPeople>()?) }

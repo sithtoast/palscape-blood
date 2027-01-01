@@ -1,0 +1,196 @@
+/// Pictures in the window client: what's under a line, what a click does, and what goes to and comes from the system.
+namespace palscape.window
+
+priv const ID: str = "abcdefghijklmnopqrstu2"
+
+priv fn b32(n: u8) -> str { let b: [u8; 32] = [n; 32]; std.enc.base64_str(b[..], .Standard) }
+
+priv fn painted(w: u64, h: u64) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w { pixels.push((x * 255 / w).to_u8()); pixels.push((y * 255 / h).to_u8()); pixels.push(90); pixels.push(255) } }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
+
+priv fn a_gif() -> pal.Picture {
+    pal.Picture {
+        id: ID, key: b32(1), sha256: b32(2), bytes: 5000, width: 640, height: 320, kind: "image/jpeg"
+        animation: .Some(pal.Motion { id: ID, key: b32(3), sha256: b32(4), bytes: 9000, frames: 12, kind: "image/gif" })
+    }
+}
+
+priv fn pictured() -> App {
+    let a = App.new("n00b", "localhost", true, false, 0, Book.parse([]))
+    a.stage = .Connected
+    a.s.online = true
+    a.s.me = "n00b"
+    a.s.can_picture = true
+    a.s.can_gif = true
+    a.s.sealing.phase = .On
+    a.s.buddies = [pal.Presence { name: "amy", status: "online", avatar: "👾" }]
+    a
+}
+
+priv fn shown_in(win: Win, a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 420.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(win, a, mut v) })
+    w
+}
+
+priv fn does(mut a: App, m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, m.clone(), mut cmds) }
+
+/// An IM with a picture from `who`, and its id.
+priv fn with_picture(mut a: App, who: str) -> u64 {
+    does(mut a, .OpenIm(who.clone()))
+    let id: u64 = a.talks[a.talks.len() - 1].id
+    let c: u64 = a.chat_ix(id) ?? 0
+    a.s.chats[c].lines.push(pal.ChatLine { kind: .Theirs, from: who.clone(), text: "look", at: 1000, seq: 1, picture: .Some(a_gif()) })
+    id
+}
+
+priv fn under(i: u64) -> ui.Id { row_id(i).child("what") }
+
+test "a buddy's picture shows under the words at the right size, and a stranger's asks first" {
+    let a = pictured()
+    let id: u64 = with_picture(mut a, "amy")
+    let w = shown_in(.Chat(id), a)
+    let .Some(box) = w.rect_of(under(0).child("photo")) else { assert false; return }
+    assert box.w == 280.0 && box.h == 140.0
+    assert w.rect_of(under(0).child("photo").child("ask")) is .None
+    let other: u64 = with_picture(mut a, "h4x0r")
+    assert shown_in(.Chat(other), a).rect_of(under(0).child("photo").child("ask")) is .Some(_)
+    does(mut a, .Bare(a_gif().sha256))
+    assert shown_in(.Chat(other), a).rect_of(under(0).child("photo").child("ask")) is .None
+    // No room left, and it's still there.
+    assert photo_size(a_gif(), 60.0, 280.0, 40.0).0 == 60.0
+}
+
+test "a picture opens by itself, hides, and stops" {
+    let a = pictured()
+    let id: u64 = with_picture(mut a, "amy")
+    let sha: str = a_gif().sha256
+    does(mut a, .Look(id, sha.clone()))
+    does(mut a, .Look(id, sha.clone()))
+    assert a.windows() == [Win.Main, .Chat(id), .Picture(1)]
+    assert a.title(.Picture(1)) == "GIF, 640×320"
+    assert shown_in(.Picture(1), a).rect_of(ui.key("root").child("page").child("foot").child("save")) is .Some(_)
+    does(mut a, .ShutPicture(1))
+    assert a.windows().len() == 2
+    assert a.plays(sha)
+    does(mut a, .Play(sha.clone(), false))
+    assert !a.plays(sha)
+    does(mut a, .MoveGifs(false))
+    assert !a.plays(sha) && !a.kept.gifs
+    does(mut a, .Play(sha.clone(), true))
+    assert a.plays(sha)
+    let words: Vec<str> = [i.text.clone() for i in choices(a, .Picture(id, sha.clone()))]
+    assert words == ["Open", "Save", "Pause", "", "Hide"]
+    does(mut a, .HidePicture(sha.clone(), true))
+    let w = shown_in(.Chat(id), a)
+    assert w.rect_of(under(0).child("photo")) is .None && w.rect_of(under(0).child("hidden")) is .Some(_)
+}
+
+test "a picture waits over the box, goes with what's typed, and commands still work" {
+    let a = pictured()
+    does(mut a, .OpenIm("amy"))
+    let id: u64 = a.talks[0].id
+    does(mut a, .PickPicture(id))
+    assert a.gallery.orders.len() == 1 && a.gallery.orders[0].what == .Pick
+    // One at a time.
+    does(mut a, .PickPicture(id))
+    assert a.gallery.orders.len() == 1
+    a.gallery.orders = []
+    let parcel: pal.Parcel = try { pal.prepare(image.png_encode(painted(60, 30))?[..])? } catch { _ => { assert false; return } }
+    a.brought(Brought { id, got: .Here(parcel.clone()) })
+    let strip: ui.Id = ui.key("root").child("page").child("main").child("parcel")
+    assert shown_in(.Chat(id), a).rect_of(strip) is .Some(_)
+    a.talks[0].input.set(a.book, "my cat")
+    does(mut a, .Submit(id))
+    assert a.talks[0].parcel is .None && a.talks[0].input.text == ""
+    assert a.s.sending(a.chat_ix(id) ?? 0) is .Some(0)
+    assert shown_in(.Chat(id), a).rect_of(strip) is .None
+    // When it can't go it stays, and says why.
+    a.brought(Brought { id, got: .Here(parcel) })
+    assert a.s.dropped(500)
+    does(mut a, .Submit(id))
+    assert a.talks[0].parcel is .Some(_)
+    does(mut a, .DropPicture(id))
+    assert a.talks[0].parcel is .None
+    a.brought(Brought { id, got: .Trouble("No such thing.") })
+    let c: u64 = a.chat_ix(id) ?? 0
+    assert a.s.chats[c].lines[a.s.chats[c].lines.len() - 1].text == "No such thing."
+}
+
+test "joining and watching what buddies do" {
+    let a = pictured()
+    let show = pal.Activity { kind: "live", title: "Ranked", url: .Some("https://zer0.tv/amy"), source: .Some("zer0.tv") }
+    a.s.buddies[0].activity = .Some(show.clone())
+    assert choices(a, .Buddy("amy")).view_of().any(|i| i.text == "Watch Ranked" && i.msg is .GoTo(_))
+    does(mut a, .GoTo("amy"))
+    assert a.s.open == "https://zer0.tv/amy"
+    a.s.open = ""
+    a.s.live = .Some(pal.BuddyLive { name: "amy", activity: show })
+    let strip: ui.Id = ui.key("root").child("page").child("live")
+    assert shown_in(.Main, a).rect_of(strip) is .Some(_)
+    does(mut a, .GoLive)
+    assert a.s.open.len() > 0 && a.s.live is .None && shown_in(.Main, a).rect_of(strip) is .None
+}
+
+test "whose pictures show is part of the profile" {
+    let a = pictured()
+    does(mut a, .EditMe)
+    a.s.mine = .Some(pal.Profile { name: "n00b", avatar: "😎", pictures_from: .Some("everyone") })
+    a.settle()
+    let .Some(e) = a.edit else { assert false; return }
+    assert e.from == "everyone"
+    does(mut a, .ShowFrom("nobody"))
+    let .Some(now) = a.edit else { assert false; return }
+    assert now.changes().pictures_from == .Some("nobody")
+}
+
+test "asking the desktop for a file, and its answer" {
+    let r = Reader { b: open_request() }
+    assert r.text() == "" && r.text() == "Choose a Picture to Send"
+    let n: u64 = r.number().to_u64()
+    r.even(8)
+    let end: u64 = r.at + n
+    assert end == r.b.len()
+    r.even(8)
+    assert r.text() == "filters" && r.sign() == "a(sa(us))"
+    // An answer with something else first.
+    let b: Vec<u8> = []
+    put_u32(mut b, 0)
+    let all = begin_list(mut b, 8)
+    even(mut b, 8); put_text(mut b, "writable"); put_sign(mut b, "b"); put_u32(mut b, 1)
+    even(mut b, 8); put_text(mut b, "uris"); put_sign(mut b, "as")
+    let list = begin_list(mut b, 4)
+    put_text(mut b, "file:///home/n00b/my%20cat.png")
+    end_list(mut b, list)
+    end_list(mut b, all)
+    let said = Reader { b }
+    assert path_from(mut said) == "/home/n00b/my cat.png"
+    let no = Reader { b: [1, 0, 0, 0, 0, 0, 0, 0] }
+    assert path_from(mut no) == ""
+}
+
+test "a picture copied on Windows gets a file's head" {
+    // Two dots, 24 bits each: blue and red, in rows of four bytes' worth.
+    let d: Vec<u8> = zeros(48)
+    d[0] = 40; d[4] = 2; d[8] = 1; d[12] = 1; d[14] = 24
+    d[40] = 255; d[45] = 255
+    let pic: image.Image = try { image.decode(bmp_of(d)[..], image.Caps {})? } catch { _ => { assert false; return } }
+    assert pic.w == 2 && pic.h == 1
+    assert pic.pixels[0] == 0 && pic.pixels[2] == 255 && pic.pixels[4] == 255 && pic.pixels[6] == 0
+    assert bmp_of([1, 2, 3]).len() == 0
+}
+
+test "words and bytes come back from Windows' memory whole" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Native } {
+        let at: u64 = kept_words(wide("C:\\my cat 🐱.png"), 100)
+        assert at != 0
+        assert words_at(at, 100) == "C:\\my cat 🐱.png"
+        assert clip_bytes(at).len() >= 200
+        let _ = Native.free(at)
+    }
+}

@@ -1,0 +1,385 @@
+/// Pictures in IM windows, and a window for one by itself: what shows, what's fetched for it, and what the
+/// graphics card holds. Like the Mac app's Sources/PalscapeClient/PictureViews.swift.
+namespace palscape.window
+
+/// The most room a picture takes in a conversation, in points.
+priv const PHOTO_SIDE: f32 = 280.0
+/// Dots it's made from there, so it's sharp on a dense screen, and by itself.
+priv const CHAT_DOTS: u64 = 560
+/// A conversation draws this many, the newest, and plays this many of them by itself. A window holds 256 pictures
+/// in all, and emoji take most.
+priv const PHOTOS: u64 = 40
+priv const FILMS: u64 = 4
+/// The strip over where you write has the picture that's about to go under this name.
+priv const NEXT: str = "next"
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Grade { Blur, Small, Full }
+
+/// What a window's renderer holds of a picture, by its hash.
+pub struct Photo { win: Win, handle: u64, sha: str, grade: Grade, id: ui.ImageId, film: Option<Film> = .None, still: bool = false }
+
+/// A GIF that's playing: how far it is, and when its next frame is due, in milliseconds.
+pub struct Film { data: Vec<u8>, at: image.GifReader, due: u64, shown: bool = false }
+
+/// A window with one picture.
+pub struct Viewer { id: u64, picture: pal.Picture }
+
+pub struct Gallery {
+    photos: Vec<Photo> = [],
+    viewers: Vec<Viewer> = [],
+    next: u64 = 1,
+    /// Hidden to one line, and the GIFs someone stopped or started.
+    hidden: Vec<str> = [],
+    stopped: Vec<str> = [],
+    started: Vec<str> = [],
+    /// What the helper should bring, and whether it's at it.
+    orders: Vec<Order> = [],
+    busy: u64 = 0,
+}
+
+/// What a window should have of a picture.
+priv struct Want { win: Win, sha: str, grade: Grade, small: Option<Vec<u8>>, picture: Option<pal.Picture>, plays: bool, dots: u64 }
+
+pub fn App.viewer_ix(a: App, id: u64) -> Option<u64> { for i in 0..a.gallery.viewers.len() { if a.gallery.viewers[i].id == id { break .Some(i) } } else { .None } }
+
+/// The picture with that hash in conversation `id`.
+pub fn App.picture_in(a: App, id: u64, sha: str) -> Option<pal.Picture> {
+    let .Some(c) = a.chat_ix(id) else { return .None }
+    for l in a.s.chats[c].lines { if l.picture is .Some(p) && p.sha256 == sha { return .Some(p.clone()) } }
+    .None
+}
+
+/// Whether a GIF moves: what someone chose for it, or else the setting.
+pub fn App.plays(a: App, sha: str) -> bool { if a.gallery.stopped.contains(sha) { false } else { a.kept.gifs || a.gallery.started.contains(sha) } }
+
+priv fn photo_ix(a: App, win: Win, sha: str) -> Option<u64> { for i in 0..a.gallery.photos.len() { if a.gallery.photos[i].sha == sha && a.gallery.photos[i].win == win { break .Some(i) } } else { .None } }
+
+priv fn needed(a: App) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for t in a.talks {
+        if !t.open { continue }
+        let win: Win = .Chat(t.id)
+        if t.parcel is .Some(x) { out.push(Want { win, sha: NEXT.clone(), grade: .Small, small: .Some(x.thumb.clone()), picture: .None, plays: false, dots: 128 }) }
+        let .Some(c) = a.chat_ix(t.id) else { continue }
+        if !(a.s.chats[c].kind is .Im) { continue }
+        let n: u64 = a.s.chats[c].lines.len()
+        let (all, films): (u64, u64) = (0, 0)
+        for k in 0..std.num.min(n, t.shown) {
+            let l = a.s.chats[c].lines[n - 1 - k]
+            let .Some(p) = l.picture else { continue }
+            if a.gallery.hidden.contains(p.sha256) { continue }
+            all += 1
+            if all > PHOTOS { break }
+            let shows: bool = a.s.shows(c, l)
+            let plays: bool = shows && p.moving() is .Some(_) && a.plays(p.sha256) && (films < FILMS || a.gallery.started.contains(p.sha256))
+            if plays { films += 1 }
+            out.push(Want { win: .Chat(t.id), sha: p.sha256.clone(), grade: if shows { .Full } else { .Blur }, small: .None, picture: .Some(p.clone()), plays, dots: CHAT_DOTS })
+        }
+    }
+    for w in a.gallery.viewers { out.push(Want { win: .Picture(w.id), sha: w.picture.sha256.clone(), grade: .Full, small: .None, picture: .Some(w.picture.clone()), plays: w.picture.moving() is .Some(_) && a.plays(w.picture.sha256), dots: pal.PICTURE_SIDE }) }
+    out
+}
+
+/// Hands a picture to a window's renderer, in place of `old` if there's one.
+priv fn put_up(mut r: ui.app.Runner<Win, Msg>, win: Win, old: ui.ImageId, px: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(win) else { return ui.ImageId.none() }
+    let leased = r.take_slot(ix)
+    let id: ui.ImageId = ui.ImageId.none()
+    if move leased is .Some(slot) { id = slot.sh.replace_image(old, px, w, h); r.restore_slot(ix, move slot) }
+    id
+}
+
+priv fn take_down(mut r: ui.app.Runner<Win, Msg>, x: Photo) needs { ui.WindowHost } {
+    if x.id.is_none() || r.window_handle(x.win) != x.handle { return }
+    let .Some(ix) = r.find_slot(x.win) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(slot) { slot.sh.release_image(x.id); r.restore_slot(ix, move slot) }
+}
+
+/// A few dots' worth of a picture, large again: only its colors are left.
+priv fn blurred(small: [u8]) -> Option<image.Image> {
+    try {
+        let all: image.Image = image.decode(small, image.Caps { max_pixels: 65536 })?
+        let few: image.Image = pal.within(all, 8)?
+        .Some(image.resize(few, (few.w * 16), (few.h * 16))?)
+    } catch { _ => .None }
+}
+
+priv fn decoded(bytes: [u8], dots: u64) -> Option<image.Image> {
+    let caps = image.Caps { max_pixels: pal.PICTURE_SIDE * pal.PICTURE_SIDE }
+    try { .Some(pal.within(image.decode(bytes, caps)?, dots)?) } catch { _ => .None }
+}
+
+/// Keeps what windows hold as it should be: fetches, puts up, plays and takes down. True when something looks
+/// different. Opens one large picture a turn, so nothing waits long.
+pub fn develop(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost } {
+    let want: Vec<Want> = needed(a)
+    let changed: bool = false
+    let i: u64 = 0
+    while i < a.gallery.photos.len() {
+        let x = a.gallery.photos[i]
+        let live: bool = r.window_handle(x.win) == x.handle && want.view_of().any(|w| w.sha == x.sha && w.win == x.win && (w.grade != .Blur || x.grade == .Blur))
+        if live { i += 1; continue }
+        if a.gallery.photos.try_remove(i) is .Some(gone) { take_down(mut r, gone) }
+        changed = true
+    }
+    let opened: bool = false
+    for w in want {
+        let handle: u64 = r.window_handle(w.win)
+        if handle == 0 { continue }
+        let at: Option<u64> = photo_ix(a, w.win, w.sha)
+        let has: Option<Grade> = if at is .Some(x) { .Some(a.gallery.photos[x].grade) } else { .None }
+        if has is .None || (has == .Some(Grade.Blur) && w.grade != .Blur) {
+            // The small one is here already.
+            let little: Option<Vec<u8>> = if w.picture is .Some(q) { q.small() } else { w.small.clone() }
+            let pic: Option<image.Image> = if little is .Some(s) { if w.grade is .Blur { blurred(s[..]) } else { decoded(s[..], 128) } } else { .None }
+            let old: ui.ImageId = if at is .Some(x) { a.gallery.photos[x].id } else { ui.ImageId.none() }
+            let id: ui.ImageId = if pic is .Some(q) { put_up(mut r, w.win, old, q.pixels[..], q.w.to_u64(), q.h.to_u64()) } else { old }
+            let now = Photo { win: w.win.clone(), handle, sha: w.sha.clone(), grade: if w.grade is .Blur { .Blur } else { .Small }, id }
+            if at is .Some(x) { a.gallery.photos[x] = now } else { a.gallery.photos.push(now) }
+            changed = true
+        }
+        let .Some(p) = w.picture else { continue }
+        let .Some(x) = photo_ix(a, w.win, w.sha) else { continue }
+        if !(w.grade is .Full) { continue }
+        if a.gallery.photos[x].grade is .Small {
+            a.s.develop(p)
+            if opened || a.gallery.photos[x].still { continue }
+            if a.s.print(p.sha256) is .Some(bytes) {
+                opened = true
+                changed = true
+                let old: ui.ImageId = a.gallery.photos[x].id
+                if decoded(bytes[..], w.dots) is .Some(q) {
+                    a.gallery.photos[x].id = put_up(mut r, w.win, old, q.pixels[..], q.w.to_u64(), q.h.to_u64())
+                    a.gallery.photos[x].grade = .Full
+                } else { a.gallery.photos[x].still = true }
+            }
+            continue
+        }
+        if !w.plays { if a.gallery.photos[x].film is .Some(_) { a.gallery.photos[x].film = .None; changed = true }; continue }
+        if a.gallery.photos[x].still { continue }
+        if a.gallery.photos[x].film is .None {
+            let .Some(m) = p.moving() else { continue }
+            if !a.s.has_print(m.sha256) { a.s.develop(p); continue }
+            let reel: Option<Film> = threaded(a.s.print(m.sha256) ?? [], a.s.now)
+            // One that isn't what it says shows as its still.
+            if reel is .None { a.gallery.photos[x].still = true; continue }
+            a.gallery.photos[x].film = reel
+        }
+        if roll(mut r, mut a, x) { r.invalidate(w.win) }
+    }
+    changed
+}
+
+priv fn threaded(data: Vec<u8>, now: u64) -> Option<Film> {
+    let .Some(g) = pal.clean_gif(data[..]) else { return .None }
+    if !g.fits() { return .None }
+    let clean: Vec<u8> = g.data.clone()
+    try { let at = image.gif_open(clean[..], image.Caps {})?; .Some(Film { data: clean, at, due: now }) } catch { _ => .None }
+}
+
+/// Shows photo `x`'s next frame when it's due.
+priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: u64) -> bool needs { ui.WindowHost } {
+    let taken: Option<Film> = std.mem.replace(mut a.gallery.photos[x].film, .None)
+    let .Some(f) = taken else { return false }
+    if a.s.now < f.due { a.gallery.photos[x].film = .Some(f); return false }
+    let wait: Option<u64> = try { if image.gif_next(f.data[..], mut f.at)? is .Some(g) { .Some(g.delay_ms.to_u64()) } else { .None } } catch { _ => { a.gallery.photos[x].still = true; return true } }
+    let .Some(ms) = wait else {
+        // Around again.
+        if !f.shown { a.gallery.photos[x].still = true; return true }
+        let again: Option<Film> = try { .Some(Film { at: image.gif_open(f.data[..], image.Caps {})?, data: f.data.clone(), due: a.s.now }) } catch { _ => .None }
+        a.gallery.photos[x].film = again
+        return false
+    }
+    let pic = f.at.shown()
+    let win: Win = a.gallery.photos[x].win.clone()
+    let old: ui.ImageId = a.gallery.photos[x].id
+    a.gallery.photos[x].id = put_up(mut r, win, old, pic.pixels[..], pic.w.to_u64(), pic.h.to_u64())
+    f.shown = true
+    // As browsers have it: one that asks for no time at all gets a tenth of a second. Time lost isn't made up.
+    f.due = std.num.max(f.due + if ms < 20 { 100 } else { ms }, a.s.now)
+    a.gallery.photos[x].film = .Some(f)
+    true
+}
+
+/// Whether anything's moving.
+pub fn App.rolling(a: App) -> bool { a.gallery.photos.view_of().any(|x| x.film is .Some(_)) }
+
+// ── drawing ─────────────────────────────────────────────────────────────────────────────────
+
+/// A picture's size on screen.
+pub fn photo_size(p: pal.Picture, wide: f32, tall: f32, least: f32) -> (f32, f32) {
+    let (w, h): (f32, f32) = (p.width.to_f32(), p.height.to_f32())
+    let by: f32 = std.num.min(std.num.min(wide / w, tall / h), 1.0)
+    (std.num.max((w * by).round(), least), std.num.max((h * by).round(), least))
+}
+
+/// The picture of a line in conversation `id`, under its words.
+pub fn photo(a: App, p: Pen, id: u64, l: pal.ChatLine, pic: pal.Picture, wide: f32, mut v: ui.View<Msg>) {
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let gif: bool = pic.moving() is .Some(_)
+    let sha: str = pic.sha256.clone()
+    if a.gallery.hidden.contains(sha) {
+        v.row("hidden", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+            v.text("t", if gif { "GIF hidden" } else { "Picture hidden" }, caption)
+            word_link(p, mut v, "show", "Show", .HidePicture(sha.clone(), false))
+        }
+        return
+    }
+    let .Some(c) = a.chat_ix(id) else { return }
+    let shows: bool = a.s.shows(c, l)
+    let (w, h) = photo_size(pic, std.num.min(PHOTO_SIDE, std.num.max(wide, 60.0)), PHOTO_SIDE, 40.0)
+    // Room for the question over it.
+    if !shows { w = std.num.max(w, 170.0); h = std.num.max(h, 76.0) }
+    let buddy: bool = a.buddy(a.s.chats[c].title) is .Some(_)
+    photo_box(a, p, pic, if shows { "" } else if buddy { "Pictures are off" } else { "Not from a buddy" }, 6.0, w, h, .Look(id, sha.clone()), mut v)
+    if shows { menu_for(mut v, p.win, Subject.Picture(id, sha)) }
+    v.spacer("under", .Fixed(1.0), .Fixed(4.0))
+}
+
+/// `cover` is why it waits for a click, or "".
+priv fn photo_box(a: App, p: Pen, pic: pal.Picture, cover: str, round: f32, w: f32, h: f32, move msg: Msg, mut v: ui.View<Msg>) {
+    let shows: bool = cover.len() == 0
+    let at: Option<u64> = photo_ix(a, p.win, pic.sha256)
+    let id: ui.ImageId = if at is .Some(x) { a.gallery.photos[x].id } else { ui.ImageId.none() }
+    let full: bool = if at is .Some(x) { a.gallery.photos[x].grade is .Full } else { false }
+    let bad: bool = if at is .Some(x) { a.gallery.photos[x].still && !full } else { false }
+    let why: str = if bad { "This picture can't be opened." } else { a.s.print_trouble(pic.sha256) }
+    let gif: bool = pic.moving() is .Some(_)
+    let frame = v.style(ui.Style { bg: .Some(hue(p.look.side)), radius: round, clip_children: true })
+    let word = v.style(type_style(10.0, MEDIUM, hue(WHITE)))
+    let plate = v.style(ui.Style { bg: .Some(sheer(0, 0.6)), radius: 5.0 })
+    let sha: str = pic.sha256.clone()
+    v.stack("photo", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
+        if shows && full && why.len() == 0 { v.on_click(msg.clone()) }
+        v.image("image", ui.Size { w, h }, id)
+        if !shows {
+            v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                v.row("plate", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: plate }) { mut v => v.text("t", cover, word) }
+                push_button(p, mut v, "show", "Show", true, false, .Bare(sha.clone()))
+            }
+        } else if why.len() > 0 || !full {
+            v.col("state", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.row("plate", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: plate }) { mut v => v.text("t", if why.len() > 0 { why.clone() } else if a.s.cut() { "Not connected" } else { "Loading…" }, word) }
+            }
+        } else if gif {
+            let on: bool = a.plays(sha)
+            v.col("corner", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
+                v.row("plate", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: plate }) { mut v =>
+                    v.on_click(.Play(sha.clone(), !on))
+                    v.text("t", if on { "GIF" } else { "▶ GIF" }, word)
+                }
+            }
+        }
+    }
+}
+
+/// A word to click.
+pub fn word_link(p: Pen, mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.link)))
+    let round = v.style(ui.Style { radius: 3.0, hover_bg: .Some(hue(p.look.hover)) })
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(2.0, 0.0), style: round }) { mut v => v.on_click(msg.clone()); v.text("t", text, ink) }
+}
+
+/// Over where you write: the picture about to be sent, and a way to change your mind.
+pub fn parcel_strip(a: App, p: Pen, t: u64, mut v: ui.View<Msg>) {
+    let talk = a.talks[t]
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let ink = v.style(type_style(12.0, REGULAR, hue(p.look.ink)))
+    let back = v.style(ui.Style { bg: .Some(hue(p.look.control)), radius: 6.0, clip_children: true })
+    if a.gallery.busy == talk.id { v.row("parcel", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0 } }) { mut v => v.text("t", "Getting your picture…", caption) }; return }
+    let .Some(x) = talk.parcel else { return }
+    let like = pal.Picture { width: x.w, height: x.h }
+    let (w, h) = photo_size(like, 60.0, 44.0, 12.0)
+    let id: ui.ImageId = if photo_ix(a, p.win, NEXT) is .Some(i) { a.gallery.photos[i].id } else { ui.ImageId.none() }
+    v.row("parcel", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0 } }) { mut v =>
+        v.row("card", ui.Box { gap: 8.0, pad: ui.Insets.all(6.0), align: .Center, style: back }) { mut v =>
+            v.image("image", ui.Size { w, h }, id)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("what", "${if x.gif.len() > 0 { "GIF" } else { "Picture" }}, ${x.w}×${x.h}", ink)
+                v.text_box("how", if x.note.len() > 0 { x.note.clone() } else { "What you type goes with it. Enter sends." }, .Fill, .Hug, caption)
+            }
+            word_link(p, mut v, "no", "Remove", .DropPicture(talk.id))
+        }
+    }
+}
+
+/// A window with one picture, as large as fits.
+pub fn viewer(a: App, p: Pen, i: u64, mut v: ui.View<Msg>) {
+    let pic: pal.Picture = a.gallery.viewers[i].picture.clone()
+    let id: u64 = a.gallery.viewers[i].id
+    let sha: str = pic.sha256.clone()
+    let dark = v.style(ui.Style { bg: .Some(hue(0x141414)) })
+    let ink = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        let (wide, tall): (f32, f32) = (v.width(), std.num.max(v.height() - 42.0, 20.0))
+        let (w, h) = photo_size(pic, wide, tall, 1.0)
+        v.col("wall", ui.Box { h: .Fill, align: .Center, justify: .Center, style: dark }) { mut v => photo_box(a, p, pic, "", 0.0, w, h, .Never, mut v) }
+        v.row("foot", ui.Box { h: .Fixed(42.0), pad: ui.Insets.xy(10.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text("size", "${pic.width}×${pic.height}", ink)
+            v.space()
+            if pic.moving() is .Some(_) { let on: bool = a.plays(sha); push_button(p, mut v, "play", if on { "Pause" } else { "Play" }, true, false, .Play(sha.clone(), !on)) }
+            push_button(p, mut v, "save", "Save", a.s.has_print(sha), false, .SavePicture(id, sha.clone()))
+            push_button(p, mut v, "close", "Close", true, true, .ShutPicture(id))
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .ShutPicture(id))
+}
+
+/// The choices for a picture in a conversation.
+pub fn photo_items(a: App, id: u64, sha: str) -> Vec<Item> {
+    let .Some(p) = a.picture_in(id, sha) else { return [] }
+    let out: Vec<Item> = [Item { text: "Open", on: a.s.has_print(sha), msg: Msg.Look(id, sha.clone()) }, Item { text: "Save", on: a.s.has_print(sha), msg: Msg.SavePicture(id, sha.clone()) }]
+    if p.moving() is .Some(_) { let on: bool = a.plays(sha); out.push(Item { text: if on { "Pause" } else { "Play" }, msg: Msg.Play(sha.clone(), !on) }) }
+    out.push(Item { text: "", msg: Msg.Never })
+    out.push(Item { text: "Hide", msg: Msg.HidePicture(sha.clone(), true) })
+    out
+}
+
+/// What the messages about pictures do. Only a click or a key gets here.
+pub fn on_picture(mut a: App, m: Msg) {
+    match m {
+        .Look(id, sha) => {
+            let .Some(p) = a.picture_in(id, sha) else { return }
+            if a.gallery.viewers.view_of().any(|w| w.picture.sha256 == sha) { return }
+            a.gallery.viewers.push(Viewer { id: a.gallery.next, picture: p })
+            a.gallery.next += 1
+        },
+        .ShutPicture(id) => a.gallery.viewers = [Viewer { id: w.id, picture: w.picture.clone() } for w in a.gallery.viewers if w.id != id],
+        .Bare(sha) => a.s.bare(sha),
+        .HidePicture(sha, on) => { a.gallery.hidden = [x.clone() for x in a.gallery.hidden if x != sha]; if on { a.gallery.hidden.push(sha.clone()) } },
+        .Play(sha, on) => {
+            a.gallery.stopped = [x.clone() for x in a.gallery.stopped if x != sha]
+            a.gallery.started = [x.clone() for x in a.gallery.started if x != sha]
+            if on { a.gallery.started.push(sha.clone()) } else { a.gallery.stopped.push(sha.clone()) }
+        },
+        .SavePicture(id, sha) => {
+            // From a conversation, or a picture's own window, which goes by the conversation it's in.
+            for c in 1..a.s.chats.len() {
+                for l in a.s.chats[c].lines { if l.picture is .Some(p) && p.sha256 == sha { let (of, q): (u64, pal.Picture) = (a.s.chats[c].id, p.clone()); a.s.keep_from(of, q); return } }
+            }
+            let _ = id
+        },
+        .PickPicture(id) => {
+            let .Some(c) = a.chat_ix(id) else { return }
+            let why: str = a.s.no_pictures(c)
+            if why.len() > 0 { a.s.note_to(c, why); return }
+            a.order(Order { id, what: .Pick, gifs: a.s.can_gif })
+        },
+        .DropPicture(id) => if a.talk_ix(id) is .Some(t) { a.talks[t].parcel = .None },
+        _ => (),
+    }
+}
+
+/// Asks the helper for something, one thing at a time.
+pub fn App.order(mut a: App, o: Order) { if a.gallery.busy == 0 && a.gallery.orders.len() == 0 { a.gallery.orders.push(o.clone()) } }
+
+/// Takes what the helper brought.
+pub fn App.brought(mut a: App, b: Brought) {
+    a.gallery.busy = 0
+    a.touched = true
+    let .Some(t) = a.talk_ix(b.id) else { return }
+    let .Some(c) = a.chat_ix(b.id) else { return }
+    match b.got { .Here(p) => a.talks[t].parcel = .Some(p.clone()), .Trouble(why) => a.s.note_to(c, why), .Nothing => () }
+}

@@ -287,7 +287,12 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
     let ended: str = ""
     loop {
         a.s.now = now_ms()
+        // Files for /picture and /save.
+        let _ = a.s.errands()
+        if a.s.open.len() > 0 { let at: str = std.mem.take(mut a.s.open); a.s.note("Open this in your browser${if at.contains("#ticket=") { " within a minute" } else { "" }}: $at") }
+        let _ = a.s.calm()
         let _ = a.s.tend()
+        a.hang()
         let queued: Vec<str> = std.mem.take(mut a.s.outbox)
         for line in queued {
             let (next, sent) = c.send(line)
