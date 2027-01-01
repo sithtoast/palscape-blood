@@ -1,10 +1,11 @@
 diff --git a/pkg/ui/slab/field.blood b/pkg/ui/slab/field.blood
-index 91a83c7..1009a5f 100644
+index a369e83..8dd7b70 100644
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -219,4 +219,11 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
-     shown.field_preedit_node = ui.NO_NODE
+@@ -347,6 +347,13 @@ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fiel
      shown.ime_cursor = ui.ImeCursor.inactive()
+     let carried_scroll = shown.field_scroll
+     shown.field_scroll = .None
 +    for mk in decl.marks {
 +        let i = mk.node.to_u64()
 +        if mk.caret is .Some(c) && i < decl.len() && i < shown.presented.len() && decl.id[i] == eph.focus {
@@ -14,18 +15,22 @@ index 91a83c7..1009a5f 100644
 +    }
      if fields.len == 0 { return }
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
+     for f in fields {
 diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
-index 7132fbf..ac8f956 100644
+index fd5b0dd..a7ddad7 100644
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -2943,4 +2943,6 @@ pub struct Mark {
-     draggable: bool = false
-     input_handler: bool = false
+@@ -3370,6 +3370,8 @@ pub struct Mark {
+     pub input_mask: u16 = 0u16
+     pub right_click: Option<u32> = .None
+     pub extra: u8 = 0u8
 +    /// Where the caret is in a node that's a text box of its own, from its top left corner.
-+    caret: Option<ui.Rect> = Option.None
++    pub caret: Option<ui.Rect> = Option.None
      flags: u8
      value_at: u32
-@@ -2972,4 +2974,19 @@ pub fn View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool) {
+     value_len: u32
+@@ -3521,6 +3523,21 @@ priv fn push_text_mark<Msg>(mut v: ui.View<Msg>, extra: u8, text: str) {
+     v.memo_edit(node.to_u64())
  }
  
 +/// Makes the target node a text box to screen readers, holding `value`, for a view that takes its own text with
@@ -45,3 +50,4 @@ index 7132fbf..ac8f956 100644
 +
  priv fn push_describe_mark<Msg>(mut v: ui.View<Msg>, node: u32, flags: u8, value_at: u32, value_len: u32) {
      ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, flags, value_at, value_len })
+     v.memo_edit(node.to_u64())

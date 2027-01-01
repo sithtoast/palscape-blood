@@ -6,8 +6,8 @@
 # Usage: tools/build-linux.sh [DIR, "dist" if left out]
 set -eu
 cd "$(dirname "$0")/.."
-BLOOD=0.0.22
-BLOOD_SUM=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+BLOOD=0.0.30
+BLOOD_SUM=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
 WGPU=29.0.1.1
 WGPU_SUM=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047

@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 7577119..d497480 100644
+index ed6c338..09f08f1 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -851,7 +851,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
+@@ -1160,7 +1160,7 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
          if (!s->no_key) compose_open(s);
          const char *wl = getenv("WAYLAND_DISPLAY");
          const char *x = getenv("DISPLAY");
@@ -12,10 +12,10 @@ index 7577119..d497480 100644
      }
      if (!ok) {
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index aba7165..6346887 100644
+index 5345197..6624bcd 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -203,6 +203,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
+@@ -231,6 +231,8 @@ typedef void (*UiLinuxPostPass)(void *ctx, void *device, void *encoder, void *ta
  bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx);
  uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
  
@@ -25,7 +25,7 @@ index aba7165..6346887 100644
  // The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
  uint32_t ui_gpu_max_dim(const UiGpu *g);
 diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
-index f2313a6..ca90f4f 100644
+index 4c58f3c..f8d11c0 100644
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
 @@ -37,6 +37,8 @@ UI_LINUX_DEP_LIB("wgpu_native");
@@ -45,7 +45,7 @@ index f2313a6..ca90f4f 100644
      WGPUSurface         surface;
      WGPUAdapter         adapter;
      WGPUDevice          device;
-@@ -736,7 +739,77 @@ static void release_instance(void) {
+@@ -775,7 +778,77 @@ static void release_instance(void) {
      pthread_mutex_unlock(&g_instance_mu);
  }
  
@@ -124,7 +124,7 @@ index f2313a6..ca90f4f 100644
      UiGpu *g = calloc(1, sizeof(UiGpu));
      if (!g) return NULL;
      g->width_pt = width_pt > 0 ? width_pt : 1u;
-@@ -746,16 +819,35 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -785,16 +858,35 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
      g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
  
@@ -161,7 +161,16 @@ index f2313a6..ca90f4f 100644
          } else if (surf->kind == UI_SURFACE_XCB && surf->display && surf->xcb_window != 0u) {
              xcb.connection = surf->display;
              xcb.window = surf->xcb_window;
-@@ -774,7 +866,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -811,7 +903,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+             .nextInChain = NULL,
+             .backends = WGPUInstanceBackend_Vulkan,
+         };
+-        if (wgpuInstanceEnumerateAdapters(g->instance, &enumerate_options, NULL) == 0u) {
++        if (!gl && wgpuInstanceEnumerateAdapters(g->instance, &enumerate_options, NULL) == 0u) {
+             fprintf(stderr, "ui wgpu: no Vulkan graphics adapter; install a Vulkan driver and "
+                             "loader (libvulkan.so.1)\n");
+             ui_gpu_destroy(g);
+@@ -826,7 +918,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      }
  
      WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
@@ -170,7 +179,7 @@ index f2313a6..ca90f4f 100644
      aopts.compatibleSurface = g->surface;
      AdapterWait *aw = calloc(1, sizeof(*aw));
      if (!aw) { ui_gpu_destroy(g); return NULL; }
-@@ -798,6 +890,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -850,6 +942,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      }
      adapter_wait_release(aw);
      if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
@@ -178,7 +187,7 @@ index f2313a6..ca90f4f 100644
  
      // A device allows textures up to 8192 pixels a side unless asked for more.
      WGPULimits lim = WGPU_LIMITS_INIT;
-@@ -1930,6 +2023,16 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+@@ -2099,6 +2192,16 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
      return ok;
  }
  
@@ -195,7 +204,7 @@ index f2313a6..ca90f4f 100644
  void ui_gpu_destroy(UiGpu *g) {
      if (!g) return;
      // Let every submitted frame finish before its buffers and textures go away.
-@@ -1969,13 +2072,16 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -2140,13 +2243,16 @@ void ui_gpu_destroy(UiGpu *g) {
      if (g->surface) wgpuSurfaceRelease(g->surface);
      device_lost_release(g->device_lost);
      g->device_lost = NULL;

@@ -506,7 +506,7 @@ priv fn balloon_fell(a: App, was: u64) -> bool {
 
 /// Sends what's queued and applies what has arrived. Answers the connection while it lasts, and
 /// whether there's anything new to draw. When it ends, `a.s` either waits to get it back or starts over.
-priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
+priv fn exchange(mut a: App, move conn: pal.Conn) -> (Option<pal.Conn>, bool) needs { std.sys.Net, tls.Tls, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
     let c: pal.Conn = conn
     let ended: str = ""
     // What just came may be encrypted, and so may what's typed.
@@ -614,7 +614,7 @@ priv fn target(a: App, cert: str) -> pal.Target {
 }
 
 /// Signs on over a new connection, for the first time or again.
-priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Conn>, bool) needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
+priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Conn>, bool) needs { std.sys.Net, tls.Tls, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, pq.Native } {
     let c: pal.Conn = match move d {
         .Up { conn } => conn,
         .Down { why } => {
@@ -705,7 +705,7 @@ priv fn remember(mut a: App, told: bool) {
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, Native, pq.Native } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, tls.Unaudited, Native, pq.Native } {
         std.sys.Process.ignore_sigpipe()
         let c: Cli = try { cli.parse_versioned<Cli>("palscape-blood", pal.VERSION, std.os.args())? } catch { u => return cli.report(u) }
         let zone: i64 = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
@@ -917,9 +917,9 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
                 match a.s.chats[c].kind { .Im => (420.0, 360.0), .Group => (620.0, 420.0), .Room => (860.0, 640.0) }
             },
         }
-        let min: ui.app.Size = if win == .Find { ui.app.Size.new(420.0, 480.0) } else if win == .Edit { ui.app.Size.new(440.0, 320.0) } else if win == .Account { ui.app.Size.new(380.0, 320.0) } else if w > 800.0 { ui.app.Size.new(560.0, 420.0) } else if w > 600.0 { ui.app.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.app.Size.new(330.0, 300.0) } else if win is .Picture(_) { ui.app.Size.new(280.0, 200.0) } else { ui.app.Size.new(260.0, 300.0) }
+        let min: ui.Size = if win == .Find { ui.Size.new(420.0, 480.0) } else if win == .Edit { ui.Size.new(440.0, 320.0) } else if win == .Account { ui.Size.new(380.0, 320.0) } else if w > 800.0 { ui.Size.new(560.0, 420.0) } else if w > 600.0 { ui.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.Size.new(330.0, 300.0) } else if win is .Picture(_) { ui.Size.new(280.0, 200.0) } else { ui.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
+            kind: .Standard { initial_size: ui.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
         sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Picture(id) => .ShutPicture(id) })
     }

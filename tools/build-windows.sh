@@ -6,8 +6,8 @@
 # Usage: tools/build-windows.sh [DIR, on a Windows drive]
 set -eu
 cd "$(dirname "$0")/.."
-BLOOD=0.0.22
-BLOOD_SUM=52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+BLOOD=0.0.30
+BLOOD_SUM=cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
 LLVM=23.1.7
 LLVM_SUM=525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
 dir=${1:-$(wslpath "$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' | tr -d '\r')")/src/palscape-blood}

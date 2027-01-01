@@ -1,7 +1,7 @@
 # Palscape in Blood
 
 A proof of concept: two clients for [Palscape](https://palscape.chat) written in
-[Blood](https://github.com/anomalyco/blood) 0.0.22, one for the terminal and one in native
+[Blood](https://github.com/anomalyco/blood) 0.0.30, one for the terminal and one in native
 windows that look like the Mac app. They share everything but the drawing, and speak protocol 2 to an unmodified `palscaped`.
 
 ![The windows](docs/window.png)
@@ -219,6 +219,8 @@ On Windows:
 - A zip that starts on every PC. One without Microsoft's Visual C++ runtime needs that first
   ([blood#1470](https://github.com/anomalyco/blood/issues/1470)); the installer sees to it.
 - Errors printed to a console, and `--help`: it's marked as a windowed program so that no console opens.
+- ClearType. Blood can draw text with it, but that takes 48 MB more for each window, so `tools/ui-cleartype.patch`
+  leaves it off. `BLOOD_UI_CLEARTYPE=1` turns it on.
 - A quick start with `--host localhost` when the server only listens on IPv4: Windows takes 2 seconds to
   give up on IPv6. Use `127.0.0.1`.
 
@@ -246,8 +248,6 @@ In the window, on Linux:
   Wayland for it.
 - A buzz shakes what's in the window, not the window, since Wayland doesn't let a program move its own.
 - `ui` can't watch a socket, so the client checks it every 20 ms.
-- `ui` only picked a field's words with the keyboard, and didn't say which. `tools/ui-select.patch` adds the mouse, on
-  Windows too.
 - Copying in one window and pasting in another of the client's doesn't work on X11. Other programs get it.
 - `ui` can't be a normal dependency, hence `pkg`: [blood#229](https://github.com/anomalyco/blood/issues/229).
 - `ui` only draws with Vulkan, which has no usable GPU driver under WSL. `tools/ui-gpu.patch`, which

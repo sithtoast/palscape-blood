@@ -1,0 +1,12 @@
+diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
+--- a/pkg/ui/win/d3d12_win.c
++++ b/pkg/ui/win/d3d12_win.c
+@@ -278,7 +278,7 @@
+     bool got_fst = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0u, &fst, 0u) != FALSE;
+     char buf[8];
+     DWORD en = GetEnvironmentVariableA("BLOOD_UI_CLEARTYPE", buf, (DWORD)sizeof(buf));
+-    int env_mode = -1;
++    int env_mode = 0; // Off unless asked for: it takes 48 MB more for each window.
+     if (en == 1u && buf[0] == '0') env_mode = 0;
+     else if (en == 1u && buf[0] == '1') env_mode = 1;
+ 

@@ -192,7 +192,7 @@ priv fn roll(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: u64) -> bool needs {
         a.gallery.photos[x].film = again
         return false
     }
-    let pic = f.at.shown()
+    let pic = f.at.frame()
     let win: Win = a.gallery.photos[x].win.clone()
     let old: ui.ImageId = a.gallery.photos[x].id
     a.gallery.photos[x].id = put_up(mut r, win, old, pic.pixels[..], pic.w.to_u64(), pic.h.to_u64())

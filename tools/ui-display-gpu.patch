@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
-index 805dcce..b90e32b 100644
+index ac8bcec..03cc28a 100644
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
-@@ -321,12 +321,13 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
+@@ -572,12 +572,13 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
  
      s->is_warp = false;
      if (!prefer_warp) {

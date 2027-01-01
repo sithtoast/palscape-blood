@@ -9,6 +9,13 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.16.1] - 2027-01-01
+
+### Changed
+- Built with Blood 0.0.30 instead of 0.0.22 (both). The programs are about a tenth smaller.
+- Each notch of the mouse wheel scrolls four to five times as far as before (window). On Windows it goes by your mouse
+  settings.
+
 ## [0.16.0] - 2027-01-01
 
 ### Added

@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 103bed6..7adac48 100644
+index 2803864..6d09cfd 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1754,6 +1754,14 @@ uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible) {
+@@ -2133,6 +2133,14 @@ uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible) {
      return 1;
  }
  

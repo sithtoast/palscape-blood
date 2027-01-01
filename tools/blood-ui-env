@@ -4,6 +4,9 @@
 export BLOOD_UI_D="$HOME/.local/blood-ui"
 # tools/cc is Clang with one more flag for the linker.
 BLOOD_CC=$(cd "$(dirname "$0")" && pwd)/cc
-export BLOOD_CC CLANG=/usr/local/bin/clang PATH="$HOME/.local/blood:$PATH" LD_LIBRARY_PATH=/usr/local/lib64
+# The Blood this needs, when it's kept beside others.
+blood=$HOME/.local/blood-$(sed -n 's/^pub const BLOOD: str = "\(.*\)"$/\1/p' "$(dirname "$BLOOD_CC")/../window/app.blood")
+[ -d "$blood" ] || blood=$HOME/.local/blood
+export BLOOD_CC CLANG=/usr/local/bin/clang PATH="$blood:$PATH" LD_LIBRARY_PATH=/usr/local/lib64
 exec unshare --user --map-root-user --mount sh -c \
     'mount -t overlay overlay -o "lowerdir=$BLOOD_UI_D/local:/usr/local" /usr/local && exec "$@"' sh "$@"

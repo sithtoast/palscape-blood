@@ -1,9 +1,9 @@
 diff --git a/pkg/ui/linux/frame_linux.c b/pkg/ui/linux/frame_linux.c
 new file mode 100644
-index 0000000..31b13cf
+index 0000000..770e668
 --- /dev/null
 +++ b/pkg/ui/linux/frame_linux.c
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,409 @@
 +// A title bar and edges for Wayland desktops that draw none (GNOME leaves them to each program). They're
 +// four small surfaces around the window's own: the bar with the edge above it, and the edges left, right
 +// and below. The window's own surface and what the app knows of its size stay as they are.
@@ -17,8 +17,13 @@ index 0000000..31b13cf
 +
 +static int32_t frame_bar(const LinuxShell *s) { return s->framed && !s->fullscreen ? BAR : 0; }
 +// The size of the window's own surface.
-+static int32_t frame_w(const LinuxShell *s) { return (int32_t)lroundf((float)s->w_pt * ui_scale_of(s)); }
-+static int32_t frame_h(const LinuxShell *s) { return (int32_t)lroundf((float)s->h_pt * ui_scale_of(s)); }
++static int32_t frame_w(const LinuxShell *s) { return s->wl_vp_w > 0 ? s->wl_vp_w : (int32_t)lroundf((float)s->w_pt * ui_scale_of(s)); }
++static int32_t frame_h(const LinuxShell *s) { return s->wl_vp_h > 0 ? s->wl_vp_h : (int32_t)lroundf((float)s->h_pt * ui_scale_of(s)); }
++// Dots to a point in the frame. Between two whole numbers the desktop shrinks the larger one's picture.
++static int32_t frame_scale(const LinuxShell *s) {
++    if (s->wl_viewport && s->wl_frac_scale_120 > 0u) return (int32_t)((s->wl_frac_scale_120 + 119u) / 120u);
++    return s->wl_buffer_scale > 0 ? s->wl_buffer_scale : 1;
++}
 +
 +static void frame_buffer_done(void *d, struct wl_buffer *b) { (void)d; wl_buffer_destroy(b); }
 +static const struct wl_buffer_listener frame_buffer_l = { .release = frame_buffer_done };
@@ -101,7 +106,7 @@ index 0000000..31b13cf
 +    if (!text || w < BUTTONS_W + 40) return;
 +    float room = (float)(w - BUTTONS_W - 12);
 +    TextRun run = { .rect = { 12.0f, 0.0f, room, (float)BAR }, .clip = { 0.0f, 0.0f, 1e6f, 1e6f }, .byte_len = (uint32_t)len,
-+                    .size_milli = 13u * 16u, .face = UI_FACE_USER, .align = UI_RUN_TRIM_CAP, .rgba = { 255, 255, 255, 255 } };
++                    .size_milli = 13u * 64u, .face = UI_FACE_USER, .align = UI_RUN_TRIM_CAP, .rgba = { 255, 255, 255, 255 } };
 +    enum { GLYPHS = 256 };
 +    static GlyphInst g[GLYPHS];
 +    ClipRect clips[4];
@@ -162,7 +167,7 @@ index 0000000..31b13cf
 +    if (which == FR_LEFT || which == FR_RIGHT) { x = which == FR_LEFT ? -edge : w; y = 0; lw = edge; lh = h; }
 +    if (which == FR_BOTTOM) { y = h; lh = edge; }
 +    struct wl_surface *surf = s->fr_surf[which];
-+    int32_t sc = s->wl_buffer_scale > 0 ? s->wl_buffer_scale : 1, pw = lw * sc, ph = lh * sc;
++    int32_t sc = frame_scale(s), pw = lw * sc, ph = lh * sc;
 +    uint32_t *px = NULL;
 +    struct wl_buffer *buf = !s->fullscreen && pw > 0 && ph > 0 ? frame_buffer(s, pw, ph, &px) : NULL;
 +    if (!buf) {
@@ -204,11 +209,17 @@ index 0000000..31b13cf
 +    for (int i = 0; i < 4; i++) frame_draw(s, i);
 +}
 +
++// Shows a frame drawn anew. While the window waits for a picture of another size, it goes along with that.
++static void frame_commit(LinuxShell *s) {
++    if (s->wl_scale_pending) ui_linux_request_repaint(s);
++    else wl_surface_commit(s->wl_surf);
++}
++
 +// Draws the bar again when nothing else about the window changes.
 +static void frame_touch(LinuxShell *s) {
 +    if (!s->framed || s->fullscreen || !s->gpu || !ui_shell_core_is_visible(&s->core)) return;
 +    frame_draw(s, FR_TOP);
-+    wl_surface_commit(s->wl_surf);
++    frame_commit(s);
 +}
 +
 +static void frame_open(LinuxShell *s) {
@@ -259,7 +270,7 @@ index 0000000..31b13cf
 +        }
 +    }
 +    if (!load || !get || !buffer_of || !drop || !s->wl_ptr || (s->cur_name == name && s->cur_ser == ser)) return;
-+    int32_t sc = s->wl_buffer_scale > 0 ? s->wl_buffer_scale : 1;
++    int32_t sc = frame_scale(s);
 +    if (s->cur_theme && s->cur_scale != sc) { drop(s->cur_theme); s->cur_theme = NULL; }
 +    if (!s->cur_theme) {
 +        const char *size = getenv("XCURSOR_SIZE");
@@ -403,22 +414,22 @@ index 0000000..31b13cf
 +    return true;
 +}
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index d497480..103bed6 100644
+index 09f08f1..2803864 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -465,6 +465,7 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
-     uint32_t gh = s->h_pt;
-     if (s->kind == UI_SURFACE_WAYLAND) wayland_gpu_dims(s, es, &gw, &gh, &es);
-     ui_gpu_resize(s->gpu, gw, gh, es);
-+    if (s->kind == UI_SURFACE_WAYLAND) wayland_frame_layout(s);
- }
- 
- #if UI_LINUX_HAS_TEXT_INPUT
+@@ -577,6 +577,7 @@ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+         float rs = 1.0f;
+         if (!wayland_gpu_dims(s, &pw, &ph, &rs)) return;
+         ui_gpu_resize_px(s->gpu, s->w_pt, s->h_pt, pw, ph, rs * ui_scale_of(s));
++        wayland_frame_layout(s);
+         return;
+     }
+     ui_gpu_resize(s->gpu, s->w_pt, s->h_pt, effective_scale(s));
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index c1789c4..281f68e 100644
+index 46df0ae..a8d146a 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -146,6 +146,24 @@ typedef struct LinuxShell {
+@@ -153,6 +153,24 @@ typedef struct LinuxShell {
      struct zxdg_decoration_manager_v1 *deco_mgr;
      struct zxdg_toplevel_decoration_v1 *deco;
      struct wl_shm        *wl_shm;
@@ -443,28 +454,27 @@ index c1789c4..281f68e 100644
      struct xdg_toplevel_icon_manager_v1 *icon_mgr;
      struct wl_seat       *wl_seat;
      uint32_t              wl_seat_ver;
-@@ -187,7 +205,7 @@ typedef struct LinuxShell {
-     bool                  frame_skipped;
-     bool                  configured;
-     int32_t               pending_w, pending_h;
--    bool                  pending_full;
-+    bool                  pending_full, pending_max, pending_tiled, pending_active;
-     bool                  acked_full; // the last acked configure was fullscreen
+@@ -201,6 +219,7 @@ typedef struct LinuxShell {
+     bool                  acked_fixed;        // the last acked configure bounds window geometry
+     bool                  pending_exact;      // maximized (xdg-shell requires exact geometry)
+     bool                  acked_exact;        // maximized or opposite-anchored layer axis
++    bool                  pending_max, pending_tiled, pending_active; // for our own title bar
      double                ptr_x, ptr_y;
      bool                  axis_fine;
-@@ -326,6 +344,7 @@ UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);
+     int32_t               axis_discrete_y;
+@@ -366,6 +385,7 @@ UI_LINUX_INTERNAL void     wayland_dispatch_pending(LinuxShell *s);
  UI_LINUX_INTERNAL void     wayland_request_frame(LinuxShell *s);
  UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
  UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 +UI_LINUX_INTERNAL void     wayland_frame_layout(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
- UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index 4a87b00..9fe9677 100644
+index 31eea1f..0d819c6 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
-@@ -387,10 +387,12 @@ static void wl_clip_ensure_device(LinuxShell *s) {
+@@ -692,10 +692,12 @@ static void wl_clip_ensure_device(LinuxShell *s) {
      if (cs->dev) wl_data_device_add_listener(cs->dev, &wl_clip_dd_l, cs);
  }
  
@@ -478,16 +488,16 @@ index 4a87b00..9fe9677 100644
      xdg_toplevel_set_min_size(s->xdg_top, mw, mh);
  }
  
-@@ -536,6 +538,8 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
+@@ -841,6 +843,8 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
  static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
      (void)p;
      LinuxShell *s = d;
 +    frame_enter(s, ser, sf);
 +    if (frame_motion(s, wl_fixed_to_double(x), wl_fixed_to_double(y))) return;
-     if (sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+     if (!sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
      s->ptr_serial = ser;
      s->ptr_inside = true;
-@@ -555,12 +559,13 @@ static void pointer_left(LinuxShell *s) {
+@@ -862,12 +866,13 @@ static void pointer_left(LinuxShell *s) {
  static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
      (void)p; (void)ser;
      LinuxShell *s = d;
@@ -502,7 +512,7 @@ index 4a87b00..9fe9677 100644
      double us = (double)ui_scale_of(s);
      s->ptr_x = wl_fixed_to_double(x) / us;
      s->ptr_y = wl_fixed_to_double(y) / us;
-@@ -568,9 +573,10 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
+@@ -883,9 +888,10 @@ static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
  }
  // A press and a release carry the point they happened at, so the host can tell a click from a drag.
  static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
@@ -511,34 +521,35 @@ index 4a87b00..9fe9677 100644
      LinuxShell *s = d;
      if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
 +    if (frame_button(s, ser, t, button, state == WL_POINTER_BUTTON_STATE_PRESSED)) return;
-     if (button == 0x110u) {
-         s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-         push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
-@@ -580,7 +586,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+     uint32_t btn = 0u;
+     if (wayland_button_code(button, &btn)) {
+         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+@@ -898,7 +904,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
  static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
      (void)p; (void)t;
      LinuxShell *s = d;
 -    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
 +    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || frame_has_pointer(s)) return;
-     double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
-     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
- }
-@@ -719,10 +725,13 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
-     LinuxShell *s = d;
-     s->pending_w = w;
-     s->pending_h = h;
--    s->pending_full = false;
-+    s->pending_full = s->pending_max = s->pending_tiled = s->pending_active = false;
+     int32_t disc = s->axis_discrete_y;
+     s->axis_discrete_y = 0;
+     double dy = s->axis_fine
+@@ -1145,11 +1151,15 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
+     s->pending_full = false;
+     s->pending_fixed = false;
+     s->pending_exact = false;
++    s->pending_max = s->pending_tiled = s->pending_active = false;
      const uint32_t *st;
      wl_array_for_each(st, states) {
          if (*st == XDG_TOPLEVEL_STATE_FULLSCREEN) s->pending_full = true;
+         if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_exact = true;
+         if (xdg_state_bounds_size(*st)) s->pending_fixed = true;
 +        if (*st == XDG_TOPLEVEL_STATE_MAXIMIZED) s->pending_max = true;
 +        if (*st == XDG_TOPLEVEL_STATE_ACTIVATED) s->pending_active = true;
 +        if (*st >= XDG_TOPLEVEL_STATE_TILED_LEFT && *st <= XDG_TOPLEVEL_STATE_TILED_BOTTOM) s->pending_tiled = true;
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -739,11 +748,27 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
+@@ -1218,14 +1228,29 @@ static void apply_wayland_configure(
  static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
      LinuxShell *s = d;
      xdg_surface_ack_configure(xs, ser);
@@ -550,24 +561,26 @@ index 4a87b00..9fe9677 100644
 +    s->bounded = bounded;
 +    s->maximized = s->pending_max;
 +    s->activated = s->pending_active;
-     s->configured = true;
 +    uint32_t was_w = s->w_pt, was_h = s->h_pt;
+     int32_t aw = s->pending_w > 0 ? s->pending_w : 0;
+     int32_t ah = s->pending_h > 0 ? s->pending_h : 0;
 +    // The desktop counts the title bar, and the app doesn't.
-+    if (s->pending_h > 0) s->pending_h = s->pending_h > frame_bar(s) ? s->pending_h - frame_bar(s) : 1;
-     if (s->pending_w > 0 && s->pending_h > 0) {
-         set_size(s, wayland_points(s, s->pending_w), wayland_points(s, s->pending_h));
-+    } else if (s->framed && !s->fullscreen && !s->bounded && s->free_w > 0u) {
-+        set_size(s, s->free_w, s->free_h);
-+    }
++    if (ah > 0) ah = ah > frame_bar(s) ? ah - frame_bar(s) : 1;
+     apply_wayland_configure(
+         s, aw, ah, s->pending_fixed, s->pending_exact,
+         (uint32_t)aw, (uint32_t)ah, s->pending_fixed, s->pending_fixed
+     );
++    if (aw == 0 && ah == 0 && s->framed && !s->fullscreen && !s->bounded && s->free_w > 0u) set_size(s, s->free_w, s->free_h);
 +    // With a new size the frame changes along with the window's next picture.
 +    if (other && s->gpu && was_w == s->w_pt && was_h == s->h_pt) {
 +        wayland_frame_layout(s);
-+        wl_surface_commit(s->wl_surf);
-     }
++        frame_commit(s);
++    }
  }
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
-@@ -906,6 +931,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
-         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+ 
+@@ -1511,6 +1536,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+         attach_wayland_fractional_scale(s);
      } else if (strcmp(iface, wl_shm_interface.name) == 0 && !s->wl_shm) {
          s->wl_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
 +    } else if (strcmp(iface, wl_subcompositor_interface.name) == 0 && !s->wl_subcomp) {
@@ -575,19 +588,19 @@ index 4a87b00..9fe9677 100644
      } else if (strcmp(iface, xdg_toplevel_icon_manager_v1_interface.name) == 0 && !s->icon_mgr) {
          s->icon_mgr = wl_registry_bind(reg, name, &xdg_toplevel_icon_manager_v1_interface, 1);
  #if UI_LINUX_HAS_TEXT_INPUT
-@@ -1084,6 +1111,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1699,6 +1726,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      }
      destroy_toplevel(s);
      wayland_drop_frame(s);
 +    frame_cursor_close(s);
 +    frame_close(s);
-     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
-     release_wl_keyboard(s);
-     release_wl_pointer(s);
-@@ -1159,8 +1188,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
-             output, reg->request.layer, reg->app_id);
-         if (!reg->surface || zwlr_layer_surface_v1_add_listener(reg->surface, &layer_l, s) < 0) goto fail;
-         layer_apply(s, reg);
+     if (s->wl_frac_scale) { wp_fractional_scale_v1_destroy(s->wl_frac_scale); s->wl_frac_scale = NULL; }
+     if (s->wl_viewport) { wp_viewport_destroy(s->wl_viewport); s->wl_viewport = NULL; }
+     s->wl_vp_w = 0;
+@@ -1780,8 +1809,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+             .output = UINT32_MAX,
+         };
+         if (!create_layer(s, reg)) goto fail;
 -    } else if (!create_toplevel(s, reg->app_id)) {
 -        goto fail;
 +    } else {
@@ -597,23 +610,15 @@ index 4a87b00..9fe9677 100644
      }
  #if UI_LINUX_HAS_TEXT_INPUT
      if (!s->no_key && s->ti_mgr && s->wl_seat) {
-@@ -1195,6 +1226,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
-         ui_linux_wayland_gpu_dims(s, es2, &gw2, &gh2, &es2);
-         if (gw2 != gw || gh2 != gh || es2 != es) ui_gpu_resize(s->gpu, gw2, gh2, es2);
-     }
-+    wayland_frame_layout(s);
-     return true;
- fail:
-     teardown_wayland(s);
-@@ -1323,6 +1355,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
-             if (wl_display_roundtrip(s->wl_dpy) < 0 || s->dead) { shell_die(s); goto fail; }
-         }
+@@ -1968,6 +1999,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
          if (!s->configured) goto fail;
+         reg->remapping = false;
+         reg->remap_retry_ns = 0uLL;
 +        wayland_frame_layout(s);
      }
      return 1;
  fail:
-@@ -1335,6 +1368,7 @@ fail:
+@@ -1987,6 +2019,7 @@ fail:
  UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {
      if (!s || !s->xdg_top) return;
      xdg_toplevel_set_title(s->xdg_top, s->title);

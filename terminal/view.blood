@@ -176,7 +176,7 @@ pub fn wrap_chat(c: pal.Chat, cols: u64, zone: i64, now: u64 = 0, art: Map<str, 
     rows
 }
 
-priv fn hue(c: u32) -> tui.Color { tui.Color.hex(c) }
+priv fn hue(c: u32) -> ui.tokens.PackedColor { ui.tokens.PackedColor.hex(c) }
 
 pub fn draw(mut v: tui.View<Msg>, a: App) {
     let h: u16 = v.height()
@@ -270,14 +270,14 @@ priv fn hidden_line(mut v: tui.View<Msg>, f: tui.TextInputState, focused: bool, 
 }
 
 priv fn box_line(mut v: tui.View<Msg>, text: str, on: bool, focused: bool) {
-    let bg: tui.Color = hue(if focused { LINE } else { CARD })
+    let bg: ui.tokens.PackedColor = hue(if focused { LINE } else { CARD })
     v.text("${if on { "[x]" } else { "[ ]" }} $text", foreground: hue(INK), background: bg, width: .Fill)
 }
 
 /// One line being typed, with its own caret, showing the end of anything too long to fit.
 priv fn edit_line(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64) { edit_line_on(mut v, text, caret, focused, cols, if focused { LINE } else { PAPER }) }
 priv fn edit_line_on(mut v: tui.View<Msg>, text: str, caret: u64, focused: bool, cols: u64, back: u32) {
-    let bg: tui.Color = hue(back)
+    let bg: ui.tokens.PackedColor = hue(back)
     let start: u64 = loop (from: u64 = 0) {
         if from >= caret || text[from..caret].str_width() + 1 <= cols { break from }
         continue(next_char(text, from))

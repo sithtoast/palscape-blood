@@ -8,35 +8,32 @@
 set -eu
 cd "$(dirname "$0")"
 src=${1:-}
-version=${BLOOD_VERSION:-0.0.22}
+version=${BLOOD_VERSION:-0.0.30}
 if [ -z "$src" ]; then
     src=$(mktemp -d); src_tmp=$src; trap 'rm -rf "$src"' EXIT
     git -c advice.detachedHead=false clone -q --depth 1 -b "v$version" https://github.com/anomalyco/blood "$src"
 fi
 rm -rf pkg; mkdir pkg
 cp "$src/LICENSE" "$src/THIRD-PARTY-NOTICES.md" pkg/
-for p in abi ansi fuzzy http image schedule terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
+for p in abi ansi color fuzzy gpu html http image motion schedule terminal tls tui ui verify; do cp -r "$src/pkg/$p" "pkg/$p"; done
 # Parts of `ui` for other platforms and apps, and Blood's own tests.
 for p in android desktop examples inbox ios terminal web; do rm -rf "pkg/ui/$p"; done
 rm -rf pkg/abi/export_tests pkg/image/fixtures pkg/image/cabi
-# HTTP/3, and another way to TLS than the one its client uses.
-rm -rf pkg/http/h3 pkg/http/tls
+# HTTP/3, and another TLS, made of C.
+rm -rf pkg/http/h3 pkg/tls/awslc
 find pkg -name '*_tests.blood' -delete
 find pkg -name package.blood -exec sed -i '/Batch { name: "tests"/d' {} +
-# What Blood's `ui`, `image` and `terminal` don't do, or not for us. Each fits on top of the ones before it.
+# What Blood's `ui` and `terminal` don't do, or not for us. Each fits on top of the ones before it.
 patches="
     ui-gpu           draws on the GPU under WSL, where ui only finds the CPU
-    ui-icon          windows have an icon
+    ui-icon          windows have an icon on X11
     ui-display-gpu   on Windows, draws on the card the display is on: the lowest-power one wastes memory
-    ui-right-click   Linux and Windows tell of the right mouse button
-    ui-select        the mouse picks a field's words, and the app is told
-    ui-select-keys   and of the ones picked with the keyboard
+    ui-cleartype     on Windows, plain smooth text: ClearType takes 48 MB more for each window
     ui-app-id        Linux desktops know every window as palscape-blood, so taskbars group them
     ui-wayland-icon  the icon on Wayland, where it goes to the desktop another way
     ui-title-bar     a title bar on Wayland desktops that leave it to the program, as GNOME does
     ui-lost          tells whether the desktop has gone, for the buddy list that hides in the tray
     ui-text-box      input methods and screen readers know our own box for writing
-    image-gif-frame  a GIF's frames can be had one by one
     terminal-ctrl-j  a terminal's Ctrl-J isn't Enter: it starts a new line
 "
 echo "$patches" | while read -r name _; do [ -z "$name" ] || git apply "tools/$name.patch"; done

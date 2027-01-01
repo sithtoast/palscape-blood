@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
-index 3d807a5..5d0bcb8 100644
+index b9a8c25..e717403 100644
 --- a/pkg/ui/linux/x11_linux.c
 +++ b/pkg/ui/linux/x11_linux.c
-@@ -365,6 +365,25 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
+@@ -390,6 +390,25 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
      return a;
  }
  
@@ -28,7 +28,7 @@ index 3d807a5..5d0bcb8 100644
  static void x11_set_identity(LinuxShell *s) {
      // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
      char host[256];
-@@ -387,6 +406,7 @@ static void x11_set_identity(LinuxShell *s) {
+@@ -412,6 +431,7 @@ static void x11_set_identity(LinuxShell *s) {
      ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1u);
      if (n > 0) {
          exe_path[n] = '\0';
@@ -36,18 +36,3 @@ index 3d807a5..5d0bcb8 100644
          const char *slash = strrchr(exe_path, '/');
          const char *base = slash ? slash + 1 : exe_path;
          if (base[0] != '\0') inst = base;
-diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
-index d1e0ae4..29221f4 100644
---- a/pkg/ui/win/shell_win.c
-+++ b/pkg/ui/win/shell_win.c
-@@ -199,6 +199,10 @@ static BOOL CALLBACK win_global_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx
-     wc.style = CS_HREDRAW | CS_VREDRAW;
-     wc.lpfnWndProc = blood_win_wndproc;
-     wc.hInstance = GetModuleHandleW(NULL);
-+    // The program's own icon 1, if it has one. Without it Windows shows a blank one.
-+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
-+    wc.hIconSm = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
-+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
-     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
-     wc.lpszClassName = L"BloodUiWindowClass";

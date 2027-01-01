@@ -1,16 +1,12 @@
 diff --git a/pkg/terminal/input.blood b/pkg/terminal/input.blood
-index da915fa..65c29f5 100644
+index 3503f4b..3c6e95a 100644
 --- a/pkg/terminal/input.blood
 +++ b/pkg/terminal/input.blood
-@@ -264,9 +264,10 @@ priv fn ti_kitty_key(c: TiCsi, form: InputForm) -> Event {
+@@ -597,6 +597,7 @@ priv fn ti_kitty_key(c: TiCsi, form: InputForm, opts: Decoder.Options) -> Event
+ }
  
  /// A C0 control or DEL byte as a key: Tab, Enter, Backspace, Escape, or ctrl + the key that sends it.
 +/// Enter sends CR, so LF is Ctrl-J.
  priv fn ti_control(b: u8) -> Event {
      let c: u32 = b.to_u32()
      if c == '\t' {
-         ti_key(KEY_TAB, 0)
--    } else if c == '\r' || c == '\n' {
-+    } else if c == '\r' {
-         ti_key(KEY_ENTER, 0)
-     } else if c == 8 || c == 127 {

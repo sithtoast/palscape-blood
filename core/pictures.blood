@@ -258,7 +258,7 @@ priv fn upright(bytes: [u8]) -> image.Image fails { Unfit } {
 priv fn first_frame(gif: [u8]) -> image.Image fails { Unfit } {
     try {
         let r = image.gif_open(gif, image.Caps {})?
-        if image.gif_next(gif, mut r)? is .Some(_) { let f = r.shown(); image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() } } else { fail Unfit.NoPicture }
+        if image.gif_next(gif, mut r)? is .Some(_) { let f = r.frame(); image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() } } else { fail Unfit.NoPicture }
     } catch { _ => fail Unfit.NoPicture }
 }
 

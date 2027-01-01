@@ -286,7 +286,7 @@ priv fn has_byte(t: str, b: u8) -> bool { std.bytes.find_byte(t, 0, t.len(), b) 
 
 /// Its color, size and highlight, and whether it's a rainbow.
 priv fn paint(whole: TextStyle, span: Option<Span>, page: u32, ink: u32) -> (Option<u32>, f32, Option<u32>, bool) {
-    let x: Span = span ?? Span { from: 0, to: 0 }
+    let x: Span = if span is .Some(s) { s.clone() } else { Span { from: 0, to: 0 } }
     let back: Option<u32> = if x.back is .Some(b) { color_of(b) } else { .None }
     let named: Option<str> = if x.color is .Some(_) { x.color.clone() } else { whole.color.clone() }
     let scale: f32 = scale_of(if x.size is .Some(_) { x.size } else { whole.size })

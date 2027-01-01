@@ -90,7 +90,7 @@ pub fn Updates.news(u: Updates) -> str { "Palscape Blood ${u.found} is out, and 
 pub fn Updates.title(u: Updates) -> str { "Palscape Blood ${u.found} is out" }
 
 /// Asks GitHub for the latest version. "" when there's no answer, or none that makes sense.
-fn latest_version() -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Random, std.sys.Clock } {
+fn latest_version() -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Random, std.sys.Clock } {
     provide { http.HostLookup = http.DnsLookup } { provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
         try {
             let r = http.Client.execute(http.ClientRequest.head(LATEST).with_header("User-Agent", "palscape-blood")?)?
@@ -101,7 +101,7 @@ fn latest_version() -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.s
 
 /// Looks each time it's asked, until `asks` closes. It can take many seconds, so fork it.
 pub fn look_for_updates(asks: std.sync.Channel<bool>, line: std.sync.Sink<str>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.sys.Random, std.sys.Clock }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Random, std.sys.Clock }
 {
     loop {
         let _ = try { asks.recv()? } catch { _ => return }
