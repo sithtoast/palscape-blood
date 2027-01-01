@@ -30,6 +30,9 @@ pub fn State.go_to(mut s: State, a: Activity) {
     if a.app is .Some(app) && !s.cut() { send(mut s, "getTicket", std.json.encode(AppRef { app: app.clone() }), .Ticket { url }) } else { s.open = url }
 }
 
+/// Opens a page of an app's, signed in.
+pub fn State.visit(mut s: State, app: str, url: str) { if !s.cut() { send(mut s, "getTicket", std.json.encode(AppRef { app: app.clone() }), .Ticket { url: url.clone() }) } }
+
 /// The app trades it for a session of its own. After # it never reaches a log.
 fn on_ticket(mut s: State, t: Ticket, url: str) { let parts: Vec<str> = [x.clone() for x in url.split("#")]; s.open = "${parts[0]}#ticket=${t.token}" }
 

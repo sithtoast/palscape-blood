@@ -9,6 +9,20 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.19.0] - 2027-01-01
+
+### Added
+- **Admin Panel** (both), for a server's operators. In the window it's in the menu under your name, and a red badge at the
+  bottom of the buddy list says how much is waiting. It has the Mac app's pages: reports, the inbox of messages to the
+  server's own account, members, rooms and their categories, uploaded pictures, the gallery, invites, the server's
+  settings and numbers, problems, and the audit log. In the terminal, `/admin` says what's waiting, `/admin reports` or
+  another page lists it, `/admin 2` opens the second and says what you can do, like `/admin dismiss`. Banning,
+  suspending, renaming and a few others take your own password each time.
+
+### Changed
+- **Chat logs** (both) set in the second and later lines of a message by four spaces, as Palscape 0.72 does, so nobody can
+  write a line that looks like someone else's message. Logs you already have stay as they are.
+
 ## [0.18.0] - 2027-01-01
 
 ### Added

@@ -8,6 +8,9 @@ priv const SMALL: str = "o:"
 priv const LARGE: str = "O:"
 priv const THING: str = "p:"
 priv const WALL: str = "b:"
+/// A picture an operator looks at, in a square this large.
+priv const VIEW: str = "v:"
+pub const VIEW_SIDE: f32 = 220.0
 
 /// How many are kept, how many are asked for at once, and how long until one that didn't come is tried again.
 priv const KEPT: u64 = 400
@@ -31,13 +34,14 @@ pub struct Cards {
 /// The backdrop in a room's window, cut to `w` by `h` points.
 struct Wall { win: Win, handle: u64, url: str, w: f32, h: f32, id: ui.ImageId, seen: (f32, f32), since: u64 }
 
-pub fn is_card(key: str) -> bool { key.len() > 2 && key.byte(1) == ':' && (key.starts_with(SMALL) || key.starts_with(LARGE) || key.starts_with(THING) || key.starts_with(WALL)) }
+pub fn is_card(key: str) -> bool { key.len() > 2 && key.byte(1) == ':' && (key.starts_with(SMALL) || key.starts_with(LARGE) || key.starts_with(THING) || key.starts_with(WALL) || key.starts_with(VIEW)) }
 
 pub fn icon_key(url: str, large: bool = false) -> str { "${if large { LARGE } else { SMALL }}$url" }
+pub fn view_key(url: str) -> str { "$VIEW$url" }
 pub fn thing_key(url: str) -> str { "$THING$url" }
 
 priv fn wish(key: str, plain: bool) -> pal.Wish {
-    let side: u64 = if key.starts_with(SMALL) || key.starts_with(THING) { 64 } else if key.starts_with(LARGE) { 128 } else { 0 }
+    let side: u64 = if key.starts_with(SMALL) || key.starts_with(THING) { 64 } else if key.starts_with(LARGE) { 128 } else if key.starts_with(VIEW) { 440 } else { 0 }
     pal.Wish { key: key.clone(), url: key[2..].clone(), plain, side, round: key.starts_with(SMALL) || key.starts_with(LARGE) }
 }
 

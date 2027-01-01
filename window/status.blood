@@ -93,6 +93,7 @@ priv fn lines(a: App) -> Vec<Line> {
     out.push(Line { text: "My Profile", msg: Msg.Info(s.me.clone()) })
     if s.can_invite { out.push(Line { text: "Invite a Friend…", msg: Msg.Ask(.Friend) }) }
     out.push(Line { text: "Settings…", msg: Msg.Prefs(true) })
+    if s.panel.can { out.push(Line { text: if s.panel.total() > 0 { "Admin Panel… (${s.panel.total()} waiting)" } else { "Admin Panel…" }, msg: Msg.Op(.Open(true)) }) }
     if s.can_report { out.push(Line { text: "Password and Sign-In…", msg: Msg.Account(true) }) }
     if s.can_seats { out.push(Line { text: "Where You're Signed On…", msg: Msg.Ask(.Devices) }) }
     if s.may_ask_history() { out.push(Line { text: "Get IMs from Other Devices", msg: Msg.Command("/history") }) }

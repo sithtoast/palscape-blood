@@ -41,8 +41,9 @@ pub fn wants(key: ui.KeyIn, mods: ui.Mods, sends: bool) -> bool {
     }
 }
 
-/// The box, as tall as the rows it shows. `talk` is the conversation it's for, if it isn't the profile's.
-pub fn writing_box(a: App, p: Pen, key: str, n: Note, hint: str, color: u32, look: ui.StyleId, pad: f32, talk: Option<u64>, mut v: ui.View<Msg>) {
+/// The box, as tall as the rows it shows. `talk` is the conversation it's for. Without one it's the profile's, or with
+/// `op` the admin panel's.
+pub fn writing_box(a: App, p: Pen, key: str, n: Note, hint: str, color: u32, look: ui.StyleId, pad: f32, talk: Option<u64>, mut v: ui.View<Msg>, op: bool = false) {
     let faint = v.style(type_style(n.size, REGULAR, hue(p.look.faint)))
     let text: str = n.shown()
     let (dragging, scrolls): (bool, bool) = (n.dragging, n.rows.len() > n.tall)
@@ -56,15 +57,15 @@ pub fn writing_box(a: App, p: Pen, key: str, n: Note, hint: str, color: u32, loo
         }
     }
     v.on_input() { move i => match i.kind {
-        .Down { button, clicks } => if button == ui.Button.Left { .Send(to_box(talk, .Press { x: i.x, y: i.y, clicks, extend: i.mods.shift })) } else { .Pass },
-        .Move => if dragging { .Send(to_box(talk, .Drag { x: i.x, y: i.y })) } else { .Pass },
-        .Up { .. } | .Cancel => .Send(to_box(talk, .Let)),
-        .Wheel { dy, .. } => if scrolls { .Send(to_box(talk, .Wheel(dy))) } else { .Pass },
-        .Key { key, .. } => if wants(key, i.mods, sends) { .Send(to_box(talk, .Key(key, i.mods))) } else { .Pass },
-        .Text { text } => .Send(to_box(talk, .Text(text))),
-        .Composing { text, caret } => .Send(to_box(talk, .Composing(text, caret))),
-        .Focus => .Send(to_box(talk, .Focus(true))),
-        .Blur => .Send(to_box(talk, .Focus(false))),
+        .Down { button, clicks } => if button == ui.Button.Left { .Send(to_box(talk, op, .Press { x: i.x, y: i.y, clicks, extend: i.mods.shift })) } else { .Pass },
+        .Move => if dragging { .Send(to_box(talk, op, .Drag { x: i.x, y: i.y })) } else { .Pass },
+        .Up { .. } | .Cancel => .Send(to_box(talk, op, .Let)),
+        .Wheel { dy, .. } => if scrolls { .Send(to_box(talk, op, .Wheel(dy))) } else { .Pass },
+        .Key { key, .. } => if wants(key, i.mods, sends) { .Send(to_box(talk, op, .Key(key, i.mods))) } else { .Pass },
+        .Text { text } => .Send(to_box(talk, op, .Text(text))),
+        .Composing { text, caret } => .Send(to_box(talk, op, .Composing(text, caret))),
+        .Focus => .Send(to_box(talk, op, .Focus(true))),
+        .Blur => .Send(to_box(talk, op, .Focus(false))),
         _ => .Pass,
     } }
     let at: u64 = n.caret_at()
@@ -73,7 +74,7 @@ pub fn writing_box(a: App, p: Pen, key: str, n: Note, hint: str, color: u32, loo
     v.text_box_of(hint, text, .Some(ui.Rect.new(pad + n.width(a.book, n.rows[r].from, std.num.min(at, n.rows[r].to)), pad + down, 1.5, n.row_h)))
 }
 
-priv fn to_box(talk: Option<u64>, move w: Writing) -> Msg { if talk is .Some(id) { .Type(id, w) } else { .Write(w) } }
+priv fn to_box(talk: Option<u64>, op: bool, move w: Writing) -> Msg { if talk is .Some(id) { .Type(id, w) } else if op { .Op(.Write(w)) } else { .Write(w) } }
 
 /// One row, with the caret and whatever is picked or still being composed.
 priv fn written(a: App, p: Pen, n: Note, text: str, r: u64, color: u32, mut v: ui.View<Msg>) {

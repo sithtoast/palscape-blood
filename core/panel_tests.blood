@@ -1,0 +1,182 @@
+/// The operators' admin panel.
+namespace pal
+
+priv fn operator(loud: bool) -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1798794969000
+    s.sealing.place = "palscape.chat:5190"
+    s.sealing.loud = loud
+    s.sign_on("boss", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"boss\",\"number\":10000,\"capabilities\":[\"im\",\"admin\"]}}")?
+    s.outbox.clear()
+    s
+}
+
+/// What was asked for last, once, without what's left empty.
+priv fn wired(mut s: State) -> str {
+    let out: str = if s.outbox.len() > 0 { s.outbox[s.outbox.len() - 1].clone() } else { "" }
+    s.outbox.clear()
+    for k in ["text", "includeResolved", "limit", "target", "reportID", "resolution", "days", "reason", "count", "uses", "password", "welcome"] { out = out.replace(",\"$k\":null", "") }
+    out
+}
+priv fn is_told(mut s: State, body: str) fails { std.json.Bad } { let id: u64 = s.next_id - 1; feed(mut s, "{\"re\":$id,$body}")? }
+/// The last `n` notes, as one.
+priv fn noted(s: State, n: u64) -> str { let all = s.chats[s.active].lines; std.text.join([all[i].text.clone() for i in all.len() - std.num.min(n, all.len())..all.len()], "|") }
+priv fn deed_words(s: State) -> str { std.text.join([d.word.clone() for d in s.deeds_of(s.panel.key)], " ") }
+
+priv const REPORTS: str = "\"adminData\":{\"data\":{\"reports\":[{\"id\":7,\"reason\":\"spam\",\"note\":\"every day\",\"evidence\":[{\"from\":\"bob\",\"text\":\"buy\",\"at\":1798794960000,\"verified\":true},{\"from\":\"bob\",\"text\":\"now\",\"verified\":false}],\"at\":1798794900000,\"target\":10005,\"targetName\":\"bobby\",\"reportedAs\":\"bob\",\"reporter\":10006,\"reporterName\":\"amy\",\"open\":true,\"otherReports\":2},{\"id\":6,\"reason\":\"other\",\"note\":\"\",\"evidence\":[],\"at\":1798791369000,\"target\":10007,\"targetName\":\"cat\",\"reportedAs\":\"cat\",\"reporter\":10006,\"reporterName\":\"amy\",\"open\":true,\"otherReports\":0}]}}"
+priv const MEMBERS: str = "\"adminData\":{\"data\":{\"members\":[{\"number\":10005,\"name\":\"bobby\",\"avatar\":\"🐸\",\"status\":\"online\",\"memberSince\":1798000000000,\"formerNames\":[{\"name\":\"bob\",\"until\":1798794969000}],\"isOperator\":false,\"banned\":false,\"reportsAbout\":3,\"openReportsAbout\":1,\"reportsFiled\":0,\"listed\":true,\"invitesThisMonth\":1,\"warning\":20},{\"number\":10000,\"name\":\"boss\",\"avatar\":\"😎\",\"status\":\"online\",\"memberSince\":1798000000000,\"formerNames\":[],\"isOperator\":true,\"banned\":false,\"reportsAbout\":0,\"openReportsAbout\":0,\"reportsFiled\":0,\"listed\":true}]}}"
+
+test "only an operator has it" {
+    let s = State.new()
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"im\"]}}")?
+    s.outbox.clear()
+    s.submit("/admin members")
+    assert s.outbox.len() == 0 && noted(s, 1).contains("operators") && !s.panel.can
+}
+
+test "what waits is said where there's nowhere else to show it" {
+    let s = operator(true)?
+    feed(mut s, "{\"adminWaiting\":{\"reports\":2,\"pictures\":1,\"inbox\":1,\"gallery\":0}}")?
+    assert s.panel.total() == 4 && noted(s, 1) == "Waiting for an operator: 2 reports, 1 picture, 1 message. /admin shows them."
+    let n: u64 = s.chats[0].lines.len()
+    feed(mut s, "{\"adminWaiting\":{\"reports\":1,\"pictures\":1}}")?
+    assert s.panel.total() == 2 && s.chats[0].lines.len() == n
+}
+
+test "a report is read, and resolved with the password" {
+    let s = operator(true)?
+    s.submit("/admin reports")
+    assert wired(mut s).contains("\"adminQuery\":{\"query\":{\"kind\":\"reports\"}}")
+    is_told(mut s, REPORTS)?
+    assert noted(s, 4).contains("1. Spam: bobby  by amy, 1 minute ago|2. Something else: cat")
+    s.submit("/admin 1")
+    let said: str = noted(s, 14)
+    assert said.contains("About: bobby (reported as bob)  #10005") && said.contains("bob: buy  ✓ verified") && said.contains("its proof didn't check out") && said.contains("2 other reports") && said.contains("/admin suspend DAYS [REASON]")
+    s.submit("/admin dismiss nothing in it")
+    assert wired(mut s).contains("\"adminAction\":{\"action\":{\"kind\":\"resolveReport\",\"reportID\":7,\"resolution\":\"dismiss\",\"reason\":\"nothing in it\"}}")
+    // Keeping them out takes the password, and a yes to nothing else.
+    s.submit("/admin suspend 3 cool off")
+    assert s.outbox.len() == 0 && s.wants == .Some(Secret.Deed)
+    s.pay("hunter22")
+    let act: str = wired(mut s)
+    assert act.contains("\"resolution\":\"suspend\",\"days\":3,\"reason\":\"cool off\",\"password\":\"hunter22\"") && s.panel.owed is .None
+    is_told(mut s, "\"adminDone\":{\"message\":\"Suspended bobby.\"}")?
+    assert noted(s, 1) == "Suspended bobby."
+    for l in s.chats[0].lines { assert !l.text.contains("hunter22") }
+    // The list is asked for again. The one we had open is gone from it, and nothing else takes its place.
+    is_told(mut s, "\"adminData\":{\"data\":{\"reports\":[{\"id\":6,\"reason\":\"other\",\"note\":\"\",\"evidence\":[],\"at\":1,\"target\":10007,\"targetName\":\"cat\",\"reportedAs\":\"cat\",\"reporter\":10006,\"reporterName\":\"amy\",\"open\":true,\"otherReports\":0}]}}")?
+    s.outbox.clear()
+    assert s.panel.key == ""
+    s.submit("/admin ban")
+    assert s.outbox.len() == 0 && s.panel.owed is .None
+    // The numbers are still those of the list that was shown.
+    s.submit("/admin 2")
+    assert s.panel.key == "6"
+}
+
+test "a member: what's known, and what can be done" {
+    let s = operator(true)?
+    s.submit("/admin members bob")
+    assert wired(mut s).contains("{\"kind\":\"members\",\"text\":\"bob\"}")
+    is_told(mut s, MEMBERS)?
+    s.submit("/admin 1")
+    assert deed_words(s) == "notice kick suspend ban rename reset clear allow" && noted(s, 14).contains("Formerly: bob (until January 1, 2027)") && noted(s, 14).contains("Warning level: 20%")
+    s.submit("/admin kick")
+    assert s.outbox.len() == 0 && noted(s, 1).contains("/admin yes does it")
+    s.submit("/admin yes")
+    assert wired(mut s).contains("{\"kind\":\"kick\",\"target\":\"10005\"}")
+    s.submit("/admin yes")
+    assert s.outbox.len() == 0
+    s.submit("/admin notice be nice\\nplease")
+    s.submit("/admin yes")
+    assert wired(mut s).contains("\"text\":\"be nice\\nplease\"")
+    s.submit("/admin notice")
+    assert s.outbox.len() == 0 && noted(s, 1).contains("is missing")
+    s.submit("/admin allow lots")
+    assert wired(mut s).contains("\"kind\":\"setInviteAllowance\",\"target\":\"10005\",\"count\":5")
+    // Not to ourselves.
+    s.submit("/admin 2")
+    assert !deed_words(s).contains("ban") && !deed_words(s).contains("kick")
+}
+
+test "invites are made, and the links shown" {
+    let s = operator(true)?
+    s.submit("/admin invites")
+    is_told(mut s, "\"adminData\":{\"data\":{\"invites\":[]}}")?
+    s.submit("/admin 1")
+    s.outbox.clear()
+    s.submit("/admin new 2 5 30 for the forum")
+    assert wired(mut s).contains("{\"kind\":\"createInvites\",\"days\":30,\"text\":\"for the forum\",\"count\":2,\"uses\":5}")
+    is_told(mut s, "\"adminDone\":{\"message\":\"Made 2 invites.\",\"codes\":[\"PAL-A\",\"PAL-B\"]}")?
+    assert s.panel.codes == ["https://palscape.chat/join/PAL-A", "https://palscape.chat/join/PAL-B"] && noted(s, 2).ends_with("join/PAL-B")
+}
+
+test "the inbox opens a conversation, answers it, and keeps up" {
+    let s = operator(false)?
+    s.turn_to(.Inbox)
+    let list: str = "\"adminData\":{\"data\":{\"inbox\":[{\"name\":\"amy\",\"number\":10006,\"avatar\":\"🐱\",\"last\":{\"id\":1,\"fromMember\":true,\"text\":\"help!\",\"at\":1798794960000},\"unanswered\":true}]}}"
+    is_told(mut s, list)?
+    // The first one is opened by itself.
+    assert s.panel.key == "10006" && wired(mut s).contains("{\"kind\":\"inboxConversation\",\"text\":\"10006\"}")
+    is_told(mut s, "\"adminData\":{\"data\":{\"hostMessages\":[{\"id\":1,\"fromMember\":true,\"text\":\"help!\",\"at\":1798794960000},{\"id\":2,\"fromMember\":false,\"text\":\"ok\",\"at\":1798794961000,\"by\":\"boss\"},{\"id\":3,\"fromMember\":false,\"text\":\"hi\",\"at\":1798794962000}]}}")?
+    let f: Vec<Fact> = s.facts_of("10006")
+    assert f.len() == 4 && f[3].text == "help!" && f[2].text == "You: ok" && f[1].text == "Sent automatically: hi"
+    let d: Deed = s.deeds_of("10006")[0]
+    let (act, wrong) = d.filled([(Slot.Text, "Try this.")])
+    assert wrong == "" && act.kind == "hostReply" && !act.guarded()
+    s.act(act)
+    is_told(mut s, "\"adminDone\":{\"message\":\"Sent to amy.\"}")?
+    // Both are asked for again, and both answers count, whichever comes first.
+    assert s.outbox.len() == 3 && s.panel.said == "Sent to amy."
+    let thread: u64 = s.next_id - 1
+    let all: u64 = s.next_id - 2
+    feed(mut s, "{\"re\":$thread,\"adminData\":{\"data\":{\"hostMessages\":[]}}}")?
+    feed(mut s, "{\"re\":$all,$list}")?
+    assert !s.panel.busy && s.facts_of("10006").len() == 1
+    s.outbox.clear()
+    feed(mut s, "{\"hostMessage\":{\"member\":\"amy\",\"message\":{\"id\":4,\"fromMember\":true,\"text\":\"thanks\",\"at\":1}}}")?
+    assert s.outbox.len() == 2
+}
+
+test "the server's settings, and which need the password" {
+    let s = operator(false)?
+    s.turn_to(.Server)
+    is_told(mut s, "\"adminData\":{\"data\":{\"server\":{\"stats\":{\"online\":3,\"away\":1,\"accounts\":9,\"rooms\":2,\"chatting\":1,\"peakOnline\":5,\"peakAt\":1,\"uptime\":90000,\"server\":\"palscaped/0.72.1\"},\"motd\":\"Hi\",\"openReports\":0,\"banned\":1,\"suspended\":0,\"downloads\":{\"mac\":2,\"windows\":7},\"topCountries\":{\"US\":3},\"operators\":[\"boss (#10000)\"],\"mediaApproval\":true,\"mediaApprovalMode\":\"reported\",\"mediaNewDays\":7,\"mediaPending\":1,\"backups\":[{\"kind\":\"restic\",\"error\":\"no space\"}],\"rules\":\"Be nice.\",\"rulesCustom\":true,\"minimumAge\":16,\"hostWelcome\":\"Hello {name}\",\"galleryApprovalMode\":\"on\",\"chatPictures\":\"on\"}}}")?
+    assert [l.key.clone() for l in s.listed()] == ["glance", "motd", "announce", "media", "gallery", "pictures", "rules", "hello", "backups", "downloads", "visitors"]
+    assert s.facts_of("glance")[6].text == "palscaped/0.72.1, up 1 day" && s.facts_of("downloads")[0].what == "windows" && s.facts_of("visitors")[0].what == "United States"
+    for key in ["media", "gallery", "pictures"] { for d in s.deeds_of(key) { assert d.act.guarded() && d.sure.len() > 0 } }
+    for key in ["motd", "announce", "rules", "hello"] { for d in s.deeds_of(key) { assert !d.act.guarded() } }
+    let new: Deed = s.deeds_of("media")[1]
+    let (_, wrong) = new.filled([(Slot.Days, "soon")])
+    assert wrong.contains("soon isn't a number")
+    s.panel.text = "pict"
+    assert s.listed().len() == 2
+}
+
+test "rooms, pictures and the gallery" {
+    let s = operator(false)?
+    s.turn_to(.Rooms)
+    is_told(mut s, "\"adminData\":{\"data\":{\"rooms\":[{\"name\":\"Attic\",\"category\":\"Member Rooms\",\"topic\":\"\",\"owner\":\"amy\",\"ownerNumber\":10006,\"createdAt\":1,\"count\":1,\"locked\":true,\"hidden\":false,\"pinned\":true,\"reports\":0,\"openReports\":0}],\"categories\":[\"Games\",\"Music\"]}}")?
+    s.pick("Attic")
+    assert deed_words(s) == "hide unpin move give delete" && s.facts_of("Attic")[3].text == "1 person in it, locked, pinned to the top"
+    assert s.deeds_of("*")[0].blanks[0].value == "Games\nMusic"
+    s.turn_to(.Pictures)
+    is_told(mut s, "\"adminData\":{\"data\":{\"media\":[{\"info\":{\"id\":\"m1\",\"kind\":\"prop\",\"width\":64,\"height\":32,\"bytes\":2048,\"status\":\"pending\",\"previewURL\":\"https://x/p.png\"},\"owner\":\"amy\",\"ownerNumber\":10006,\"uploadedAt\":1,\"rooms\":[],\"name\":\"Hat\",\"emoji\":\"🎩\",\"holders\":1,\"starter\":false}],\"appsWaiting\":[{\"app\":\"kibitz\",\"name\":\"Kibitz\",\"pictures\":2,\"url\":\"https://k/review\"}]}}")?
+    assert deed_words(s) == "" && s.panel.key == "@kibitz" && s.facts_of("@kibitz")[1].app == "kibitz"
+    s.pick("m1")
+    assert deed_words(s) == "approve reject" && s.facts_of("m1")[3].text == "64 by 32, 2 KB"
+    s.turn_to(.Gallery)
+    is_told(mut s, "\"adminData\":{\"data\":{\"gallery\":[{\"item\":{\"share\":\"g1\",\"kind\":\"skin\",\"id\":\"s\",\"name\":\"Midnight\",\"sharer\":\"amy\",\"hash\":\"h\",\"bytes\":10,\"status\":\"published\",\"at\":1,\"gets\":4},\"sharerNumber\":10006,\"openReports\":1}]}}")?
+    assert deed_words(s) == "takedown" && s.listed()[0].mark == "Reported"
+}
+
+test "a dropped connection says what may not have happened" {
+    let s = operator(false)?
+    s.turn_to(.Members)
+    is_told(mut s, MEMBERS)?
+    s.act(AdminAction { kind: "kick", target: .Some("10005") })
+    give_up_waiting(mut s)
+    assert !s.panel.acting && s.panel.trouble.contains("may not have been done")
+}

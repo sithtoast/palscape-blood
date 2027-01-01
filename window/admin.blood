@@ -1,0 +1,349 @@
+/// "Admin Panel" (Sources/PalscapeClient/AdminViews.swift), for operators: pages on the left, what's on one in the
+/// middle, and the one that's picked on the right, with what can be done about it. What's listed and what can be done
+/// comes from core/panel.blood.
+namespace palscape.window
+
+/// What happens in the window.
+pub enum Op {
+    Open(bool), Page(pal.Pane), Pick(str), Find(ui.FieldChange), Seek, Resolved(bool), Again, More
+    /// A deed, by its place among the buttons: its form opens. Then what's typed there, and the answer.
+    Start(u64), Stop, Fill(pal.Slot, ui.FieldChange), Secret(ui.FieldChange), Write(Writing), Do
+    Copy(str), Member(str), App(str, str),
+}
+
+pub struct Ops {
+    pub open: bool = false,
+    find: ui.TextField,
+    /// Which one the form is for, and the deed. It has who it's about inside, whatever gets picked meanwhile.
+    of: str = "",
+    pub deed: Option<pal.Deed> = .None,
+    /// It was opened by itself, so Escape closes the window and not the form.
+    fixed: bool = false,
+    /// What's typed for it: one line each, or several for one that's tall.
+    lines: Vec<Filled> = [],
+    pub note: Note,
+    secret: ui.TextField,
+    trouble: str = "",
+    sent: bool = false,
+    copied: str = "",
+    shown: u64 = ROWS,
+}
+struct Filled { slot: pal.Slot, field: ui.TextField }
+
+priv const ROWS: u64 = 150
+priv const PANES_W: f32 = 132.0
+priv const LIST_W: f32 = 250.0
+priv const DEED_W: f32 = 360.0
+priv const WHAT_W: f32 = 112.0
+priv const NOTE_ROWS: u64 = 7
+priv const NOTE_PAD: f32 = 5.0
+
+pub fn Ops.empty() -> Ops { Ops { find: ui.TextField {}, note: Note.new(DEED_W - NOTE_PAD * 2.0, NOTE_ROWS), secret: ui.TextField {} } }
+
+priv fn right_id() -> ui.Id { ui.key("root").child("page").child("parts").child("right") }
+pub fn seek_id() -> ui.Id { ui.key("root").child("page").child("parts").child("middle").child("top").child("find") }
+pub fn deed_note_id() -> ui.Id { right_id().child("form").child("note") }
+
+/// Where typing goes once a form is open.
+pub fn App.deed_focus(a: App) -> Option<ui.Id> {
+    let .Some(d) = a.ops.deed else { return .None }
+    for i in 0..d.blanks.len() { return .Some(if d.blanks[i].tall { deed_note_id() } else { right_id().child("form").child("blank").index(i).child("field") }) }
+    if d.act.guarded() { .Some(right_id().child("form").child("secret")) } else { .None }
+}
+
+pub fn on_op(mut a: App, move what: Op) {
+    match move what {
+        .Open(want) => {
+            a.menu = false
+            if !want { a.ops = Ops.empty(); return }
+            if a.ops.open || !a.s.panel.can { return }
+            a.ops = Ops { open: true, ..Ops.empty() }
+            // Wherever something waits.
+            let at: pal.Pane = for p in [pal.Pane.Reports, .Inbox, .Pictures, .Gallery] { if a.s.panel.count(p) > 0 { break p } } else { a.s.panel.at }
+            a.s.turn_to(at)
+        },
+        .Page(p) => { a.ops = Ops { open: true, ..Ops.empty() }; a.s.turn_to(p) },
+        .Pick(key) => a.s.pick(key),
+        .Find(c) => { let _ = a.ops.find.apply_change(c); a.ops.shown = ROWS; if !(a.s.panel.at is .Members) { a.s.panel.text = a.ops.find.value.clone() } },
+        .Seek => if a.s.panel.at is .Members { a.s.panel.text = a.ops.find.value.clone(); a.s.look() },
+        .Resolved(want) => { a.s.panel.resolved = want; a.s.look() },
+        .Again => a.s.look(),
+        .More => a.ops.shown += ROWS,
+        .Start(i) => { let all: Vec<pal.Deed> = a.s.deeds_of(a.s.panel.key); if i < all.len() { a.begin(all[i]) } },
+        .Stop => { a.ops.deed = .None; a.ops.secret = ui.TextField {}; a.ops.trouble = "" },
+        .Fill(slot, c) => for i in 0..a.ops.lines.len() { if a.ops.lines[i].slot == slot { let _ = a.ops.lines[i].field.apply_change(c); break } },
+        .Secret(c) => { let _ = a.ops.secret.apply_change(c) },
+        .Write(w) => if a.ops.note.take(a.book, w, NOTE_PAD) is .Some(c) { a.clip = .Some((Win.Admin, c)) },
+        .Do => a.do_deed(),
+        .Copy(text) => { a.copy = text.clone(); a.copy_from = .Some(Win.Admin); a.ops.copied = text },
+        // Everything about them is on their page.
+        .Member(number) => { a.ops = Ops { open: true, ..Ops.empty() }; a.ops.find.set(number); a.s.turn_to(.Members, number) },
+        .App(app, url) => a.s.visit(app, url),
+    }
+}
+
+/// Opens a deed's form, or does one that has nothing to fill in or think about.
+priv fn App.begin(mut a: App, d: pal.Deed) {
+    a.ops.lines = []
+    a.ops.fixed = false
+    a.ops.secret = ui.TextField {}
+    a.ops.trouble = ""
+    a.ops.note.set(a.book, "")
+    for b in d.blanks {
+        if b.tall { a.ops.note.set(a.book, b.value); continue }
+        let f = ui.TextField {}
+        f.set(b.value)
+        a.ops.lines.push(Filled { slot: b.slot, field: f })
+    }
+    a.ops.deed = .Some(d.clone())
+    if d.blanks.len() == 0 && d.sure.len() == 0 && !d.act.guarded() { a.do_deed() }
+}
+
+priv fn App.do_deed(mut a: App) {
+    let .Some(was) = a.ops.deed else { return }
+    if a.s.panel.acting { return }
+    let d: pal.Deed = was.clone()
+    let values: Vec<(pal.Slot, str)> = [(f.slot, f.field.value.clone()) for f in a.ops.lines]
+    for b in d.blanks { if b.tall { values.push((b.slot, a.ops.note.text.clone())) } }
+    if d.act.guarded() && a.ops.secret.value.len() == 0 { a.ops.trouble = "That takes your own password."; return }
+    let (act, wrong) = d.filled(values, a.ops.secret.value)
+    a.ops.trouble = wrong.clone()
+    if wrong.len() > 0 { return }
+    a.ops.sent = true
+    a.s.act(act)
+}
+
+/// Keeps the form with what's picked, and puts it away once it's done.
+pub fn settle_ops(mut a: App) {
+    if a.s.wants == .Some(pal.Secret.Deed) {
+        // Typed as a command. The password is asked for in the window.
+        a.s.wants = .None
+        a.s.panel.owed = .None
+        if !a.ops.open { a.ops = Ops { open: true, ..Ops.empty() } }
+        a.ops.trouble = "Do that here: it takes your password."
+    }
+    if !a.ops.open { return }
+    if !a.s.panel.can { a.ops = Ops.empty(); return }
+    if a.ops.sent && !a.s.panel.acting {
+        a.ops.sent = false
+        // A wrong password is typed again. The rest stays as it was.
+        a.ops.secret = ui.TextField {}
+        if a.s.panel.trouble.len() == 0 { a.ops.deed = .None; a.ops.of = "" }
+    }
+    let of: str = "${pal.pane_name(a.s.panel.at)}/${a.s.panel.key}"
+    if of == a.ops.of || a.s.panel.busy || a.ops.sent { return }
+    a.ops.of = of
+    a.ops.deed = .None
+    // What's only there to be written in is open right away.
+    let all: Vec<pal.Deed> = a.s.deeds_of(a.s.panel.key)
+    if all.len() == 1 && all[0].blanks.len() > 0 && !all[0].red { a.begin(all[0]); a.ops.fixed = true }
+}
+
+/// The picture of what's picked, when there is one.
+priv fn App.exhibit(a: App) -> str {
+    let d = a.s.panel.data
+    match a.s.panel.at {
+        .Pictures => for m in d.media ?? [] { if m.info.id == a.s.panel.key { if m.info.preview is .Some(u) { return u.clone() }; if m.info.url is .Some(u) { return u.clone() } } },
+        .Gallery => for g in d.gallery ?? [] { if g.item.share == a.s.panel.key { if g.preview is .Some(u) { return u.clone() } } },
+        _ => (),
+    }
+    ""
+}
+
+/// Every emoji the window may draw, and the picture.
+pub fn App.ops_wanted(a: App, mut out: Vec<str>) {
+    for l in a.s.listed() { if l.face.len() > 0 { out.push(l.face.clone()) }; collect(a.book, l.title, mut out); collect(a.book, l.under, mut out) }
+    for f in a.s.facts_of(a.s.panel.key) { collect(a.book, f.text, mut out) }
+    collect(a.book, a.ops.note.text, mut out)
+    collect(a.book, a.s.panel.said, mut out)
+    let u: str = a.exhibit()
+    if u.len() > 0 { out.push(view_key(u)) }
+}
+
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+priv fn tone_ink(a: App, p: Pen, t: pal.Tone) -> u32 { match t { .Plain => p.look.ink, .Good => if a.dark { 0x7BE495 } else { 0x1E6B34 }, .Warm => if a.dark { 0xFFB454 } else { 0x9A5B00 }, .Bad => if a.dark { 0xFF7B72 } else { RED } } }
+
+pub fn admin(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let n = a.s.panel
+    let side = v.style(ui.Style { bg: .Some(hue(p.look.side)) })
+    let line = v.style(ui.Style { bg: .Some(hue(p.look.control_line)) })
+    let wide: f32 = std.num.max(v.width() - PANES_W - LIST_W - 2.0, DEED_W + 20.0)
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Admin Panel", "")
+        v.row("parts", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("panes", ui.Box { w: .Fixed(PANES_W), h: .Fill, pad: ui.Insets.all(6.0), style: side }) { mut v =>
+                for i in 0..pal.PANES.len() { let (at, _, name) = pal.PANES[i]; pane_row(p, mut v, i, at, name, n.count(at), n.at == at) }
+            }
+            v.col("l1", ui.Box { w: .Fixed(1.0), h: .Fill, style: line }) { mut v => v.space() }
+            v.col("middle", ui.Box { w: .Fixed(LIST_W), h: .Fill, style: side }) { mut v => listing(a, p, mut v) }
+            v.col("l2", ui.Box { w: .Fixed(1.0), h: .Fill, style: line }) { mut v => v.space() }
+            v.col("right", ui.Box { w: .Fill, h: .Fill }) { mut v => about_one(a, p, mut v, wide) }
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Op(if a.ops.deed is .Some(_) && !a.ops.fixed { .Stop } else { .Open(false) }))
+}
+
+priv fn pane_row(p: Pen, mut v: ui.View<Msg>, i: u64, at: pal.Pane, name: str, waiting: u64, on: bool) {
+    let look = v.style(ui.Style { radius: 5.0, bg: if on { .Some(hue(BLUE)) } else { .None }, hover_bg: .Some(hue(if on { BLUE } else { p.look.hover })) })
+    let ink = v.style(type_style(13.0, REGULAR, hue(if on { WHITE } else { p.look.ink })))
+    v.row_at("pane", i, ui.Box { h: .Fixed(25.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+        v.on_click(.Op(.Page(at)))
+        v.text("t", name, ink)
+        v.space()
+        if waiting > 0 { pill(mut v, "n", "$waiting") }
+    }
+}
+
+/// A number on red.
+pub fn pill(mut v: ui.View<Msg>, key: str, text: str) {
+    let back = v.style(ui.Style { bg: .Some(hue(ACCENT2)), corners: .Capsule })
+    let ink = v.style(type_style(10.0, BOLD, hue(WHITE)))
+    v.row(key, ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 1.0), style: back }) { mut v => v.text("n", text, ink) }
+}
+
+priv fn listing(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let n = a.s.panel
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    v.col("top", ui.Box { pad: ui.Insets.all(8.0), gap: 7.0 }) { mut v =>
+        v.text_field("find", if n.at is .Members { "Name, old name, or #, then Enter" } else { "Find" }, a.ops.find, field_spec(p, mut v, a.ops.find, true), |move c| Msg.Op(Op.Find(move c)))
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Op(.Seek))
+        if n.at is .Reports { checkbox(p, mut v, "Resolved ones too", n.resolved, .Op(.Resolved(!n.resolved))) }
+    }
+    let all: Vec<pal.Listed> = a.s.listed()
+    v.scroll("list-${pal.pane_name(n.at)}", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0, right: 6.0, bottom: 6.0 } }) { mut v =>
+        if all.len() == 0 { note_of(a, p, mut v, "none", if n.busy { "One moment…" } else if n.at is .Reports { "No open reports." } else { "Nothing here." }, caption, LIST_W - 20.0) }
+        for i in 0..std.num.min(all.len(), a.ops.shown) { entry(a, p, mut v, i, all[i], all[i].key == n.key) }
+        if all.len() > a.ops.shown { v.row("more", ui.Box { justify: .Center, pad: ui.Insets.all(8.0) }) { mut v => push_button(p, mut v, "go", "Show More", true, false, .Op(.More)) } }
+    }
+    rule(p, mut v, "rule")
+    v.row("foot", ui.Box { pad: ui.Insets.xy(8.0, 7.0), gap: 8.0, align: .Center }) { mut v =>
+        push_button(p, mut v, "again", "Refresh", !n.busy, false, .Op(.Again))
+        v.space()
+        if all.len() > 0 { v.text("n", "${all.len()}", caption) }
+    }
+}
+
+priv fn entry(a: App, p: Pen, mut v: ui.View<Msg>, i: u64, l: pal.Listed, on: bool) {
+    let look = v.style(ui.Style { radius: 5.0, bg: if on { .Some(hue(BLUE)) } else { .None }, hover_bg: .Some(hue(if on { BLUE } else { p.look.hover })), clip_children: true })
+    let (ink, faint): (u32, u32) = if on { (WHITE, WHITE) } else { (p.look.ink, p.look.muted) }
+    let face: f32 = if l.face.len() > 0 { 26.0 } else { 0.0 }
+    let mark: f32 = if l.mark.len() > 0 { width_of(l.mark, 10.0, SEMIBOLD) + 8.0 } else { 0.0 }
+    v.row_at("entry", i, ui.Box { h: .Fixed(38.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: look }) { mut v =>
+        v.on_click(.Op(.Pick(l.key.clone())))
+        if l.face.len() > 0 { emoji(a, p, mut v, "face", l.face, 20.0) }
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.row("first", ui.Box { align: .Center }) { mut v =>
+                line_of(a, p, mut v, "t", cut(l.title, 12.0, if l.new { BOLD } else { REGULAR }, LIST_W - 36.0 - face - mark), 12.0, if l.new { BOLD } else { REGULAR }, hue(ink))
+                v.space()
+                if l.mark.len() > 0 { let m = v.style(type_style(10.0, SEMIBOLD, hue(if on { WHITE } else if l.tone is .Plain { p.look.muted } else { tone_ink(a, p, l.tone) }))); v.text("m", l.mark, m) }
+            }
+            if l.under.len() > 0 { line_of(a, p, mut v, "u", cut(l.under, 10.0, REGULAR, LIST_W - 36.0 - face), 10.0, REGULAR, hue(faint)) }
+        }
+    }
+}
+
+priv fn about_one(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32) {
+    let n = a.s.panel
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let facts: Vec<pal.Fact> = a.s.facts_of(n.key)
+    let see: str = a.exhibit()
+    v.scroll("facts-${n.key}", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0), style: page }) { mut v =>
+        if see.len() > 0 {
+            let id = a.picture(p.win, view_key(see))
+            if id.is_none() { v.spacer("wait", .Fixed(VIEW_SIDE), .Fixed(VIEW_SIDE)) } else { v.image("see", ui.Size { w: VIEW_SIDE, h: VIEW_SIDE }, id) }
+        }
+        for i in 0..facts.len() { fact_row(a, p, mut v, i, facts[i], wide - 24.0) }
+    }
+    rule(p, mut v, "rule")
+    let said: str = if a.ops.trouble.len() > 0 { a.ops.trouble.clone() } else if n.trouble.len() > 0 { n.trouble.clone() } else { n.said.clone() }
+    if said.len() > 0 || n.codes.len() > 0 { outcome(a, p, mut v, said, a.ops.trouble.len() > 0 || n.trouble.len() > 0, wide - 24.0) }
+    if a.ops.deed is .Some(d) { deed_form(a, p, mut v, d); return }
+    let all: Vec<pal.Deed> = a.s.deeds_of(n.key)
+    if all.len() == 0 { return }
+    v.col("deeds", ui.Box { gap: 7.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        let i: u64 = 0
+        let row: u64 = 0
+        while i < all.len() {
+            let from: u64 = i
+            let used: f32 = 0.0
+            while i < all.len() && (i == from || used + deed_w(all[i]) <= wide - 24.0) { used += deed_w(all[i]) + 8.0; i += 1 }
+            v.row_ix(row, ui.Box { gap: 8.0 }) { mut v => for k in from..i { deed_button(p, mut v, k, all[k], !n.acting) } }
+            row += 1
+        }
+    }
+}
+
+priv fn deed_w(d: pal.Deed) -> f32 { width_of(d.caption(), 13.0, REGULAR) + 22.0 }
+/// With dots when there's more to say first.
+priv fn pal.Deed.caption(d: pal.Deed) -> str { if d.blanks.len() > 0 || d.sure.len() > 0 || d.act.guarded() { "${d.label}…" } else { d.label.clone() } }
+
+priv fn deed_button(p: Pen, mut v: ui.View<Msg>, k: u64, d: pal.Deed, ready: bool) {
+    let q = if d.red { Pen { win: p.win, look: Look { ink: if p.look.ink == 0xDFDFDF { 0xFFB8B2 } else { RED }, ..p.look } } } else { p }
+    v.row_at("deed", k, ui.Box { w: .Hug }) { mut v => push_button(q, mut v, "b", d.caption(), ready, false, .Op(.Start(k))) }
+}
+
+priv fn fact_row(a: App, p: Pen, mut v: ui.View<Msg>, i: u64, f: pal.Fact, wide: f32) {
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let goes: bool = f.member.len() > 0 || f.link.len() > 0
+    let text = v.style(type_style(11.0, REGULAR, hue(if goes { p.look.link } else { tone_ink(a, p, f.tone) })))
+    let taken: f32 = if f.what.len() > 0 { WHAT_W + 8.0 } else { 0.0 }
+    v.row_at("fact", i, ui.Box { gap: 8.0 }) { mut v =>
+        if f.what.len() > 0 { v.col("what", ui.Box { w: .Fixed(WHAT_W) }) { mut v => note_of(a, p, mut v, "t", f.what, caption, WHAT_W) } }
+        v.col("is", ui.Box { w: .Fill }) { mut v =>
+            if goes { v.on_click(if f.member.len() > 0 { .Op(.Member(f.member.clone())) } else if f.app.len() > 0 { .Op(.App(f.app.clone(), f.link.clone())) } else { .Link(Win.Admin, f.link.clone()) }) }
+            note_of(a, p, mut v, "t", f.text, text, wide - taken)
+        }
+        if f.link.len() > 0 && f.link == f.text { push_button(p, mut v, "copy", if a.ops.copied == f.link { "Copied" } else { "Copy" }, true, false, .Op(.Copy(f.link.clone()))) }
+    }
+}
+
+/// What came of it, and the codes it made.
+priv fn outcome(a: App, p: Pen, mut v: ui.View<Msg>, said: str, bad: bool, wide: f32) {
+    let look = v.style(type_style(11.0, REGULAR, hue(tone_ink(a, p, if bad { .Bad } else { .Good }))))
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let codes: Vec<str> = a.s.panel.codes.clone()
+    v.col("outcome", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0, right: 12.0, top: 9.0 } }) { mut v =>
+        if said.len() > 0 { note_of(a, p, mut v, "said", said, look, wide) }
+        for i in 0..std.num.min(codes.len(), 5) { v.row_at("code", i, ui.Box {}) { mut v => v.text("c", codes[i], ink) } }
+        if codes.len() > 5 { v.text("rest", "And ${codes.len() - 5} more.", ink) }
+        if codes.len() > 0 {
+            let all: str = std.text.join(codes, "\n")
+            v.row("take", ui.Box {}) { mut v => push_button(p, mut v, "copy", if a.ops.copied == all { "Copied" } else if codes.len() > 1 { "Copy All" } else { "Copy" }, true, false, .Op(.Copy(all.clone()))) }
+        }
+    }
+}
+
+priv fn deed_form(a: App, p: Pen, mut v: ui.View<Msg>, d: pal.Deed) {
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let ink = v.style(type_style(11.0, REGULAR, hue(p.look.ink)))
+    let sheet = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(if a.ops.note.writing { BLUE } else { p.look.control_line })), border_w: 1.0, radius: 4.0, clip_children: true })
+    let busy: bool = a.s.panel.acting
+    v.col("form", ui.Box { w: .Fixed(DEED_W + 24.0), gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        if d.sure.len() > 0 { note_of(a, p, mut v, "sure", d.sure, ink, DEED_W) }
+        for i in 0..d.blanks.len() {
+            let b = d.blanks[i]
+            if b.tall {
+                note_of(a, p, mut v, "label", b.label, caption, DEED_W)
+                writing_box(a, p, "note", a.ops.note, "", p.look.ink, sheet, NOTE_PAD, .None, mut v, true)
+                continue
+            }
+            for f in a.ops.lines { if f.slot == b.slot {
+                let slot: pal.Slot = b.slot
+                v.col_at("blank", i, ui.Box { gap: 2.0 }) { mut v =>
+                    note_of(a, p, mut v, "label", b.label, caption, DEED_W)
+                    v.text_field("field", "", f.field, field_spec(p, mut v, f.field, true), |move c| Msg.Op(Op.Fill(slot, move c)))
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Op(.Do))
+                }
+            } }
+        }
+        if d.act.guarded() {
+            v.text_field("secret", "Your own password", masked(a.ops.secret), field_spec(p, mut v, a.ops.secret, true), |move c| Msg.Op(Op.Secret(move c)))
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .Op(.Do))
+        }
+        v.row("do", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            if !a.ops.fixed { push_button(p, mut v, "no", "Cancel", !busy, false, .Op(.Stop)) }
+            push_button(p, mut v, "yes", if busy { "One moment…" } else if d.word == "reply" { "Send" } else { d.label.clone() }, !busy, true, .Op(.Do))
+        }
+    }
+}

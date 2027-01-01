@@ -68,7 +68,7 @@ test "logs are written, once each, and read back" {
         assert all.len() == 1 && all[0].account == "n00b" && all[0].title == "amy"
         let days: Vec<LogDay> = days_at(all[0].dir)
         assert days.len() == 1 && days[0].day == "2027-01-01" && !days[0].sealed
-        assert b.read(days[0]) == (["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: hi", "[09:16:10] n00b: two", "lines"], "")
+        assert b.read(days[0]) == (["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: hi", "[09:16:10] n00b: two", "    lines"], "")
         // The same words again are a line of their own, unless they came from another program or from the history.
         assert b.write([Jot { at: 1798794970000, ..one.clone() }], k, 0) == ""
         let (lines, _) = b.read(days[0])
@@ -98,7 +98,7 @@ test "encrypted logs open with their own key only" {
         let raw: str = std.sys.Fs.read_text(days[0].path)?
         assert raw.starts_with("$SEALED_MARK\n") && !raw.contains("secret") && !raw.contains("amy")
         let (lines, why) = b.read(days[0])
-        assert why == "" && lines == ["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: a secret", "in two lines", "[09:16:39] n00b: ok"]
+        assert why == "" && lines == ["Palscape: n00b and amy, Friday, January 1, 2027", "[09:16:09] amy: a secret", "    in two lines", "[09:16:39] n00b: ok"]
         let wrong = Logbook { docs: b.docs.clone(), key: .Some([8u8 for _ in 0..32]) }
         let (none, said) = wrong.read(days[0])
         assert none.len() == 0 && said == CANT_OPEN

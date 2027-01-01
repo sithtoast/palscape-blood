@@ -21,7 +21,8 @@ pub struct Guard {
 
 /// Something that takes the password, so it can't be typed where everyone sees.
 @derive(Copy, std.Eq, std.Show)
-pub enum Secret { Password, Recovery, CodesOn, CodesOff }
+/// `Deed` is something in the admin panel that waits for it.
+pub enum Secret { Password, Recovery, CodesOn, CodesOff, Deed }
 
 /// What we asked for.
 pub enum Step { Password { to: str }, Recovery, Look, Start, Confirm, Stop, Drop { name: str } }

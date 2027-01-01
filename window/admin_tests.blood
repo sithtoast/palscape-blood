@@ -1,0 +1,126 @@
+/// The Admin Panel window.
+namespace palscape.window
+
+priv fn in_charge() -> App fails { std.json.Bad } {
+    let a = App.new("boss", "localhost", false, false, 0, Book.parse([]))
+    a.stage = .Connected
+    a.s.now = 1798794969000
+    a.s.sign_on("boss", "hunter22")
+    a.s.apply(pal.decode("{\"re\":1,\"welcome\":{\"name\":\"boss\",\"number\":10000,\"capabilities\":[\"im\",\"admin\"]}}")?)
+    a.s.outbox.clear()
+    a
+}
+
+priv fn ops_do(mut a: App, move o: Op) { let cmds = ui.Cmds.new<Msg>(); on(mut a, .Op(move o), mut cmds) }
+/// An answer to the last request.
+priv fn ops_told(mut a: App, body: str) fails { std.json.Bad } { let id: u64 = a.s.next_id - 1; a.s.apply(pal.decode("{\"re\":$id,$body}")?); settle_ops(mut a) }
+priv fn ops_view(a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 900.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(.Admin, a, mut v) })
+    w
+}
+priv fn ops_last(a: App) -> str { a.s.outbox[a.s.outbox.len() - 1].clone() }
+priv const TWO_MEMBERS: str = "\"adminData\":{\"data\":{\"members\":[{\"number\":10005,\"name\":\"bob\",\"avatar\":\"x\",\"status\":\"offline\",\"memberSince\":1},{\"number\":10006,\"name\":\"amy\",\"avatar\":\"y\",\"status\":\"online\",\"memberSince\":1}]}}"
+
+test "nobody but an operator gets the window, or a way to it" {
+    let a = in_charge()?
+    assert lines(a).view_of().any(|l| l.text == "Admin Panel…")
+    a.s.panel.waiting = pal.AdminWaiting { reports: 2, pictures: 1 }
+    assert lines(a).view_of().any(|l| l.text == "Admin Panel… (3 waiting)")
+    a.s.panel.can = false
+    assert !lines(a).view_of().any(|l| l.text.starts_with("Admin Panel"))
+    ops_do(mut a, .Open(true))
+    assert !a.ops.open && a.s.outbox.len() == 0 && !a.windows().contains(.Admin)
+}
+
+test "it opens where something waits" {
+    let a = in_charge()?
+    a.s.panel.waiting = pal.AdminWaiting { reports: 0, pictures: 2 }
+    ops_do(mut a, .Open(true))
+    assert a.windows().contains(.Admin) && a.s.panel.at == .Pictures && ops_last(a).contains("\"kind\":\"media\"")
+    ops_do(mut a, .Open(false))
+    assert !a.windows().contains(.Admin)
+}
+
+test "a ban takes a form and the password, which is forgotten" {
+    let a = in_charge()?
+    ops_do(mut a, .Open(true))
+    ops_do(mut a, .Page(.Members))
+    ops_told(mut a, TWO_MEMBERS)?
+    assert a.s.panel.key == "10005" && a.ops.deed is .None
+    let all: Vec<pal.Deed> = a.s.deeds_of("10005")
+    let ban: u64 = for i in 0..all.len() { if all[i].word == "ban" { break i } } else { 99 }
+    ops_do(mut a, .Start(ban))
+    let w = ops_view(a)
+    let form: ui.Id = right_id().child("form")
+    assert w.rect_of(form.child("secret")) is .Some(_) && w.rect_of(form.child("blank").index(0).child("field")) is .Some(_)
+    a.s.outbox.clear()
+    ops_do(mut a, .Do)
+    assert a.s.outbox.len() == 0 && a.ops.trouble.contains("your own password")
+    a.ops.secret.set("wrong")
+    ops_do(mut a, .Do)
+    // A second click while it's on its way does nothing.
+    ops_do(mut a, .Do)
+    assert a.s.outbox.len() == 1 && ops_last(a).contains("\"kind\":\"ban\",\"target\":\"10005\"")
+    ops_told(mut a, "\"error\":{\"code\":\"badCredentials\",\"message\":\"That's not your password.\"}")?
+    assert a.ops.deed is .Some(_) && a.ops.secret.value == "" && a.s.panel.trouble == "That's not your password."
+    a.ops.secret.set("hunter22")
+    // Someone else being picked meanwhile doesn't change who it's about.
+    a.s.panel.key = "10006"
+    ops_do(mut a, .Do)
+    assert ops_last(a).contains("\"target\":\"10005\"") && ops_last(a).contains("hunter22")
+    ops_told(mut a, "\"adminDone\":{\"message\":\"Banned bob.\"}")?
+    assert a.ops.deed is .None && a.ops.secret.value == "" && a.s.panel.said == "Banned bob."
+    for l in a.s.chats[0].lines { assert !l.text.contains("hunter22") }
+}
+
+test "picking someone else puts the form away" {
+    let a = in_charge()?
+    ops_do(mut a, .Open(true))
+    ops_do(mut a, .Page(.Members))
+    ops_told(mut a, TWO_MEMBERS)?
+    ops_do(mut a, .Start(0))
+    assert a.ops.deed is .Some(_) && !a.ops.fixed && a.deed_focus() == .Some(deed_note_id())
+    ops_do(mut a, .Write(.Text("be nice")))
+    assert a.ops.note.text == "be nice"
+    ops_do(mut a, .Pick("10006"))
+    assert a.ops.deed is .None
+    ops_do(mut a, .Start(0))
+    assert a.ops.note.text == ""
+}
+
+test "what's only there to be written in is open right away, with what's there now" {
+    let a = in_charge()?
+    ops_do(mut a, .Open(true))
+    ops_do(mut a, .Page(.Rooms))
+    ops_told(mut a, "\"adminData\":{\"data\":{\"rooms\":[],\"categories\":[\"Games\",\"Music\"]}}")?
+    assert a.ops.deed is .Some(_) && a.ops.fixed && a.ops.note.text == "Games\nMusic"
+    ops_do(mut a, .Do)
+    assert ops_last(a).contains("\"kind\":\"setCategories\"") && ops_last(a).contains("Games\\nMusic")
+    // Once it's done the form has what the server says then, not what it was before.
+    ops_told(mut a, "\"adminDone\":{\"message\":\"Done.\"}")?
+    assert a.ops.deed is .None
+    ops_told(mut a, "\"adminData\":{\"data\":{\"rooms\":[],\"categories\":[\"Games\"]}}")?
+    assert a.ops.note.text == "Games"
+}
+
+test "a picture to look at is asked for, and every page draws" {
+    let a = in_charge()?
+    ops_do(mut a, .Open(true))
+    ops_do(mut a, .Page(.Pictures))
+    ops_told(mut a, "\"adminData\":{\"data\":{\"media\":[{\"info\":{\"id\":\"m1\",\"kind\":\"icon\",\"width\":64,\"height\":32,\"bytes\":2048,\"status\":\"pending\",\"previewURL\":\"https://x/p.png\"},\"owner\":\"amy\",\"ownerNumber\":10006,\"uploadedAt\":1,\"rooms\":[]}]}}")?
+    assert a.wanted(.Admin).contains(view_key("https://x/p.png")) && is_card(view_key("https://x/p.png"))
+    assert ops_view(a).rect_of(right_id().child("deeds")) is .Some(_)
+    for (at, _, _) in pal.PANES { ops_do(mut a, .Page(at)); let _ = ops_view(a) }
+}
+
+test "a command that takes the password leads to the window" {
+    let a = in_charge()?
+    a.s.submit("/admin members")
+    ops_told(mut a, TWO_MEMBERS)?
+    a.s.submit("/admin 1")
+    a.s.submit("/admin ban")
+    settle_ops(mut a)
+    assert a.ops.open && a.s.panel.owed is .None && a.s.wants is .None && !a.vault.open && a.s.panel.key == "10005"
+}

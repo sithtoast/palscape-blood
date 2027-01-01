@@ -116,7 +116,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.folded.contains(name) { a.folded = [f.clone() for f in a.folded if f != name] } else { a.folded.push(name) }
         },
         .Menu(up) => { a.menu = up; cancel_door(mut a); close_sheet(mut a, mut cmds) },
-        .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c); settle_account(mut a) },
+        .Command(c) => { a.menu = false; if a.ask is .Some(.Status) { a.ask = .None }; a.s.show(0); a.s.submit(c); settle_account(mut a); settle_ops(mut a) },
         .About(what, name) => {
             a.menu = false
             a.whom = name
@@ -267,6 +267,12 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             a.edit = .Some(Edit { set, ..e.clone() })
         },
         .Write(w) => { if w is .Start { cmds.focus(about_id()) }; write_in(mut a, w) },
+        .Op(what) => {
+            let form: bool = what is .Start(_)
+            on_op(mut a, move what)
+            settle_ops(mut a)
+            if form && a.deed_focus() is .Some(id) { cmds.focus(id) }
+        },
         .Never => (),
         .Restyle(id, what, value) => { restyle(mut a, id, what, value); cmds.focus(input_id()) },
         .Unstyle(id) => { unstyle(mut a, id); cmds.focus(input_id()) },
@@ -304,6 +310,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Account => cmds.focus(old_id()),
             .Chat(_) => cmds.focus(input_id()),
             .Gifs => cmds.focus(gif_id()),
+            .Admin => cmds.focus(seek_id()),
             .Info(_) | .Picture(_) | .Prefs | .Logs => (),
         },
         .Tuck => { a.menu = false; if a.tray_up { a.tucked = true } },
@@ -408,6 +415,7 @@ priv fn type_in(mut a: App, id: u64, text: str, spans: Vec<pal.Span> = []) {
     a.s.show(c)
     a.s.submit(text, spans)
     settle_account(mut a)
+    settle_ops(mut a)
     // "/gif" opens the window for it, with what was looked for.
     if a.s.hunt.open { a.s.hunt.open = false; let words: str = a.s.hunt.query.clone(); open_hunt(mut a, id, words, true) }
     // "/im someone" opened or picked another conversation: show its window.
@@ -616,6 +624,7 @@ priv fn start_over(mut a: App) {
     a.find_open = false
     a.prefs_open = false
     a.shelf = Shelf {}
+    a.ops = Ops.empty()
     a.edit = .None
     a.doors = .None
     a.vault = Vault.empty()
@@ -664,6 +673,7 @@ priv fn answered(mut a: App, move d: pal.Dialed, device: str) -> (Option<pal.Con
 priv fn clipboard(mut a: App, win: Win, window: u64, what: Clip) needs { ui.WindowHost, std.sys.Fs } {
     let picked: str = match win {
         .Chat(id) => if a.talk_ix(id) is .Some(t) { a.talks[t].input.picked() } else { return },
+        .Admin => a.ops.note.picked(),
         _ => if a.edit is .Some(e) { e.about.picked() } else { return },
     }
     let to: str = if what is .Paste { ui.engine.host_clipboard_read(window) ?? "" } else { "" }
@@ -674,7 +684,7 @@ priv fn clipboard(mut a: App, win: Win, window: u64, what: Clip) needs { ui.Wind
     }
     if what is .Paste && to.len() == 0 { return }
     if !(what is .Paste) && (picked.len() == 0 || !ui.engine.host_clipboard_write(window, picked) || what is .Copy) { return }
-    match win { .Chat(id) => type_on(mut a, id, .Text(to)), _ => write_in(mut a, .Text(to)) }
+    match win { .Chat(id) => type_on(mut a, id, .Text(to)), .Admin => on_op(mut a, .Write(.Text(to))), _ => write_in(mut a, .Text(to)) }
     a.touched = true
 }
 
@@ -936,13 +946,14 @@ pub fn App.windows(a: App) -> Vec<Win> {
     if a.hunt.open { out.push(.Gifs) }
     if a.prefs_open { out.push(.Prefs) }
     if a.shelf.open { out.push(.Logs) }
+    if a.ops.open { out.push(.Admin) }
     out
 }
 
 /// A window's title. A buzz finds the window by it.
 pub fn App.title(a: App, win: Win) -> str {
     match win {
-        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In", .Gifs => "Find a GIF", .Prefs => "Settings", .Logs => "Chat Logs",
+        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In", .Gifs => "Find a GIF", .Prefs => "Settings", .Logs => "Chat Logs", .Admin => "Admin Panel",
         .Info(id) => if a.info_ix(id) is .Some(i) { "${a.s.infos[i].name}: Info" } else { "" },
         .Picture(id) => if a.viewer_ix(id) is .Some(i) { a.gallery.viewers[i].picture.called() } else { "" },
         .Chat(id) => {
@@ -967,16 +978,17 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
             .Gifs => (400.0, 520.0),
             .Prefs => (420.0, 560.0),
             .Logs => (760.0, 480.0),
+            .Admin => (900.0, 600.0),
             .Picture(id) => { let .Some(i) = a.viewer_ix(id) else { continue }; let (w, h) = photo_size(a.gallery.viewers[i].picture, 900.0, 640.0, 1.0); (std.num.max(w, 300.0), std.num.max(h, 180.0) + 42.0) },
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
                 match a.s.chats[c].kind { .Im => (420.0, 360.0), .Group => (620.0, 420.0), .Room => (860.0, 640.0) }
             },
         }
-        let min: ui.Size = if win == .Find { ui.Size.new(420.0, 480.0) } else if win == .Edit { ui.Size.new(440.0, 320.0) } else if win == .Account { ui.Size.new(380.0, 320.0) } else if win == .Prefs { ui.Size.new(420.0, 320.0) } else if win == .Logs { ui.Size.new(520.0, 300.0) } else if w > 800.0 { ui.Size.new(560.0, 420.0) } else if w > 600.0 { ui.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.Size.new(330.0, 300.0) } else if win is .Picture(_) { ui.Size.new(280.0, 200.0) } else { ui.Size.new(260.0, 300.0) }
+        let min: ui.Size = if win == .Find { ui.Size.new(420.0, 480.0) } else if win == .Edit { ui.Size.new(440.0, 320.0) } else if win == .Account { ui.Size.new(380.0, 320.0) } else if win == .Prefs { ui.Size.new(420.0, 320.0) } else if win == .Logs { ui.Size.new(520.0, 300.0) } else if win == .Admin { ui.Size.new(790.0, 440.0) } else if w > 800.0 { ui.Size.new(560.0, 420.0) } else if w > 600.0 { ui.Size.new(420.0, 300.0) } else if win is .Chat(_) { ui.Size.new(330.0, 300.0) } else if win is .Picture(_) { ui.Size.new(280.0, 200.0) } else { ui.Size.new(260.0, 300.0) }
         sh.window_with(win, title, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Gifs => .ShutGifs, .Prefs => .Prefs(false), .Logs => .Logs(false), .Picture(id) => .ShutPicture(id) })
+        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Gifs => .ShutGifs, .Prefs => .Prefs(false), .Logs => .Logs(false), .Admin => .Op(.Open(false)), .Picture(id) => .ShutPicture(id) })
     }
 }

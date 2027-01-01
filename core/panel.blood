@@ -1,0 +1,913 @@
+/// The operators' admin panel (PROTOCOL.md, section 6h; Sources/PalscapeProtocol/Admin.swift). One request looks and one
+/// acts. What a page lists, what's known about each thing on it and what can be done about it are worked out here, for
+/// the window and for `/admin` alike. Only servers that made this account an operator offer it, and they check again
+/// every time.
+namespace pal
+
+// ── what goes over the wire ─────────────────────────────────────────────────────────────────
+
+@derive(std.Json)
+struct AdminQuery { kind: str, text: Option<str> = .None, @std.Json(rename: "includeResolved") resolved: Option<bool> = .None, limit: Option<u64> = .None }
+@derive(std.Json)
+struct QueryBox { query: AdminQuery }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct AdminAction {
+    pub kind: str,
+    pub target: Option<str> = .None,
+    @std.Json(rename: "reportID") pub report: Option<u64> = .None,
+    pub resolution: Option<str> = .None,
+    pub days: Option<u64> = .None,
+    pub reason: Option<str> = .None,
+    pub text: Option<str> = .None,
+    pub count: Option<u64> = .None,
+    pub uses: Option<u64> = .None,
+    pub password: Option<str> = .None,
+    pub welcome: Option<str> = .None,
+}
+@derive(std.Json)
+struct ActionBox { action: AdminAction }
+
+@derive(std.Json)
+pub struct AdminLine { from: str, text: str, at: Option<u64> = .None, verified: Option<bool> = .None, picture: Option<str> = .None }
+
+@derive(std.Json)
+pub struct AdminReport {
+    id: u64,
+    reason: str,
+    note: str = "",
+    evidence: Vec<AdminLine> = [],
+    at: u64,
+    target: u64,
+    @std.Json(rename: "targetName") name: str,
+    @std.Json(rename: "reportedAs") was: str = "",
+    reporter: u64,
+    @std.Json(rename: "reporterName") by: str,
+    room: Option<str> = .None,
+    share: Option<str> = .None,
+    open: bool,
+    resolution: Option<str> = .None,
+    @std.Json(rename: "resolutionNote") why: Option<str> = .None,
+    @std.Json(rename: "resolvedAt") done_at: Option<u64> = .None,
+    @std.Json(rename: "otherReports") others: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct AdminFormer { name: str, until: u64 }
+
+@derive(std.Json)
+pub struct AdminMember {
+    number: u64,
+    name: str,
+    avatar: str = "",
+    status: str = "offline",
+    @std.Json(rename: "memberSince") since: u64 = 0,
+    @std.Json(rename: "lastSeen") seen: Option<u64> = .None,
+    @std.Json(rename: "formerNames") former: Vec<AdminFormer> = [],
+    country: Option<str> = .None,
+    invite: Option<str> = .None,
+    @std.Json(rename: "invitedBy") invited_by: Option<str> = .None,
+    @std.Json(rename: "isOperator") operator: bool = false,
+    banned: bool = false,
+    @std.Json(rename: "suspendedUntil") until: Option<u64> = .None,
+    @std.Json(rename: "restrictionReason") why: Option<str> = .None,
+    @std.Json(rename: "reportsAbout") reports: u64 = 0,
+    @std.Json(rename: "openReportsAbout") open_reports: u64 = 0,
+    @std.Json(rename: "reportsFiled") filed: u64 = 0,
+    listed: bool = false,
+    @std.Json(rename: "inviteAllowance") allowance: Option<u64> = .None,
+    @std.Json(rename: "invitesThisMonth") invites: Option<u64> = .None,
+    invited: Option<Vec<str>> = .None,
+    @std.Json(rename: "pushDevices") devices: Option<u64> = .None,
+    warning: Option<u64> = .None,
+    invisible: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct AdminInvite {
+    code: str,
+    @std.Json(rename: "createdAt") made_at: u64 = 0,
+    @std.Json(rename: "maxUses") most: u64 = 1,
+    uses: u64 = 0,
+    @std.Json(rename: "expiresAt") until: Option<u64> = .None,
+    note: str = "",
+    status: str = "",
+    @std.Json(rename: "usedBy") used_by: Vec<str> = [],
+    @std.Json(rename: "createdBy") by: Option<str> = .None,
+    welcome: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AdminAudit { at: u64, actor: str, action: str, target: Option<u64> = .None, detail: str = "" }
+
+@derive(std.Json)
+pub struct AdminProblem { id: u64, at: u64, kind: str, member: Option<str> = .None, @std.Json(rename: "memberNumber") number: Option<u64> = .None, text: str }
+
+@derive(std.Json)
+pub struct AdminPicture { id: str, kind: str = "", width: u64 = 0, height: u64 = 0, bytes: u64 = 0, status: str = "", url: Option<str> = .None, @std.Json(rename: "previewURL") preview: Option<str> = .None }
+
+@derive(std.Json)
+pub struct AdminMedia {
+    info: AdminPicture,
+    owner: str,
+    @std.Json(rename: "ownerNumber") number: u64,
+    @std.Json(rename: "uploadedAt") at: u64 = 0,
+    rooms: Vec<str> = [],
+    name: Option<str> = .None,
+    emoji: Option<str> = .None,
+    holders: Option<u64> = .None,
+    starter: Option<bool> = .None,
+}
+
+@derive(std.Json)
+pub struct AdminElsewhere { app: str, name: str, pictures: u64 = 0, url: Option<str> = .None }
+
+@derive(std.Json)
+pub struct AdminItem { share: str, kind: str, id: str = "", name: str, author: Option<str> = .None, sharer: str, bytes: u64 = 0, status: str, reason: Option<str> = .None, at: u64 = 0, gets: u64 = 0 }
+
+@derive(std.Json)
+pub struct AdminShare {
+    item: AdminItem,
+    @std.Json(rename: "sharerNumber") number: u64,
+    @std.Json(rename: "openReports") reports: u64 = 0,
+    preview: Option<str> = .None,
+    @std.Json(rename: "decidedBy") by: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AdminRoom {
+    name: str,
+    category: str = "",
+    topic: str = "",
+    owner: str = "",
+    @std.Json(rename: "ownerNumber") number: u64 = 0,
+    @std.Json(rename: "createdAt") at: u64 = 0,
+    count: u64 = 0,
+    locked: bool = false,
+    hidden: bool = false,
+    pinned: bool = false,
+    reports: u64 = 0,
+    @std.Json(rename: "openReports") open_reports: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct HostMessage { id: u64, @std.Json(rename: "fromMember") theirs: bool, text: str, at: u64, by: Option<str> = .None }
+@derive(std.Json)
+pub struct HostTalk { name: str, number: u64, avatar: str = "", last: HostMessage, unanswered: bool = false }
+
+@derive(std.Json)
+pub struct AdminStats {
+    online: u64 = 0, away: u64 = 0, accounts: u64 = 0, rooms: u64 = 0, chatting: u64 = 0,
+    @std.Json(rename: "peakOnline") peak: u64 = 0,
+    uptime: u64 = 0,
+    server: str = "",
+    @std.Json(rename: "inviteOnly") invite_only: Option<bool> = .None,
+}
+@derive(std.Json)
+pub struct AdminBackup { kind: str, @std.Json(rename: "lastSuccess") good: Option<u64> = .None, error: Option<str> = .None }
+@derive(std.Json)
+pub struct AdminUse { client: str, platform: str, count: u64 }
+@derive(std.Json)
+pub struct AdminApp { id: str, name: str, url: str = "", connected: bool = false, since: Option<u64> = .None, @std.Json(rename: "hasKey") key: bool = true }
+
+@derive(std.Json)
+pub struct AdminServer {
+    stats: AdminStats,
+    motd: str = "",
+    @std.Json(rename: "openReports") reports: u64 = 0,
+    banned: u64 = 0,
+    suspended: u64 = 0,
+    downloads: Map<str, u64> = Map.new(),
+    @std.Json(rename: "topCountries") countries: Map<str, u64> = Map.new(),
+    operators: Vec<str> = [],
+    @std.Json(rename: "mediaApproval") approval: Option<bool> = .None,
+    @std.Json(rename: "mediaApprovalMode") approves: Option<str> = .None,
+    @std.Json(rename: "mediaNewDays") new_days: Option<u64> = .None,
+    @std.Json(rename: "mediaPending") waiting: Option<u64> = .None,
+    backups: Option<Vec<AdminBackup>> = .None,
+    platforms: Option<Vec<AdminUse>> = .None,
+    offered: Option<Map<str, str>> = .None,
+    apps: Option<Vec<AdminApp>> = .None,
+    rules: Option<str> = .None,
+    @std.Json(rename: "rulesCustom") custom: Option<bool> = .None,
+    @std.Json(rename: "minimumAge") age: Option<u64> = .None,
+    @std.Json(rename: "hostWelcome") hello: Option<str> = .None,
+    @std.Json(rename: "galleryApprovalMode") gallery: Option<str> = .None,
+    @std.Json(rename: "chatPictures") pictures: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct AdminData {
+    reports: Option<Vec<AdminReport>> = .None,
+    members: Option<Vec<AdminMember>> = .None,
+    invites: Option<Vec<AdminInvite>> = .None,
+    audit: Option<Vec<AdminAudit>> = .None,
+    server: Option<AdminServer> = .None,
+    media: Option<Vec<AdminMedia>> = .None,
+    rooms: Option<Vec<AdminRoom>> = .None,
+    categories: Option<Vec<str>> = .None,
+    inbox: Option<Vec<HostTalk>> = .None,
+    @std.Json(rename: "hostMessages") messages: Option<Vec<HostMessage>> = .None,
+    problems: Option<Vec<AdminProblem>> = .None,
+    @std.Json(rename: "appsWaiting") elsewhere: Option<Vec<AdminElsewhere>> = .None,
+    gallery: Option<Vec<AdminShare>> = .None,
+}
+@derive(std.Json)
+struct DataBox { data: AdminData }
+@derive(std.Json)
+pub struct AdminDone { message: str, codes: Option<Vec<str>> = .None }
+@derive(std.Json, std.Eq, std.Show)
+pub struct AdminWaiting { pub reports: u64 = 0, pub pictures: u64 = 0, pub inbox: Option<u64> = .None, pub gallery: Option<u64> = .None }
+
+// ── the panel ───────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Pane { Reports, Inbox, Members, Rooms, Pictures, Gallery, Invites, Server, Problems, Audit }
+
+/// What each is called, in `/admin` and in the window.
+pub const PANES: [(Pane, str, str); 10] = [
+    (Pane.Reports, "reports", "Reports"), (Pane.Inbox, "inbox", "Inbox"), (Pane.Members, "members", "Members"), (Pane.Rooms, "rooms", "Rooms"),
+    (Pane.Pictures, "pictures", "Pictures"), (Pane.Gallery, "gallery", "Gallery"), (Pane.Invites, "invites", "Invites"), (Pane.Server, "server", "Server"),
+    (Pane.Problems, "problems", "Problems"), (Pane.Audit, "audit", "Audit Log"),
+]
+
+pub struct Panel {
+    /// This account is an operator here.
+    pub can: bool = false,
+    pub waiting: AdminWaiting = AdminWaiting {},
+    pub at: Pane = .Reports,
+    /// Which thing on the page is open.
+    pub key: str = "",
+    /// What to look for. The server looks for members; the rest is picked from what it sent.
+    pub text: str = "",
+    /// Reports that are dealt with, too.
+    pub resolved: bool = false,
+    pub data: AdminData = AdminData {},
+    /// Requests the page waits for. An answer to an older one doesn't count.
+    pub asked: u64 = 0,
+    pub busy: bool = false,
+    pub acting: bool = false,
+    pub trouble: str = "",
+    /// What came of the last thing we did, and any codes it made.
+    pub said: str = "",
+    pub codes: Vec<str> = [],
+    /// `/admin`: one that waits for a yes, or for the password.
+    sure: Option<AdminAction> = .None,
+    pub owed: Option<AdminAction> = .None,
+    /// What the numbers in the last list `/admin` showed stand for.
+    told: Vec<str> = [],
+    /// The messages of this conversation in the inbox.
+    thread: str = "",
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Tone { Plain, Good, Warm, Bad }
+
+/// One thing on a page. `mark` is a word about how it stands.
+pub struct Listed { pub key: str, pub title: str, pub under: str = "", pub mark: str = "", pub tone: Tone = .Plain, pub face: str = "", pub new: bool = false }
+
+/// Something about it. With a `member` there's more about them; `link` is a page, and `app` is whose, when it's for
+/// whoever is signed on there.
+pub struct Fact { pub what: str, pub text: str, pub tone: Tone = .Plain, pub member: str = "", pub link: str = "", pub app: str = "" }
+
+/// What can be filled in for something we do.
+@derive(Copy, std.Eq, std.Show)
+pub enum Slot { Reason, Text, Days, Count, Uses, Welcome }
+pub struct Blank { pub slot: Slot, pub label: str, pub value: str = "", pub must: bool = false, pub tall: bool = false }
+
+/// Something to do about it. `sure` is what to think about first.
+pub struct Deed { pub word: str, pub label: str, pub act: AdminAction, pub blanks: Vec<Blank> = [], pub sure: str = "", pub red: bool = false }
+
+/// These take the operator's own password, as the server has it: whoever sits down at an operator's computer can't.
+pub fn AdminAction.guarded(a: AdminAction) -> bool {
+    for k in ["ban", "suspend", "resetPassword", "unban", "rename", "mediaApproval", "galleryApproval", "chatPictures"] { if k == a.kind { return true } }
+    (a.kind == "resolveReport" && (a.resolution == .Some("ban") || a.resolution == .Some("suspend")))
+}
+
+fn blank_slot(slot: Slot, label: str, value: str = "", must: bool = false, tall: bool = false) -> Blank { Blank { slot, label: label.clone(), value: value.clone(), must, tall } }
+priv fn reason(label: str = "Reason (they see it)") -> Blank { blank_slot(.Reason, label) }
+
+pub fn pane_name(p: Pane) -> str { for (is, _, name) in PANES { if is == p { return name.clone() } } else { "" } }
+
+/// How many wait there.
+pub fn Panel.count(p: Panel, at: Pane) -> u64 {
+    match at { .Reports => p.waiting.reports, .Inbox => p.waiting.inbox ?? 0, .Pictures => p.waiting.pictures, .Gallery => p.waiting.gallery ?? 0, _ => 0 }
+}
+pub fn Panel.total(p: Panel) -> u64 { p.count(.Reports) + p.count(.Inbox) + p.count(.Pictures) + p.count(.Gallery) }
+
+pub fn count_of(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// "2 reports, 1 picture"
+pub fn Panel.waits(p: Panel) -> str {
+    let out: Vec<str> = []
+    for (at, one) in [(Pane.Reports, "report"), (.Pictures, "picture"), (.Inbox, "message"), (.Gallery, "gallery share")] { if p.count(at) > 0 { out.push(count_of(p.count(at), one)) } }
+    std.text.join(out, ", ")
+}
+
+/// "January 1, 2027 at 09:16"
+fn when(at: u64, zone: i64) -> str { "${date_of(at, zone)} at ${hhmm(at, zone)}" }
+priv fn date_of(at: u64, zone: i64) -> str { let (y, _, _) = civil(day_of(at, zone)); "${month_day(at, zone)}, $y" }
+/// A number someone typed.
+priv fn whole(t: str) -> Option<u64> { try { .Some(std.num.parse_u64(t)?) } catch { _ => .None } }
+
+// ── asking ──────────────────────────────────────────────────────────────────────────────────
+
+/// How many of the newest come with pages that can be very long.
+priv const NEWEST: u64 = 200
+
+priv fn query(mut s: State, move q: AdminQuery, tell: bool) {
+    s.panel.asked += 1
+    s.panel.busy = true
+    send(mut s, "adminQuery", std.json.encode(QueryBox { query: q }), .Look { nth: s.panel.asked, thread: "", tell })
+}
+
+/// Asks for a member's conversation with the host.
+priv fn ask_thread(mut s: State, member: str, tell: bool) {
+    send(mut s, "adminQuery", std.json.encode(QueryBox { query: AdminQuery { kind: "inboxConversation", text: .Some(member.clone()) } }), .Look { nth: s.panel.asked, thread: member.clone(), tell })
+}
+
+/// Asks for the page we're on again.
+pub fn State.look(mut s: State, tell: bool = false) {
+    let p: Pane = s.panel.at
+    let kind: str = match p { .Pictures => "media", .Reports => "reports", .Inbox => "inbox", .Members => "members", .Rooms => "rooms", .Gallery => "gallery", .Invites => "invites", .Server => "server", .Problems => "problems", .Audit => "audit" }
+    query(mut s, AdminQuery {
+        kind, text: if p is .Members { .Some(s.panel.text.trim().clone()) } else { .None }
+        resolved: if p is .Reports && s.panel.resolved { .Some(true) } else { .None }, limit: if p is .Problems | .Audit { .Some(NEWEST) } else { .None }
+    }, tell)
+}
+
+/// Goes to a page, and looks for `text` on it.
+pub fn State.turn_to(mut s: State, p: Pane, text: str = "", tell: bool = false) {
+    let waiting: AdminWaiting = s.panel.waiting.clone()
+    s.panel = Panel { can: s.panel.can, waiting, at: p, text: text.clone(), resolved: s.panel.resolved && p is .Reports, asked: s.panel.asked }
+    s.look(tell)
+}
+
+/// Opens one thing on it. What was said about the last one is over.
+pub fn State.pick(mut s: State, key: str, tell: bool = false) {
+    s.panel.key = key.clone()
+    s.panel.said = ""
+    s.panel.trouble = ""
+    s.panel.codes = []
+    s.panel.sure = .None
+    if s.panel.at is .Inbox { s.panel.thread = ""; s.panel.data.messages = .None; ask_thread(mut s, key, tell) }
+}
+
+/// Does it. The server writes down who did what.
+pub fn State.act(mut s: State, move a: AdminAction, tell: bool = false) {
+    s.panel.said = ""
+    s.panel.trouble = ""
+    s.panel.codes = []
+    s.panel.acting = true
+    send(mut s, "adminAction", std.json.encode(ActionBox { action: a }), .Deed { tell })
+}
+
+/// The action with what was filled in. What's wrong with that, or the action.
+pub fn Deed.filled(d: Deed, values: Vec<(Slot, str)>, password: str = "") -> (AdminAction, str) {
+    let a: AdminAction = d.act.clone()
+    for b in d.blanks {
+        let said: str = for (slot, v) in values { if slot == b.slot { break v.trim().clone() } } else { "" }
+        if said.len() == 0 { if b.must { return (a, "${b.label} is missing.") }; continue }
+        match b.slot {
+            .Reason => a.reason = .Some(said),
+            .Text => a.text = .Some(said),
+            .Welcome => a.welcome = .Some(said),
+            .Days | .Count | .Uses => {
+                let n: u64 = match whole(said) { .Some(n) => n, .None => return (a, "${b.label}: $said isn't a number.") }
+                if b.slot is .Days { a.days = .Some(n) } else if b.slot is .Count { a.count = .Some(n) } else { a.uses = .Some(n) }
+            },
+        }
+    }
+    if password.len() > 0 { a.password = .Some(password.clone()) }
+    (a, "")
+}
+
+// ── answers ─────────────────────────────────────────────────────────────────────────────────
+
+fn on_admin_data(mut s: State, move d: AdminData, why: Pending) {
+    let .Look { nth, thread, tell } = why else { return }
+    if thread.len() > 0 {
+        // Another one may have been opened since.
+        if !(s.panel.at is .Inbox) || thread != s.panel.key { return }
+        s.panel.data.messages = d.messages.clone()
+        s.panel.thread = thread.clone()
+    } else {
+        if nth != s.panel.asked { return }
+        s.panel.busy = false
+        let had: Option<Vec<HostMessage>> = s.panel.data.messages.clone()
+        s.panel.data = d
+        s.panel.data.messages = had
+        let all: Vec<Listed> = s.listed()
+        if !all.view_of().any(|l| l.key == s.panel.key) {
+            // In the terminal nothing would show that it's about someone else now.
+            let first: str = if s.sealing.loud || all.len() == 0 { "" } else { for l in all { if l.new { break l.key.clone() } } else { all[0].key.clone() } }
+            s.panel.key = first.clone()
+            if first.len() > 0 && s.panel.at is .Inbox { s.pick(first) }
+        }
+    }
+    if tell { if thread.len() > 0 { s.tell_picked() } else { s.tell_listed() } }
+}
+
+fn on_admin_done(mut s: State, d: AdminDone, why: Pending) {
+    let .Deed { tell } = why else { return }
+    s.panel.acting = false
+    s.panel.said = d.message.clone()
+    s.panel.codes = [if d.message.contains(c) { c.clone() } else if s.panel.at is .Invites { join_link(s.site(), c) } else { c.clone() } for c in d.codes ?? []]
+    if tell { s.note(d.message.clone()); for c in s.panel.codes { if !d.message.contains(c) { s.note(c.clone()) } } }
+    let (said, codes) = (s.panel.said.clone(), s.panel.codes.clone())
+    s.look()
+    if s.panel.at is .Inbox && s.panel.key.len() > 0 { let k: str = s.panel.key.clone(); s.pick(k) }
+    s.panel.said = said
+    s.panel.codes = codes
+}
+
+fn on_admin_fault(mut s: State, why: Pending, text: str) {
+    match why {
+        .Look { nth, tell, .. } => { if nth == s.panel.asked { s.panel.busy = false }; s.panel.trouble = text.clone(); if tell { s.note(text.clone()) } },
+        .Deed { tell } => { s.panel.acting = false; s.panel.trouble = text.clone(); if tell { s.note(text.clone()) } },
+        _ => (),
+    }
+}
+
+/// Something more waits for an operator.
+fn on_admin_waiting(mut s: State, w: AdminWaiting) {
+    let (was, here) = (s.panel.total(), s.panel.count(s.panel.at))
+    s.panel.waiting = w.clone()
+    if s.sealing.loud && s.panel.total() > was { note_in(mut s, 0, "Waiting for an operator: ${s.panel.waits()}. /admin shows them.") }
+    // A list that's open keeps up. `/admin`'s numbers stay as they were.
+    if !s.sealing.loud && !s.panel.busy && s.panel.count(s.panel.at) != here { s.look() }
+}
+
+/// A message came to the host, or an answer went.
+fn on_host_news(mut s: State) {
+    if !(s.panel.at is .Inbox) || s.panel.data.inbox is .None { return }
+    s.look()
+    if s.panel.key.len() > 0 { let k: str = s.panel.key.clone(); ask_thread(mut s, k, false) }
+}
+
+/// The host of the server's website.
+fn State.site(s: State) -> str {
+    let at: u64 = 0
+    for i in 0..s.sealing.place.len() { if s.sealing.place.byte(i) == ':' { at = i } }
+    s.sealing.place[0..at].clone()
+}
+
+fn join_link(site: str, code: str) -> str { if site.len() > 0 { "https://$site/join/$code" } else { code.clone() } }
+
+// ── what a page lists ───────────────────────────────────────────────────────────────────────
+
+priv fn media_kind(k: str) -> str { match k { "prop" => "Prop", "icon" => "Icon", _ => "Backdrop" } }
+priv fn standing_of(status: str) -> (str, Tone) { match status { "pending" | "waiting" => ("Waiting", .Warm), "rejected" => ("Turned down", .Bad), "removed" => ("Taken down", .Bad), "published" => ("Public", .Good), _ => ("Approved", .Good) } }
+
+priv fn problem_kind(k: str) -> str {
+    match k { "upload" => "Upload", "signup" => "Sign-up", "signin" => "Signing in", "recovery" => "Recovery code", "app" => "App", "error" => "Server error", _ => k.clone() }
+}
+priv fn reason_name(r: str) -> str { for (id, name) in REASONS { if id == r { return name.clone() } } else { r.clone() } }
+
+priv fn member_standing(m: AdminMember) -> (str, Tone) {
+    if m.banned { return ("Banned", .Bad) }
+    if m.until is .Some(_) { return ("Suspended", .Warm) }
+    if m.open_reports > 0 { return (count_of(m.open_reports, "open report"), .Bad) }
+    match m.status { "offline" => ("Offline", .Plain), "away" => ("Away", .Warm), "idle" => ("Idle", .Warm), _ => ("Online", .Good) }
+}
+
+priv fn bytes_of(n: u64) -> str { if n < 1000 { "$n bytes" } else if n < 1000000 { "${(n + 500) / 1000} KB" } else { "${n / 1000000}.${n % 1000000 / 100000} MB" } }
+
+/// What's on the page, without what doesn't match what they look for.
+pub fn State.listed(s: State) -> Vec<Listed> {
+    let d = s.panel.data
+    let out: Vec<Listed> = []
+    match s.panel.at {
+        .Reports => for r in d.reports ?? [] {
+            out.push(Listed { key: "${r.id}", title: "${reason_name(r.reason)}: ${r.name}", under: "by ${r.by}, ${ago(r.at, s.now)}", mark: if r.open { "" } else { "Resolved" }, tone: if r.open { .Plain } else { .Good }, new: r.open })
+        },
+        .Inbox => for t in d.inbox ?? [] { out.push(Listed { key: "${t.number}", title: t.name.clone(), under: one_line(t.last.text), mark: if t.unanswered { "Waiting" } else { "" }, tone: .Warm, face: t.avatar.clone(), new: t.unanswered }) },
+        .Members => for m in d.members ?? [] { let (mark, tone) = member_standing(m); out.push(Listed { key: "${m.number}", title: m.name.clone(), under: "#${m.number}${if m.operator { ", operator" } else { "" }}", mark, tone, face: m.avatar.clone() }) },
+        .Rooms => {
+            if d.rooms is .Some(_) { out.push(Listed { key: "*", title: "Topic categories", under: "${(d.categories ?? []).len()} of them" }) }
+            for r in d.rooms ?? [] {
+                let (mark, tone): (str, Tone) = if r.open_reports > 0 { (count_of(r.open_reports, "open report"), .Bad) } else if r.hidden { ("Hidden", .Warm) } else if r.pinned { ("Pinned", .Good) } else { ("", .Plain) }
+                out.push(Listed { key: r.name.clone(), title: r.name.clone(), under: "${r.owner}, ${r.category}${if r.count > 0 { ", ${r.count} in it" } else { "" }}", mark, tone })
+            }
+        },
+        .Pictures => {
+            for e in d.elsewhere ?? [] { if e.pictures > 0 { out.push(Listed { key: "@${e.app}", title: "${count_of(e.pictures, "picture")} on ${e.name}", under: "Reviewed there", mark: "Waiting", tone: .Warm, new: true }) } }
+            for m in d.media ?? [] { let (mark, tone) = standing_of(m.info.status); out.push(Listed { key: m.info.id.clone(), title: m.owner.clone(), under: "${media_kind(m.info.kind)}, ${ago(m.at, s.now)}", mark, tone, new: m.info.status == "pending" }) }
+        },
+        .Gallery => for g in d.gallery ?? [] {
+            let (mark, tone): (str, Tone) = if g.reports > 0 && g.item.status == "published" { ("Reported", .Bad) } else { standing_of(g.item.status) }
+            out.push(Listed { key: g.item.share.clone(), title: g.item.name.clone(), under: "${share_kind(g.item.kind)} by ${g.item.sharer}", mark, tone, new: g.item.status == "waiting" })
+        },
+        .Invites => {
+            if d.invites is .Some(_) { out.push(Listed { key: "*", title: "New invites", under: "Make codes to give out" }) }
+            for i in d.invites ?? [] { out.push(Listed { key: i.code.clone(), title: i.code.clone(), under: "${i.uses} of ${i.most} used${if i.note.len() > 0 { ", ${i.note}" } else { "" }}", mark: capital(i.status), tone: if i.status == "available" { .Good } else { .Plain } }) }
+        },
+        .Server => if d.server is .Some(v) { out = server_list(v, s.now) },
+        .Problems => for p in d.problems ?? [] { out.push(Listed { key: "${p.id}", title: one_line(p.text), under: "${problem_kind(p.kind)}${if p.member is .Some(m) { ", $m" } else { "" }}, ${ago(p.at, s.now)}" }) },
+        .Audit => { let all: Vec<AdminAudit> = d.audit ?? []; for n in 0..all.len() { let e = all[n]; out.push(Listed { key: "$n", title: "${e.action}${if e.target is .Some(t) { " #$t" } else { "" }}", under: "${actor(e.actor)}, ${ago(e.at, s.now)}" }) } },
+    }
+    let want: str = std.text.lower(s.panel.text.trim())
+    if want.len() == 0 || s.panel.at is .Members { out } else { [l.clone() for l in out if std.text.lower("${l.title} ${l.under} ${l.mark}").contains(want)] }
+}
+
+priv fn one_line(t: str) -> str { t.replace("\n", " ") }
+priv fn capital(t: str) -> str { if t.len() == 0 { "" } else { "${std.text.upper(t[0..1])}${t[1..]}" } }
+priv fn actor(a: str) -> str { if a == "cli" { "Command line" } else { a.clone() } }
+priv fn share_kind(k: str) -> str { if k == "skin" { "Skin" } else { "Sound pack" } }
+priv fn approval(mode: str, days: Option<u64>) -> str {
+    match mode { "on" => "Everyone's wait for an operator", "reported" => if days is .Some(n) && n > 0 { "New members' (first $n days) and reported members' wait" } else if days == .Some(0) { "Reported members' wait" } else { "New members' and reported members' wait" }, _ => "Nobody's wait" }
+}
+
+priv fn server_list(v: AdminServer, _now: u64) -> Vec<Listed> {
+    let out: Vec<Listed> = [
+        Listed { key: "glance", title: "At a glance", under: "${v.stats.online} online, ${v.stats.accounts} members" },
+        Listed { key: "motd", title: "Welcome message", under: one_line(v.motd) },
+        Listed { key: "announce", title: "Announcement", under: "To everyone online" },
+    ]
+    if v.approval is .Some(on) { out.push(Listed { key: "media", title: "Uploaded pictures", under: approval(v.approves ?? (if on { "on" } else { "off" }), v.new_days) }) }
+    if v.gallery is .Some(m) { out.push(Listed { key: "gallery", title: "Gallery shares", under: approval(m, v.new_days) }) }
+    if v.pictures is .Some(p) { out.push(Listed { key: "pictures", title: "Pictures in IMs", under: if p == "on" { "Members can send them" } else { "Turned off" } }) }
+    if v.rules is .Some(_) { out.push(Listed { key: "rules", title: "House rules", under: "${if v.custom == .Some(true) { "Your own" } else { "The built-in ones" }}, for ${v.age ?? 13} and older" }) }
+    if v.hello is .Some(h) { out.push(Listed { key: "hello", title: "Welcome IM", under: one_line(h) }) }
+    if v.apps is .Some(all) { let off: u64 = [a.id.clone() for a in all if !a.connected].len(); out.push(Listed { key: "apps", title: "Paired apps", under: count_of(all.len(), "app"), mark: if off > 0 { "$off not connected" } else { "" }, tone: .Bad }) }
+    if v.backups is .Some(all) { let bad: bool = all.view_of().any(|b| b.error is .Some(_)); out.push(Listed { key: "backups", title: "Backups", under: if all.len() == 0 { "None are reporting" } else { count_of(all.len(), "kind") }, mark: if bad { "Failing" } else { "" }, tone: .Bad }) }
+    out.push(Listed { key: "downloads", title: "Downloads", under: "App downloads, all time" })
+    if v.platforms is .Some(_) { out.push(Listed { key: "platforms", title: "Apps and systems", under: "The last 7 days" }) }
+    out.push(Listed { key: "visitors", title: "Website visitors", under: "By country" })
+    out
+}
+
+// ── what's known about one, and what to do about it ─────────────────────────────────────────
+
+priv fn tell_fact(mut f: Vec<Fact>, what: str, text: str, tone: Tone = .Plain) { f.push(Fact { what: what.clone(), text: text.clone(), tone }) }
+priv fn who(mut f: Vec<Fact>, what: str, name: str, number: u64) { f.push(Fact { what: what.clone(), text: "$name  #$number", member: "#$number" }) }
+
+/// The biggest first.
+priv fn tally(mut f: Vec<Fact>, all: Map<str, u64>, most: u64, country: bool = false) {
+    let rows: Vec<(str, u64)> = [(k.clone(), n) for (k, n) in all.entries()]
+    rows.sort_by { a, b => b.1.cmp(a.1) }
+    for i in 0..std.num.min(rows.len(), most) { let (k, n) = rows[i]; tell_fact(mut f, if country { if k == "unknown" { "Unknown" } else { country_name(k) } } else { k.clone() }, "$n") }
+    if rows.len() == 0 { tell_fact(mut f, "", "None yet") }
+}
+
+priv fn uptime(s: u64) -> str { if s >= 86400 { count_of(s / 86400, "day") } else if s >= 3600 { count_of(s / 3600, "hour") } else { count_of(s / 60, "minute") } }
+
+pub fn State.facts_of(s: State, key: str) -> Vec<Fact> {
+    let d = s.panel.data
+    let f: Vec<Fact> = []
+    let z: i64 = s.zone
+    match s.panel.at {
+        .Reports => for r in d.reports ?? [] {
+            if "${r.id}" != key { continue }
+            tell_fact(mut f, "Report ${r.id}", "${reason_name(r.reason)}, ${when(r.at, z)}")
+            who(mut f, "About", if same_name(r.name, r.was) || r.was.len() == 0 { r.name.clone() } else { "${r.name} (reported as ${r.was})" }, r.target)
+            if r.room is .Some(x) { tell_fact(mut f, "Room", "$x, reported as their room") }
+            if r.share is .Some(x) { tell_fact(mut f, "Shared", "$x, something they shared. It's under Gallery.") }
+            who(mut f, "From", r.by, r.reporter)
+            if r.others > 0 { tell_fact(mut f, "History", "${count_of(r.others, "other report")} about them", .Warm) }
+            if r.note.len() > 0 { tell_fact(mut f, "Note", r.note) }
+            if r.evidence.len() == 0 { tell_fact(mut f, "Messages", "None attached") }
+            for e in r.evidence {
+                let proved: str = match e.verified { .Some(true) => "  ✓ verified", .Some(false) => "  (its proof didn't check out)", .None => "" }
+                tell_fact(mut f, if e.at is .Some(t) { hhmm(t, z) } else { "" }, "${e.from}: ${e.text}$proved", if e.verified == .Some(false) { .Warm } else { .Plain })
+                if e.picture is .Some(u) {
+                    if u.starts_with("http") { f.push(Fact { what: "", text: "Open the reported picture", link: u.clone() }) }
+                    else { tell_fact(mut f, "", "The picture is kept on the server: pictures/reported/${u.replace("reported-", "")} in its data folder") }
+                }
+            }
+            if r.evidence.len() > 0 { tell_fact(mut f, "", "✓ verified is for lines from encrypted IMs that are proven to be what was sent. The others are as the reporter's app shows them.") }
+            if !r.open { tell_fact(mut f, "Resolved", "${r.resolution ?? ""}${if r.done_at is .Some(t) { ", ${when(t, z)}" } else { "" }}${if r.why is .Some(w) && w.len() > 0 { ": $w" } else { "" }}", .Good) }
+        },
+        .Inbox => {
+            for t in d.inbox ?? [] { if "${t.number}" == key { who(mut f, "From", t.name, t.number) } }
+            if s.panel.thread == key {
+                let all: Vec<HostMessage> = d.messages ?? []
+                // In the window the newest are on top, where it opens.
+                for n in 0..all.len() {
+                    let m = all[if s.sealing.loud { n } else { all.len() - 1 - n }]
+                    let by: str = if m.theirs { "" } else if m.by is .Some(b) { if same_name(b, s.me) { "You: " } else { "$b: " } } else { "Sent automatically: " }
+                    tell_fact(mut f, when(m.at, z), "$by${m.text}", if m.theirs { .Plain } else { .Good })
+                }
+            }
+        },
+        .Members => for m in d.members ?? [] {
+            if "${m.number}" != key { continue }
+            let (mark, tone) = member_standing(m)
+            tell_fact(mut f, "${m.name}  #${m.number}", "$mark${if m.invisible == .Some(true) { " (appearing offline)" } else { "" }}${if m.operator { ", operator" } else { "" }}", tone)
+            tell_fact(mut f, "Member since", when(m.since, z))
+            tell_fact(mut f, "Last seen", if m.status != "offline" { "Now" } else if m.seen is .Some(t) { when(t, z) } else { "Never recorded" })
+            if m.country is .Some(c) { tell_fact(mut f, "Country", country_name(c)) }
+            tell_fact(mut f, "Signed up with", if m.invite is .Some(c) { "$c${if m.invited_by is .Some(b) { " (from $b)" } else { "" }}" } else { "No invite" })
+            if m.invites is .Some(n) { tell_fact(mut f, "Invites", "$n made this month${if m.allowance is .Some(a) { ", of $a (an allowance of their own)" } else { "" }}") }
+            if m.invited is .Some(all) && all.len() > 0 { tell_fact(mut f, "Invited", std.text.join(all, ", ")) }
+            if m.devices is .Some(n) { tell_fact(mut f, "Notifications", if n == 0 { "Not turned on anywhere" } else { "On for ${count_of(n, "device")}" }) }
+            if m.warning is .Some(w) && w > 0 { tell_fact(mut f, "Warning level", "$w%", .Warm) }
+            tell_fact(mut f, "White Pages", if m.listed { "Listed" } else { "Unlisted" })
+            tell_fact(mut f, "Reports", "${m.reports} about them (${m.open_reports} open), ${m.filed} filed", if m.open_reports > 0 { .Bad } else { .Plain })
+            if m.banned || m.until is .Some(_) { tell_fact(mut f, if m.banned { "Banned" } else { "Suspended" }, "${if m.until is .Some(t) { "Until ${when(t, z)}. " } else { "" }}${m.why ?? ""}".trim().clone(), .Bad) }
+            if m.former.len() > 0 { tell_fact(mut f, "Formerly", std.text.join(["${o.name} (until ${date_of(o.until, z)})" for o in m.former], ", ")) }
+        },
+        .Rooms => {
+            if key == "*" { if s.sealing.loud { for c in d.categories ?? [] { tell_fact(mut f, "", c) } }; tell_fact(mut f, "", "Rooms in one you take away show under Member Rooms until it's back or they're moved."); return f }
+            for r in d.rooms ?? [] {
+                if r.name != key { continue }
+                tell_fact(mut f, "Category", r.category)
+                if r.topic.len() > 0 { tell_fact(mut f, "Topic", r.topic) }
+                who(mut f, "Owner", r.owner, r.number)
+                tell_fact(mut f, "Made", when(r.at, z))
+                tell_fact(mut f, "Now", "${r.count} ${if r.count == 1 { "person" } else { "people" }} in it${if r.locked { ", locked" } else { "" }}${if r.hidden { ", hidden from the directory" } else { "" }}${if r.pinned { ", pinned to the top" } else { "" }}")
+                if r.reports > 0 { tell_fact(mut f, "Reports", "${r.reports}, ${r.open_reports} open", if r.open_reports > 0 { .Bad } else { .Plain }) }
+            }
+        },
+        .Pictures => {
+            for e in d.elsewhere ?? [] { if "@${e.app}" == key { tell_fact(mut f, e.name, "${count_of(e.pictures, "picture")} waiting", .Warm); if e.url is .Some(u) { f.push(Fact { what: "", text: "Review on ${e.name}", link: u.clone(), app: e.app.clone() }) } } }
+            for m in d.media ?? [] {
+                if m.info.id != key { continue }
+                let (mark, tone) = standing_of(m.info.status)
+                tell_fact(mut f, media_kind(m.info.kind), mark, tone)
+                who(mut f, "From", m.owner, m.number)
+                tell_fact(mut f, "Uploaded", when(m.at, z))
+                tell_fact(mut f, "Size", "${m.info.width} by ${m.info.height}, ${bytes_of(m.info.bytes)}")
+                if m.info.kind == "prop" { tell_fact(mut f, "Name", "${m.name ?? ""} ${m.emoji ?? ""}".trim().clone()); tell_fact(mut f, "Who has it", if m.starter == .Some(true) { "Everyone: it's in the starter box" } else { count_of(m.holders ?? 0, "member") }) }
+                else if m.info.kind != "icon" { tell_fact(mut f, "Used by", if m.rooms.len() > 0 { std.text.join(m.rooms, ", ") } else { "No room" }) }
+                if s.sealing.loud && m.info.url is .Some(u) { f.push(Fact { what: "See it at", text: u.clone(), link: u.clone() }) }
+            }
+        },
+        .Gallery => for g in d.gallery ?? [] {
+            if g.item.share != key { continue }
+            let (mark, tone) = standing_of(g.item.status)
+            tell_fact(mut f, share_kind(g.item.kind), "${g.item.name}, $mark", tone)
+            who(mut f, "Shared by", g.item.sharer, g.number)
+            if g.item.author is .Some(x) { tell_fact(mut f, "Made by", "$x, as it says") }
+            tell_fact(mut f, "Size", bytes_of(g.item.bytes))
+            tell_fact(mut f, "Who got it", count_of(g.item.gets, "member"))
+            if g.reports > 0 { tell_fact(mut f, "Reports", "${g.reports} open, under Reports", .Bad) }
+            if g.item.reason is .Some(w) && w.len() > 0 { tell_fact(mut f, "Why", w) }
+            if g.by is .Some(b) { tell_fact(mut f, "Decided by", b) }
+            if s.sealing.loud && g.preview is .Some(u) { f.push(Fact { what: "See it at", text: u.clone(), link: u.clone() }) }
+            if g.item.status == "published" && s.site().len() > 0 { f.push(Fact { what: "", text: "Its page in the gallery", link: "https://${s.site()}/gallery/${g.item.share}" }) }
+        },
+        .Invites => {
+            if key == "*" { tell_fact(mut f, "", "Each code lets as many people sign up as it has uses. Only operators see the note; the welcome message is on the invite's page."); return f }
+            for i in d.invites ?? [] {
+                if i.code != key { continue }
+                tell_fact(mut f, i.code, capital(i.status), if i.status == "available" { .Good } else { .Plain })
+                f.push(Fact { what: "Link", text: join_link(s.site(), i.code), link: join_link(s.site(), i.code) })
+                tell_fact(mut f, "Used", "${i.uses} of ${i.most}${if i.used_by.len() > 0 { ": ${std.text.join(i.used_by, ", ")}" } else { "" }}")
+                tell_fact(mut f, "Good until", if i.until is .Some(t) { when(t, z) } else { "Taken back" })
+                if i.note.len() > 0 { tell_fact(mut f, "Note", i.note) }
+                if i.welcome is .Some(w) { tell_fact(mut f, "Welcome", w) }
+                tell_fact(mut f, "Made", "${when(i.made_at, z)}${if i.by is .Some(b) { ", by $b" } else { "" }}")
+            }
+        },
+        .Server => if d.server is .Some(v) { server_facts(s, v, key, mut f) },
+        .Problems => for p in d.problems ?? [] {
+            if "${p.id}" != key { continue }
+            tell_fact(mut f, "What", problem_kind(p.kind))
+            tell_fact(mut f, "When", when(p.at, z))
+            if p.number is .Some(n) { who(mut f, "Who", p.member ?? "", n) } else if p.member is .Some(m) { tell_fact(mut f, "Who", m) }
+            tell_fact(mut f, "Details", p.text)
+        },
+        .Audit => { let all: Vec<AdminAudit> = d.audit ?? []; for n in 0..all.len() {
+            if "$n" != key { continue }
+            let e = all[n]
+            tell_fact(mut f, "What", e.action)
+            tell_fact(mut f, "When", when(e.at, z))
+            if e.actor.starts_with("#") { f.push(Fact { what: "Who", text: e.actor.clone(), member: e.actor.clone() }) } else { tell_fact(mut f, "Who", actor(e.actor)) }
+            if e.target is .Some(t) { f.push(Fact { what: "To", text: "#$t", member: "#$t" }) }
+            if e.detail.len() > 0 { tell_fact(mut f, "Details", e.detail) }
+        } },
+    }
+    f
+}
+
+priv fn server_facts(s: State, v: AdminServer, key: str, mut f: Vec<Fact>) {
+    match key {
+        "glance" => {
+            tell_fact(mut f, "Online", "${v.stats.online} (${v.stats.away} away), ${v.stats.peak} at most")
+            tell_fact(mut f, "In rooms", "${v.stats.chatting}, in ${count_of(v.stats.rooms, "room")}")
+            tell_fact(mut f, "Members", "${v.stats.accounts}")
+            tell_fact(mut f, "Open reports", "${v.reports}", if v.reports > 0 { .Bad } else { .Plain })
+            tell_fact(mut f, "Pictures waiting", "${v.waiting ?? 0}", if (v.waiting ?? 0) > 0 { .Warm } else { .Plain })
+            tell_fact(mut f, "Kept out", "${v.banned} banned, ${v.suspended} suspended")
+            tell_fact(mut f, "Server", "${v.stats.server}, up ${uptime(v.stats.uptime)}")
+            tell_fact(mut f, "Sign-ups", if v.stats.invite_only == .Some(true) { "With an invite" } else { "Open to anyone" })
+            tell_fact(mut f, "Operators", std.text.join(v.operators, ", "))
+        },
+        "motd" => tell_fact(mut f, "Shown at every sign-on", v.motd),
+        "announce" => tell_fact(mut f, "", "The ${count_of(v.stats.online, "person").replace("persons", "people")} online now see it right away."),
+        "media" => { tell_fact(mut f, "Now", approval(v.approves ?? (if v.approval == .Some(true) { "on" } else { "off" }), v.new_days)); tell_fact(mut f, "", "Until one is approved, only whoever uploaded it sees it. ${v.waiting ?? 0} wait now.") },
+        "gallery" => tell_fact(mut f, "Now", approval(v.gallery ?? "off", v.new_days)),
+        "pictures" => tell_fact(mut f, "Now", if v.pictures == .Some("on") { "Members can send each other pictures" } else { "Turned off" }),
+        "rules" => { tell_fact(mut f, "Minimum age", "${v.age ?? 13}"); tell_fact(mut f, if v.custom == .Some(true) { "Your own rules" } else { "The built-in rules" }, v.rules ?? "") },
+        "hello" => { tell_fact(mut f, "Newcomers get", v.hello ?? ""); tell_fact(mut f, "", "{name}, {number}, {rules} and {apps} are filled in for each of them.") },
+        "apps" => for a in v.apps ?? [] {
+            let at: str = if a.since is .Some(t) { ago(t, s.now) } else { "" }
+            tell_fact(mut f, a.name, if !a.key { "No service key: set PALSCAPE_APP_KEY_${std.text.upper(a.id)}" } else if a.connected { "Connected $at".trim().clone() } else if at.len() > 0 { "Not connected since $at" } else { "Not connected since the server started" }, if a.connected { .Good } else { .Bad })
+        },
+        "backups" => {
+            for b in v.backups ?? [] { tell_fact(mut f, match b.kind { "litestream" => "Database stream", "restic" => "Hourly snapshots", _ => b.kind.clone() }, "${if b.good is .Some(t) { "Last good ${ago(t, s.now)}" } else { "Never worked yet" }}${if b.error is .Some(e) { ". $e" } else { "" }}", if b.error is .Some(_) { .Bad } else { .Good }) }
+            if (v.backups ?? []).len() == 0 { tell_fact(mut f, "", "No backups are reporting. See Backups in DEPLOY.md to set them up.", .Warm) }
+        },
+        "downloads" => {
+            if v.offered is .Some(now) { for (k, x) in now.entries() { tell_fact(mut f, "$k, on the website", x, if v.stats.server.contains(x) { .Good } else { .Warm }) } }
+            tally(mut f, v.downloads, 20)
+        },
+        "platforms" => { for u in v.platforms ?? [] { tell_fact(mut f, "${u.client} on ${if u.platform == "unknown" { "an unknown system" } else { u.platform.clone() }}", "${u.count}") }; tell_fact(mut f, "", "Each member counts once a day for each app and system they use.") },
+        "visitors" => tally(mut f, v.countries, 20, true),
+        _ => (),
+    }
+}
+
+priv fn deed(word: str, label: str, act: AdminAction, blanks: Vec<Blank> = [], sure: str = "", red: bool = false) -> Deed { Deed { word: word.clone(), label: label.clone(), act: act.clone(), blanks: [b.clone() for b in blanks], sure: sure.clone(), red } }
+
+priv fn upon(kind: str, target: str) -> AdminAction { AdminAction { kind: kind.clone(), target: .Some(target.clone()) } }
+priv fn toward(m: AdminMember, kind: str) -> AdminAction { upon(kind, "${m.number}") }
+priv fn saying(kind: str, text: str) -> AdminAction { AdminAction { kind: kind.clone(), text: .Some(text.clone()) } }
+
+/// What an operator can do about it.
+pub fn State.deeds_of(s: State, key: str) -> Vec<Deed> {
+    let d = s.panel.data
+    let out: Vec<Deed> = []
+    match s.panel.at {
+        .Reports => for r in d.reports ?? [] {
+            if "${r.id}" != key || !r.open { continue }
+            let to = AdminAction { kind: "resolveReport", report: .Some(r.id) }
+            let note: Blank = reason("Note for the record")
+            out.push(deed("dismiss", "Dismiss", AdminAction { resolution: .Some("dismiss"), ..to.clone() }, [note.clone()]))
+            out.push(deed("warn", "Warn", AdminAction { resolution: .Some("warn"), ..to.clone() }, [blank_slot(.Text, "Warning they'll see"), note]))
+            out.push(deed("kick", "Sign Off", AdminAction { resolution: .Some("kick"), ..to.clone() }, [reason()], "Sign ${r.name} off? They can sign on again."))
+            out.push(deed("suspend", "Suspend", AdminAction { resolution: .Some("suspend"), ..to.clone() }, [blank_slot(.Days, "Days", "7", true), reason()], "Keep ${r.name} out for some days?", true))
+            out.push(deed("ban", "Ban", AdminAction { resolution: .Some("ban"), ..to }, [reason()], "Ban ${r.name}? They're signed off now and can't sign on again until you lift it.", true))
+        },
+        .Inbox => if key.len() > 0 { out.push(deed("reply", "Reply", AdminAction { kind: "hostReply", target: .Some(key.clone()) }, [blank_slot(.Text, "Your answer, as the host", "", true, true)])) },
+        .Members => for m in d.members ?? [] {
+            if "${m.number}" != key { continue }
+            if m.number != s.number {
+                out.push(deed("notice", "Send Notice", toward(m, "notice"), [blank_slot(.Text, "Message from the operators", "", true, true)], if m.status == "offline" { "${m.name} sees it at their next sign-on." } else { "${m.name} sees it right away." }))
+                if m.status != "offline" { out.push(deed("kick", "Sign Off", toward(m, "kick"), [reason()], "Sign ${m.name} off? They can sign on again.")) }
+                if m.banned || m.until is .Some(_) { out.push(deed("unban", if m.banned { "Lift Ban" } else { "Lift Suspension" }, toward(m, "unban"), [], "Let ${m.name} back in?")) }
+                else {
+                    out.push(deed("suspend", "Suspend", toward(m, "suspend"), [blank_slot(.Days, "Days", "7", true), reason()], "Keep ${m.name} out for some days?", true))
+                    out.push(deed("ban", "Ban", toward(m, "ban"), [reason()], "Ban ${m.name}? They're signed off now and can't sign on again until you lift it.", true))
+                }
+            }
+            out.push(deed("rename", "Rename", toward(m, "rename"), [blank_slot(.Text, "New screen name", m.name, true)], "For offensive names. Their buddies are told, and the old name is held for a while."))
+            out.push(deed("reset", "Reset Password", toward(m, "resetPassword"), [], "Give ${m.name} a temporary password? Their old one stops working. You see the new one here, to pass along.", true))
+            if (m.warning ?? 0) > 0 { out.push(deed("clear", "Clear Warning", toward(m, "clearWarning"))) }
+            if (m.devices ?? 0) > 0 { out.push(deed("test", "Test Notification", toward(m, "testNotification"))) }
+            if m.invites is .Some(_) {
+                out.push(deed("allow", "Invites a Month", toward(m, "setInviteAllowance"), [blank_slot(.Count, "Invites a month", "${m.allowance ?? 5}", true)]))
+                if m.allowance is .Some(_) { out.push(deed("usual", "Usual Invites", toward(m, "setInviteAllowance"))) }
+            }
+        },
+        .Rooms => {
+            if key == "*" { out.push(deed("save", "Change", AdminAction { kind: "setCategories" }, [blank_slot(.Text, "One on each line, in order", std.text.join(d.categories ?? [], "\n"), true, true)])); return out }
+            for r in d.rooms ?? [] {
+                if r.name != key { continue }
+                out.push(if r.hidden { deed("show", "Show in Directory", upon("showRoom", r.name)) } else { deed("hide", "Hide from Directory", upon("hideRoom", r.name)) })
+                out.push(if r.pinned { deed("unpin", "Unpin", upon("unpinRoom", r.name)) } else { deed("pin", "Pin to Top", upon("pinRoom", r.name)) })
+                out.push(deed("move", "Move", upon("moveRoom", r.name), [blank_slot(.Text, "Category", r.category, true)], "Member Rooms${if (d.categories ?? []).len() > 0 { ", ${std.text.join(d.categories ?? [], ", ")}" } else { "" }}"))
+                out.push(deed("give", "Hand Over", upon("transferRoom", r.name), [blank_slot(.Text, "New owner (name or #)", "", true)], "${r.owner} isn't its owner any more."))
+                out.push(deed("delete", "Delete Room", upon("deleteRoom", r.name), [reason("Reason (people in it see it)")], "Delete ${r.name}? Everyone in it is shown out, and ${r.owner} can't undo it.", true))
+            }
+        },
+        .Pictures => for m in d.media ?? [] {
+            if m.info.id != key { continue }
+            if m.info.status == "pending" { out.push(deed("approve", "Approve", saying("approveMedia", m.info.id))) }
+            if m.info.status != "rejected" { out.push(deed("reject", "Turn Down", saying("rejectMedia", m.info.id), [reason("Reason (${m.owner} sees it)")], "Turn it down and remove it everywhere?", true)) }
+            if m.info.kind == "prop" && m.info.status == "approved" { out.push(if m.starter == .Some(true) { deed("unstarter", "Take Out of Starter Box", saying("removeStarterProp", m.info.id)) } else { deed("starter", "Add to Starter Box", saying("addStarterProp", m.info.id)) }) }
+        },
+        .Gallery => for g in d.gallery ?? [] {
+            if g.item.share != key { continue }
+            let why: Blank = reason("Reason (${g.item.sharer} sees it)")
+            if g.item.status == "waiting" { out.push(deed("approve", "Approve", upon("approveShare", g.item.share))); out.push(deed("reject", "Turn Down", upon("rejectShare", g.item.share), [why.clone()], "Turn down ${g.item.name}?", true)) }
+            if g.item.status == "published" { out.push(deed("takedown", "Take Down", upon("takeDownShare", g.item.share), [why], "Take ${g.item.name} out of the gallery and everyone's locker? It can't be shared again.", true)) }
+        },
+        .Invites => {
+            if key == "*" {
+                out.push(deed("new", "Make Invites", AdminAction { kind: "createInvites" }, [blank_slot(.Count, "How many codes", "1", true), blank_slot(.Uses, "Uses each", "1", true), blank_slot(.Days, "Days they last (empty for no end)"), blank_slot(.Text, "Note for operators"), blank_slot(.Welcome, "Welcome message on the page")]))
+                return out
+            }
+            for i in d.invites ?? [] { if i.code == key && i.status == "available" { out.push(deed("revoke", "Revoke", AdminAction { kind: "revokeInvite", text: .Some(i.code.clone()) }, [], "Take ${i.code} back? Its link stops working.", true)) } }
+        },
+        .Server => if d.server is .Some(v) { out = server_deeds(v, key) },
+        .Problems | .Audit => (),
+    }
+    out
+}
+
+priv fn server_deeds(v: AdminServer, key: str) -> Vec<Deed> {
+    match key {
+        "motd" => [deed("save", "Change", AdminAction { kind: "setMotd" }, [blank_slot(.Text, "Shown at every sign-on", v.motd, true, true)])],
+        "announce" => [deed("announce", "Announce", AdminAction { kind: "announce" }, [blank_slot(.Text, "What everyone online sees", "", true, true)], "Send it to everyone online?")],
+        "media" | "gallery" => {
+            let kind: str = if key == "media" { "mediaApproval" } else { "galleryApproval" }
+            let now: str = if key == "gallery" { v.gallery ?? "off" } else { v.approves ?? (if v.approval == .Some(true) { "on" } else { "off" }) }
+            let out: Vec<Deed> = []
+            if now != "on" { out.push(deed("everyone", "Everyone's Wait", saying(kind, "on"), [], "Make everyone's wait for an operator?")) }
+            if key == "media" && v.new_days is .Some(n) { out.push(deed("new", "Only New Members' Wait", saying(kind, "reported"), [blank_slot(.Days, "Days a member is new (0, 3, 7, 14 or 30)", "$n", true)], "Members who've been reported wait too.")) }
+            else if now != "reported" && (key == "gallery" || v.approves is .Some(_)) { out.push(deed("new", "Only New Members' Wait", saying(kind, "reported"), [], "Members who've been reported wait too.")) }
+            if now != "off" { out.push(deed("nobody", "Nobody's Wait", saying(kind, "off"), [], "Show everything as soon as it's there, unchecked?", true)) }
+            out
+        },
+        "pictures" => [if v.pictures == .Some("on") { deed("off", "Turn Off", saying("chatPictures", "off"), [], "Turn off pictures in IMs? Those already sent can be seen until they expire.", true) } else { deed("on", "Turn On", saying("chatPictures", "on"), [], "Let members send each other pictures in IMs?") }],
+        "rules" => {
+            let out: Vec<Deed> = [
+                deed("save", "Change the Rules", AdminAction { kind: "setRules" }, [blank_slot(.Text, "Blank lines make paragraphs, and lines starting with - a list", v.rules ?? "", true, true)]),
+                deed("age", "Minimum Age", AdminAction { kind: "setMinimumAge" }, [blank_slot(.Text, "Minimum age (13, 16, 18 or 21)", "${v.age ?? 13}", true)]),
+            ]
+            if v.custom == .Some(true) { out.push(deed("usual", "Use the Built-In Rules", saying("setRules", ""), [], "Go back to the built-in rules? Yours are gone then.", true)) }
+            out
+        },
+        "hello" => [
+            deed("save", "Change", AdminAction { kind: "setHostWelcome" }, [blank_slot(.Text, "The IM newcomers get", v.hello ?? "", true, true)]),
+            deed("usual", "Use the Built-In One", saying("setHostWelcome", ""), [], "Go back to the built-in welcome? Yours is gone then.", true),
+        ],
+        _ => [],
+    }
+}
+
+// ── /admin ──────────────────────────────────────────────────────────────────────────────────
+
+/// How many lines of a page `/admin` shows.
+priv const MOST_LISTED: u64 = 30
+
+fn State.tell_listed(mut s: State) {
+    let all: Vec<Listed> = s.listed()
+    let name: str = pane_name(s.panel.at)
+    if all.len() == 0 { s.note(if s.panel.at is .Reports { "No ${if s.panel.resolved { "" } else { "open " }}reports. /admin reports all shows those that are dealt with." } else { "$name: nothing${if s.panel.text.len() > 0 { " like ${s.panel.text}" } else { "" }}." }); return }
+    s.note("$name${if s.panel.text.len() > 0 { ", ${s.panel.text}" } else { "" }}:")
+    s.panel.told = [l.key.clone() for l in all]
+    for i in 0..std.num.min(all.len(), MOST_LISTED) { let l = all[i]; s.note("${i + 1}. ${l.title}${if l.mark.len() > 0 { " [${l.mark}]" } else { "" }}${if l.under.len() > 0 { "  ${l.under}" } else { "" }}") }
+    s.note("${if all.len() > MOST_LISTED { "And ${all.len() - MOST_LISTED} more: add what to look for. " } else { "" }}/admin and a number opens one.")
+}
+
+fn State.tell_picked(mut s: State) {
+    let key: str = s.panel.key.clone()
+    for f in s.facts_of(key) { s.note("${if f.what.len() > 0 { "${f.what}: " } else { "" }}${f.text}${if f.link.len() > 0 && f.link != f.text { ": ${f.link}" } else { "" }}") }
+    if s.facts_of(key).len() == 0 { s.note("That one is gone. /admin ${std.text.lower(pane_name(s.panel.at))} lists what's there now.") }
+    let all: Vec<Deed> = s.deeds_of(key)
+    if all.len() == 0 { return }
+    s.note("You can: ${std.text.join(["/admin ${d.word}${std.text.join([if b.must { " ${slot_word(b.slot)}" } else { " [${slot_word(b.slot)}]" } for b in d.blanks], "")}" for d in all], ", ")}")
+}
+
+priv fn slot_word(s: Slot) -> str { match s { .Reason => "REASON", .Text => "TEXT", .Days => "DAYS", .Count => "HOW MANY", .Uses => "USES", .Welcome => "WELCOME" } }
+
+/// What's typed after a word, as what it asks for: numbers first, and the rest is the first that takes words, where
+/// \n starts a new line.
+fn Deed.typed(d: Deed, rest: str) -> Vec<(Slot, str)> {
+    let out: Vec<(Slot, str)> = []
+    let left: str = rest.trim().replace("\\n", "\n")
+    let words: bool = false
+    for b in d.blanks {
+        if b.slot is .Days | .Count | .Uses {
+            let (first, more) = split_word(left)
+            if first.len() > 0 && whole(first) is .Some(_) { out.push((b.slot, first)); left = more } else { out.push((b.slot, b.value.clone())) }
+        } else if !words { words = true; out.push((b.slot, left.clone())) }
+    }
+    out
+}
+
+/// Takes the password it was waiting for.
+pub fn State.pay(mut s: State, password: str) { if std.mem.take(mut s.panel.owed) is .Some(a) { s.act(AdminAction { password: .Some(password.clone()), ..a }, true) } }
+
+/// `/admin`. False when `word` isn't that.
+fn admin_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/admin" { return false }
+    if !s.panel.can { s.note("That's for this server's operators."); return true }
+    let (first, more) = split_word(rest.trim())
+    let what: str = std.text.lower(first)
+    if what.len() == 0 {
+        s.note(if s.panel.total() > 0 { "Waiting: ${s.panel.waits()}." } else { "Nothing is waiting." })
+        s.note("/admin and one of ${std.text.join([w.clone() for (_, w, _) in PANES], ", ")} lists them, and so does /admin members NAME. Then /admin and a number opens one.")
+        return true
+    }
+    for (p, w, _) in PANES { if w == what {
+        let all: bool = p is .Reports && std.text.lower(more) == "all"
+        s.panel.resolved = all
+        s.turn_to(p, if all { "" } else { more }, true)
+        return true
+    } }
+    if what == "yes" { if std.mem.take(mut s.panel.sure) is .Some(a) { s.act(a, true) } else { s.note("There's nothing to say yes to.") }; return true }
+    s.panel.sure = .None
+    if whole(what) is .Some(n) {
+        if n == 0 || n > s.panel.told.len() { s.note("There's no $n in that list. /admin ${std.text.lower(pane_name(s.panel.at))} shows it again."); return true }
+        let key: str = s.panel.told[n - 1].clone()
+        s.pick(key, true)
+        if !(s.panel.at is .Inbox) { s.tell_picked() }
+        return true
+    }
+    let key: str = s.panel.key.clone()
+    for d in s.deeds_of(key) {
+        if d.word != what { continue }
+        let (a, wrong) = d.filled(d.typed(more))
+        if wrong.len() > 0 { s.note(wrong); return true }
+        if a.guarded() { s.note(d.sure.clone()); s.panel.owed = .Some(a); s.wants = .Some(Secret.Deed) }
+        else if d.sure.len() > 0 { s.panel.sure = .Some(a); s.note("${d.sure} /admin yes does it.") }
+        else { s.act(a, true) }
+        return true
+    }
+    s.note("/admin $what isn't something to do here. /admin lists what there is.")
+    true
+}

@@ -63,3 +63,21 @@ test "turning codes on shows the key once and asks for a code until one is right
     a.attend()
     assert a.asking is .None && !a.keyed
 }
+
+test "a ban asks for the password, and Escape leaves it" {
+    let a = guarded()?
+    a.s.apply(pal.decode("{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"admin\",\"twoFactor\"]}}")?)
+    a.s.outbox.clear()
+    types(mut a, "/admin members")
+    let id: u64 = a.s.next_id - 1
+    a.s.apply(pal.decode("{\"re\":$id,\"adminData\":{\"data\":{\"members\":[{\"number\":10005,\"name\":\"bob\",\"status\":\"offline\",\"memberSince\":1}]}}}")?)
+    types(mut a, "/admin 1")
+    a.s.outbox.clear()
+    types(mut a, "/admin ban spam")
+    assert (a.asking ?? Asking { need: .New }).need == .Password && a.s.outbox.len() == 0
+    hit_key(mut a, terminal.KEY_ESCAPE)
+    assert a.asking is .None && a.s.panel.owed is .None
+    types(mut a, "/admin ban spam")
+    says(mut a, "hunter22")
+    assert a.asking is .None && a.s.outbox.len() == 1 && a.s.outbox[0].contains("\"kind\":\"ban\",\"target\":\"10005\"") && a.s.outbox[0].contains("hunter22")
+}

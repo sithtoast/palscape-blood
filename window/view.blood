@@ -74,6 +74,7 @@ pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
             .Gifs => gifs(a, p, mut v),
             .Prefs => prefs(a, p, mut v),
             .Logs => shelf(a, p, mut v),
+            .Admin => admin(a, p, mut v),
         }
         // In the window that asked for it, when one did.
         if win == (if a.vault.open { Win.Account } else { Win.Main }) && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
@@ -375,6 +376,7 @@ priv fn buddy_list(a: App, p: Pen, mut v: ui.View<Msg>) {
             tool(p, mut v, "add", .AddBuddy, "Add Buddy", .Ask(.AddBuddy))
             tool(p, mut v, "rooms", .Rooms, "Chat Rooms", .Rooms(true))
             if a.s.can_find { tool(p, mut v, "find", .Search, "Find People", .Find("")) }
+            if a.s.panel.can && a.s.panel.total() > 0 { v.row("waiting", ui.Box { w: .Hug }) { mut v => v.on_click(.Op(.Open(true))); pill(mut v, "n", "${a.s.panel.total()} waiting") } }
             v.space()
             icon(p, mut v, "lock", if a.encrypt { .Lock } else { .Unlocked }, hue(if a.encrypt { p.look.muted } else { ORANGE }))
             tool(p, mut v, "off", .Power, "Sign Off", .Command("/signoff"))

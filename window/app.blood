@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64), Gifs, Prefs, Logs }
+pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64), Gifs, Prefs, Logs, Admin }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
@@ -66,6 +66,8 @@ pub enum Msg {
     Prefs(bool), Tab(Tab), Prefer(Pref, bool), Volume(u64), Hear(str, bool), Sample(pal.Cue),
     /// Where the chat logs go, and the window for reading them (shelf.blood), perhaps at a conversation by that name.
     PickFolder, UsualFolder, ShowFolder, Logs(bool), ReadLog(str), LogTalk(u64), LogDay(u64), MoreLog, CopyLog,
+    /// The admin panel (admin.blood).
+    Op(Op),
     Focus(Win), Quit,
 }
 
@@ -242,6 +244,7 @@ pub struct App {
     /// A sound they want to hear.
     sample: Option<pal.Cue> = .None,
     shelf: Shelf = Shelf {},
+    ops: Ops,
     /// The invite that was copied last.
     gave: str = "",
     /// Set by anything that could change which emoji are on screen.
@@ -266,7 +269,7 @@ pub const GROUP_CHATS: str = " group chats"
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
         s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, confirm: ui.TextField {}, invite: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}, vault: Vault.empty()
-        encrypt, dark, zone, book: move book, hunt: Hunting { query: ui.TextField {} }
+        encrypt, dark, zone, book: move book, hunt: Hunting { query: ui.TextField {} }, ops: Ops.empty()
     }
     a.name.set(name)
     a.server.set(server)
@@ -315,6 +318,7 @@ priv fn App.fill_edit(mut a: App) {
 pub fn App.settle(mut a: App) {
     a.fill_edit()
     settle_account(mut a)
+    settle_ops(mut a)
     // What the sheet asked for has worked.
     if a.ask is .Some(.NewRoom | .RoomSettings(_)) && a.s.building.done > a.plan.done { a.ask = .None }
     if a.doors is .Some(d) && (a.chat_ix(d.id) is .None || a.s.building.done > d.done) { a.doors = .None }
@@ -456,6 +460,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { want_prop(o, mut out) } }
     match win {
         .Account | .Picture(_) | .Gifs | .Prefs => (),
+        .Admin => a.ops_wanted(mut out),
         .Logs => for i in 0..std.num.min(a.shelf.lines.len(), a.shelf.shown) { collect(a.book, a.shelf.lines[i], mut out) },
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
@@ -518,7 +523,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     out
 }
 
-priv fn collect(b: Book, t: str, mut out: Vec<str>) { for p in pieces(b, t) { if p.emoji { out.push(p.text.clone()) } } }
+fn collect(b: Book, t: str, mut out: Vec<str>) { for p in pieces(b, t) { if p.emoji { out.push(p.text.clone()) } } }
 
 /// The picture of `emoji` in `win`, or none until it's uploaded.
 pub fn App.picture(a: App, win: Win, emoji: str) -> ui.ImageId {

@@ -282,7 +282,9 @@ priv fn Logbook.add_to(mut b: Logbook, fd: std.os.Fd, path: str, some: Vec<Jot>,
     for j in some {
         // Without times there's no telling.
         if j.old && !k.stamps { continue }
-        let line: str = if k.stamps { "${time_stamp(j.at, zone)}${j.text}" } else { j.text.clone() }
+        // A message's other lines are set in, so none of them can pass for a message of its own.
+        let text: str = j.text.replace("\r\n", "\n").replace("\n", "\n    ")
+        let line: str = if k.stamps { "${time_stamp(j.at, zone)}$text" } else { text }
         if stamp_in(line) is .Some((at, rest)) && k.stamps {
             let n: u64 = times_in(lines, at, rest)
             let mine: u64 = 0

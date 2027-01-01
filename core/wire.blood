@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.18.0"
+pub const VERSION: str = "0.19.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -247,7 +247,7 @@ pub fn sign_up_line(id: u64, name: str, password: str, avatar: str, invite: str,
 }
 
 priv fn introduction(name: str, password: str, avatar: Option<str>, device: str, sealing: bool) -> SignOn {
-    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery", "activity", "appActivity", "liveAlerts", "apps", "icons", "media", "invites"]
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery", "activity", "appActivity", "liveAlerts", "apps", "icons", "media", "invites", "admin"]
     if sealing { for c in ["e2e", "history", "pictures", "gifs", "gifSearch", "gifMotion"] { capabilities.push(c.clone()) } }
     SignOn {
         name: name.clone(),
@@ -867,6 +867,11 @@ pub enum Event {
     AppActivity(Option<Activity>),
     Live(BuddyLive),
     Ticket(Ticket),
+    /// For operators: what they asked for, what came of what they did, and what waits for them.
+    Admin(AdminData),
+    AdminDone(AdminDone),
+    AdminWaiting(AdminWaiting),
+    HostNews,
     RoomChanged(RoomInfo),
     RoomRenamed(RoomRenamed),
     RoomPeople(RoomPeople),
@@ -970,6 +975,10 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "picturePart" { return .PicturePart(v.decode<PicturePart>()?) }
     if name == "appActivity" { let b = v.decode<ActivityBox>()?; return .AppActivity(b.activity) }
     if name == "buddyLive" { return .Live(v.decode<BuddyLive>()?) }
+    if name == "adminData" { let b = v.decode<DataBox>()?; return .Admin(b.data) }
+    if name == "adminDone" { return .AdminDone(v.decode<AdminDone>()?) }
+    if name == "adminWaiting" { return .AdminWaiting(v.decode<AdminWaiting>()?) }
+    if name == "hostMessage" { return .HostNews }
     if name == "ticket" { return .Ticket(v.decode<Ticket>()?) }
     if name == "roomChanged" { let b = v.decode<RoomBox>()?; return .RoomChanged(b.room) }
     if name == "roomRenamed" { return .RoomRenamed(v.decode<RoomRenamed>()?) }

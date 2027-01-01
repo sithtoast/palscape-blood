@@ -151,6 +151,10 @@ pub enum Pending {
     /// `tell` lists the answer as notes, for a typed command.
     Search { tell: bool },
     Partner { tell: bool },
+    /// A page of the admin panel, the `nth` one asked for, and something done in it. `thread` is whose
+    /// conversation with the host it is. `tell` answers in notes, for a typed command.
+    Look { nth: u64, thread: str, tell: bool },
+    Deed { tell: bool },
     /// Our own profile, for its settings. `tell` answers in notes, for a typed command.
     Mine { tell: bool },
     /// The same, just to know it.
@@ -386,6 +390,7 @@ pub struct State {
     /// A typed command wants the password, and `/codes` waits for its answer.
     wants: Option<Secret> = .None,
     telling_codes: bool = false,
+    panel: Panel = Panel {},
     /// The new password, for whoever holds the one we signed on with.
     fresh: Option<str> = .None,
 }
@@ -528,6 +533,9 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_hunt = w.capabilities.contains("gifSearch")
             s.can_roll = w.capabilities.contains("gifMotion")
             s.can_invite = w.capabilities.contains("invites")
+            s.panel.can = w.capabilities.contains("admin")
+            s.panel.busy = false
+            s.panel.acting = false
             s.doing = .None
             // That lasts only as long as the connection.
             s.shared = .None
@@ -801,6 +809,10 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .GifPart(p) => on_reel(mut s, p, false),
         .GifMotion(p) => on_reel(mut s, p, true),
         .Invites(m) => on_invites(mut s, m, why),
+        .Admin(d) => on_admin_data(mut s, move d, why),
+        .AdminDone(d) => on_admin_done(mut s, d, why),
+        .AdminWaiting(w) => on_admin_waiting(mut s, w),
+        .HostNews => on_host_news(mut s),
         .Codes(c) => on_codes(mut s, c, why),
         .CodesSetup(c) => on_setup(mut s, c),
         .NoRecovery => on_no_recovery(mut s),
@@ -841,6 +853,7 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Glimpse { slug } => s.hunt.stills.insert(slug.clone(), []),
         .Reel { slug, moves } => on_reel_fault(mut s, slug, moves, e.message),
         .Invites { tell, .. } => on_invites_fault(mut s, tell, e.message),
+        .Look { .. } | .Deed { .. } => on_admin_fault(mut s, why, e.message),
         .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         .Buzz { chat } => if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         // Someone new, or nothing kept. Either way there's nothing older to show.
@@ -922,7 +935,7 @@ priv fn sort_buddies(mut s: State) {
 // ── commands ────────────────────────────────────────────────────────────────────────────────
 
 /// Splits `/word rest` into its two parts.
-priv fn split_word(t: str) -> (str, str) {
+fn split_word(t: str) -> (str, str) {
     let at: u64 = std.bytes.find_byte(t, 0, t.len(), ' ')
     if at == t.len() { (t.clone(), "") } else { (t[0..at].clone(), t[at..].trim().clone()) }
 }
@@ -1491,7 +1504,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if logs_command(mut s, word, rest) || picture_command(mut s, word, rest) || gif_command(mut s, word, rest) || icon_command(mut s, word, rest) || invites_command(mut s, word, rest) || open_command(mut s, word, rest) || music_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
+    if admin_command(mut s, word, rest) || logs_command(mut s, word, rest) || picture_command(mut s, word, rest) || gif_command(mut s, word, rest) || icon_command(mut s, word, rest) || invites_command(mut s, word, rest) || open_command(mut s, word, rest) || music_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1522,7 +1535,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 40] = [
+priv const HELP: [str; 41] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1554,6 +1567,7 @@ priv const HELP: [str; 40] = [
     "/open NAME    join or watch what they're doing",
     "/live off     don't tell me who goes live        /live on       do",
     "/music on     show buddies what you listen to   /invites  invite a friend",
+    "/admin        what waits for operators, and what they can do",
     "/logs ims on  save them on this computer    /logs read NAME",
     "/show times off   how messages look: times, styles",
     "/invisible    look offline         /visible      stop that",

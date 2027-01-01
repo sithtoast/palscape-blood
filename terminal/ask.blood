@@ -39,7 +39,7 @@ pub fn App.attend(mut a: App) {
         a.s.wants = .None
         a.secret.clear()
         a.asking = .Some(Asking { what: .Some(what), need: .Password })
-        a.s.ask_codes()
+        if !(what is .Deed) { a.s.ask_codes() }
         return
     }
     let .Some(k) = a.s.account.setup else { a.keyed = false; return }
@@ -56,6 +56,7 @@ pub fn App.never_mind(mut a: App) {
     a.asking = .None
     a.secret.clear()
     a.s.account.setup = .None
+    a.s.panel.owed = .None
     a.s.note("Never mind, then. Nothing changed.")
 }
 
@@ -69,7 +70,7 @@ pub fn App.answer(mut a: App) {
     q.wrong = ""
     let on: bool = a.s.account.codes == .Some(true)
     let next: Option<Need> = match q.need {
-        .Password => { q.old = said; if on { .Some(.Code) } else if q.what == .Some(pal.Secret.Password) { .Some(.New) } else { .None } },
+        .Password => { q.old = said; if q.what == .Some(pal.Secret.Deed) { .None } else if on { .Some(.Code) } else if q.what == .Some(pal.Secret.Password) { .Some(.New) } else { .None } },
         .Code => { q.code = said; if q.what == .Some(pal.Secret.Password) { .Some(.New) } else { .None } },
         .New => if said.len() < pal.SHORTEST { q.wrong = "Passwords have at least ${pal.SHORTEST} characters."; .Some(.New) } else { q.new = said; .Some(.Again) },
         .Again => if said != q.new { q.wrong = "Those don't match."; .Some(.New) } else { .None },
@@ -82,6 +83,7 @@ pub fn App.answer(mut a: App) {
         .Some(.Recovery) => a.s.new_recovery(q.old, q.code),
         .Some(.CodesOn) => a.s.start_codes(q.old),
         .Some(.CodesOff) => a.s.stop_codes(q.old, q.code),
+        .Some(.Deed) => a.s.pay(q.old),
         .None => a.s.confirm_codes(q.code),
     }
 }
