@@ -1,0 +1,147 @@
+/// Pictures the server has for everyone, as the windows hold them: buddy icons, things to wear that aren't emoji, and
+/// the backdrops people upload for their rooms. They go by their address with a letter in front, and wait in the same
+/// place as emoji do.
+namespace palscape.window
+
+/// An icon, a large one, something to wear, and a backdrop.
+priv const SMALL: str = "o:"
+priv const LARGE: str = "O:"
+priv const THING: str = "p:"
+priv const WALL: str = "b:"
+
+/// How many are kept, how many are asked for at once, and how long until one that didn't come is tried again.
+priv const KEPT: u64 = 400
+priv const AT_ONCE: u64 = 32
+priv const AGAIN_MS: u64 = 300000
+/// A window being made larger gets its backdrop cut again once it's been still this long.
+priv const STEADY_MS: u64 = 200
+
+pub struct Cards {
+    got: Map<str, pal.Granted> = Map.new(),
+    /// Their names, oldest first.
+    order: Vec<str> = [],
+    wishes: Vec<pal.Wish> = [],
+    asked: Set<str> = Set.new(),
+    /// Asked for and not answered yet, also from before signing off.
+    pub out: u64 = 0,
+    missed: Map<str, u64> = Map.new(),
+    walls: Vec<Wall> = [],
+}
+
+/// The backdrop in a room's window, cut to `w` by `h` points.
+struct Wall { win: Win, handle: u64, url: str, w: f32, h: f32, id: ui.ImageId, seen: (f32, f32), since: u64 }
+
+pub fn is_card(key: str) -> bool { key.len() > 2 && key.byte(1) == ':' && (key.starts_with(SMALL) || key.starts_with(LARGE) || key.starts_with(THING) || key.starts_with(WALL)) }
+
+pub fn icon_key(url: str, large: bool = false) -> str { "${if large { LARGE } else { SMALL }}$url" }
+pub fn thing_key(url: str) -> str { "$THING$url" }
+
+priv fn wish(key: str, plain: bool) -> pal.Wish {
+    let side: u64 = if key.starts_with(SMALL) || key.starts_with(THING) { 64 } else if key.starts_with(LARGE) { 128 } else { 0 }
+    pal.Wish { key: key.clone(), url: key[2..].clone(), plain, side, round: key.starts_with(SMALL) || key.starts_with(LARGE) }
+}
+
+/// One of them, when it's here and there's something to show. If it isn't, it's asked for.
+pub fn App.card(mut a: App, key: str) -> Option<pal.Granted> {
+    if a.cards.got.lookup(key) is .Some(g) {
+        if g.w > 0 { return .Some(g.clone()) }
+        if a.s.now < (a.cards.missed.lookup(key) ?? 0) + AGAIN_MS { return .None }
+    }
+    if !a.cards.asked.contains(key) { let _ = a.cards.asked.insert(key.clone()); a.cards.wishes.push(wish(key, !a.encrypt)) }
+    .None
+}
+
+pub fn App.has_card(a: App, key: str) -> bool { if a.cards.got.lookup(key) is .Some(g) { g.w > 0 } else { false } }
+
+/// What to ask for next.
+pub fn App.next_wish(mut a: App) -> Option<pal.Wish> {
+    if a.cards.out >= AT_ONCE { return .None }
+    let next: Option<pal.Wish> = a.cards.wishes.try_remove(0)
+    if next is .Some(_) { a.cards.out += 1 }
+    next
+}
+
+pub fn App.granted(mut a: App, g: pal.Granted) {
+    a.cards.out = a.cards.out.saturating_sub(1)
+    // It was for someone who has signed off since.
+    if !a.cards.asked.remove(g.key) { return }
+    a.touched = true
+    if g.w == 0 { a.cards.missed.insert(g.key.clone(), a.s.now) }
+    if a.cards.got.lookup(g.key) is .None { a.cards.order.push(g.key.clone()) }
+    a.cards.got.insert(g.key.clone(), g.clone())
+    if a.cards.order.len() > KEPT && a.cards.order.try_remove(0) is .Some(old) { let _ = a.cards.got.remove(old) }
+}
+
+/// Someone's emoji or icon, whichever to have ready.
+pub fn App.want_face(a: App, avatar: str, icon: str, mut out: Vec<str>, large: bool = false) {
+    if icon.len() > 0 { out.push(icon_key(icon, large)) }
+    // It shows until the icon is here.
+    if icon.len() == 0 || !a.has_card(icon_key(icon, large)) { out.push(avatar.clone()) }
+}
+
+pub fn want_prop(o: pal.Prop, mut out: Vec<str>) { out.push(o.emoji.clone()); if o.url is .Some(u) && u.len() > 0 { out.push(thing_key(u)) } }
+
+/// Someone's buddy icon, or else their emoji.
+pub fn face(a: App, p: Pen, mut v: ui.View<Msg>, key: str, avatar: str, icon: str, side: f32, large: bool = false) {
+    let id: ui.ImageId = if icon.len() > 0 { a.picture(p.win, icon_key(icon, large)) } else { ui.ImageId.none() }
+    if id.is_none() { emoji(a, p, mut v, key, avatar, side) } else { v.image(key, ui.Size { w: side, h: side }, id) }
+}
+
+/// Something to wear: its picture, or else its emoji.
+pub fn thing(a: App, p: Pen, mut v: ui.View<Msg>, key: str, o: pal.Prop, side: f32) {
+    let id: ui.ImageId = if o.url is .Some(u) && u.len() > 0 { a.picture(p.win, thing_key(u)) } else { ui.ImageId.none() }
+    if id.is_none() { emoji(a, p, mut v, key, o.emoji, side) } else { v.image(key, ui.Size { w: side, h: side }, id) }
+}
+
+// ── backdrops ───────────────────────────────────────────────────────────────────────────────
+
+pub fn scene_id() -> ui.Id { ui.key("root").child("page").child("main").child("scene") }
+
+/// The uploaded backdrop of the room in `win`, or none until it's ready.
+pub fn App.wall(a: App, win: Win, url: str) -> ui.ImageId {
+    if url.len() > 0 { for w in a.cards.walls { if w.win == win && w.url == url { return w.id } } }
+    ui.ImageId.none()
+}
+
+priv fn scene_size(mut r: ui.app.Runner<Win, Msg>, win: Win) -> (f32, f32) {
+    let .Some(ix) = r.find_slot(win) else { return (0.0, 0.0) }
+    let leased = r.take_slot(ix)
+    let size: (f32, f32) = (0.0, 0.0)
+    if move leased is .Some(slot) { if slot.session.scene.rect_of(scene_id()) is .Some(b) { size = (b.w, b.h) }; r.restore_slot(ix, move slot) }
+    size
+}
+
+/// Cuts each room's backdrop to fill its scene, and takes down the ones that are gone. True when something changed.
+pub fn hang(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.WindowHost } {
+    let want: Vec<(Win, str)> = []
+    for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(c) && a.s.chats[c].place.backdrop.len() > 0 { want.push((Win.Chat(t.id), a.s.chats[c].place.backdrop.clone())) } }
+    let changed: bool = false
+    let i: u64 = 0
+    while i < a.cards.walls.len() {
+        let w = a.cards.walls[i]
+        if r.window_handle(w.win) == w.handle && want.view_of().any(|x| x.0 == w.win && x.1 == w.url) { i += 1; continue }
+        if a.cards.walls.try_remove(i) is .Some(gone) { let_down(mut r, gone.win, gone.handle, gone.id) }
+        changed = true
+    }
+    for (win, url) in want {
+        let handle: u64 = r.window_handle(win)
+        if handle == 0 { continue }
+        let (w, h): (f32, f32) = scene_size(mut r, win)
+        if w < 8.0 || h < 8.0 { continue }
+        let at: u64 = for k in 0..a.cards.walls.len() { if a.cards.walls[k].win == win { break k } } else { a.cards.walls.len() }
+        if at < a.cards.walls.len() {
+            let it = a.cards.walls[at]
+            if it.w == w && it.h == h { continue }
+            if it.seen != (w, h) { a.cards.walls[at].seen = (w, h); a.cards.walls[at].since = a.s.now; continue }
+            if a.s.now < it.since + STEADY_MS { continue }
+        }
+        let .Some(g) = a.card("$WALL$url") else { continue }
+        // Two dots to a point, so it's sharp on a dense screen.
+        let .Some((cw, ch, px)) = pal.filling(g.w, g.h, g.px, (w * 2.0).to_u64(), (h * 2.0).to_u64()) else { continue }
+        let old: ui.ImageId = if at < a.cards.walls.len() { a.cards.walls[at].id } else { ui.ImageId.none() }
+        let now = Wall { win: win.clone(), handle, url: url.clone(), w, h, id: put_up(mut r, win, old, px[..], cw, ch), seen: (w, h), since: a.s.now }
+        if at < a.cards.walls.len() { a.cards.walls[at] = now } else { a.cards.walls.push(now) }
+        changed = true
+    }
+    changed
+}

@@ -1,5 +1,5 @@
 /// What people are listening to, playing, watching or streaming (PROTOCOL.md, section 6r), and the ways in to
-/// it. We show it; we share nothing of our own but what an app says.
+/// it. Of our own we share what an app says, and what we're listening to if that's turned on (music.blood).
 namespace pal
 
 /// How long a live alert stays, in milliseconds. The Mac app's.
@@ -43,6 +43,41 @@ fn on_live(mut s: State, l: BuddyLive) {
 
 /// Forgets a live alert that's old. True when there was one.
 pub fn State.calm(mut s: State) -> bool { if s.live is .Some(_) && s.now >= s.live_until { s.live = .None; true } else { false } }
+
+/// How long to leave between two songs, in milliseconds.
+priv const SONGS_APART: u64 = 3000
+
+/// Whether someone should be listening for what's playing.
+pub fn State.listens(s: State) -> bool { s.sharing && s.can_share && s.online && !s.cut() }
+
+/// Turns showing buddies what we listen to on or off. It's off until someone does.
+pub fn State.share_music(mut s: State, on: bool) { s.sharing = on; if !on { s.music = .None } }
+
+/// What this computer says is playing.
+pub fn State.hear_music(mut s: State, a: Option<Activity>) { s.music = if s.sharing { a.clone() } else { .None } }
+
+/// Tells the server when that has changed. Call it now and then.
+pub fn State.share(mut s: State) {
+    if !s.online || s.cut() || !s.can_share || s.music == s.shared { return }
+    if s.now >= s.shared_at && s.now < s.shared_at + SONGS_APART { return }
+    s.shared = s.music.clone()
+    s.shared_at = s.now
+    let a: Option<Activity> = s.shared.clone()
+    send(mut s, "setActivity", std.json.encode(ShareActivity { activity: a }), .Hushed)
+}
+
+/// What buddies see us doing. An app's word comes before ours.
+pub fn State.my_doing(s: State) -> Option<Activity> { if s.doing is .Some(a) && a.title.len() > 0 { .Some(a.clone()) } else { s.shared.clone() } }
+
+/// `/music`. False when `word` isn't that.
+fn music_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/music" { return false }
+    if !s.can_share { s.note("This server doesn't show what people listen to."); return true }
+    let low: str = std.text.lower(rest)
+    if low == "on" || low == "off" { s.share_music(low == "on") }
+    s.note(if !s.sharing { "Buddies don't see what you listen to. /music on shows them." } else if s.music is .Some(a) { "Buddies see ${a.shown()}. /music off stops that." } else { "Buddies see what you listen to in a music player, though not in a browser. /music off stops that." })
+    true
+}
 
 /// `/open NAME` and `/live`. False when `word` isn't one.
 fn open_command(mut s: State, word: str, rest: str) -> bool {

@@ -17,7 +17,7 @@ enum Asked { Nobody, Mutter, Wayland, X11, Saver }
 pub struct Idle {
     /// When there was input last. Below 0 is unknown, and 0 is that there's some right now.
     pub last: i64 = -1
-    priv bus: Bus = Bus {}
+    priv bus: pal.Bus = pal.Bus.new()
     priv way: Wayland = Wayland {}
     priv x: XSaver = XSaver {}
     priv asked: Asked = .Nobody
@@ -57,7 +57,7 @@ pub fn Idle.step(mut i: Idle, now: i64) needs { std.sys.Env, std.sys.Fs, std.sys
     while i.bus.mail() is .Some(m) {
         if (i.asked is .Mutter || i.asked is .Saver) && m.re == i.mail && i.mail != 0 {
             let r = m.reader()
-            if m.kind == ANSWER { i.hear(now, if m.sign == "t" { r.wide() } else { r.number().to_u64() }) } else { i.pass(now) }
+            if m.kind == pal.ANSWER { i.hear(now, if m.sign == "t" { r.wide() } else { r.number().to_u64() }) } else { i.pass(now) }
         }
     }
     if i.asked is .X11 { if i.x.step() is .Some(ms) { i.hear(now, ms) } }
@@ -116,7 +116,7 @@ const QUIET: i64 = 5000
 
 /// A connection to the desktop for ext-idle-notify-v1. Its objects: 1 is the display, 2 the list of what there
 /// is, 3 says when that's complete, 4 the seat, 5 the notifier, 6 what it tells us, and 7 says that's set up.
-struct Wayland { line: Socket = Socket {}, on: bool = false, seat: u32 = 0, notifier: u32 = 0, version: u32 = 0 }
+struct Wayland { line: pal.Socket = pal.Socket.new(), on: bool = false, seat: u32 = 0, notifier: u32 = 0, version: u32 = 0 }
 
 fn wayland_path(display: str, run: str) -> str { if display.starts_with("/") { display.clone() } else if display.len() == 0 || run.len() == 0 { "" } else { "$run/$display" } }
 
@@ -135,9 +135,9 @@ fn Wayland.shut(mut w: Wayland) needs { std.sys.Net } { w.line.shut(); w.on = fa
 /// Request number `op` to an object.
 priv fn Wayland.send(mut w: Wayland, to: u32, op: u32, words: [u32]) {
     let b: Vec<u8> = []
-    put_u32(mut b, to)
-    put_u32(mut b, (8 + words.len().to_u32() * 4) << 16 | op)
-    for x in words { put_u32(mut b, x) }
+    pal.put_u32(mut b, to)
+    pal.put_u32(mut b, (8 + words.len().to_u32() * 4) << 16 | op)
+    for x in words { pal.put_u32(mut b, x) }
     w.line.put(b)
 }
 
@@ -146,7 +146,7 @@ priv fn Wayland.bind(mut w: Wayland, name: u32, is: str, version: u32, id: u32) 
     let t: Vec<u8> = []
     put(mut t, is)
     t.push(0)
-    even(mut t, 4)
+    pal.even(mut t, 4)
     let words: Vec<u32> = [name, is.len().to_u32() + 1]
     for i in 0..t.len() / 4 { words.push(std.bytes.load_u32_le(t, i * 4)) }
     words.push(version)
@@ -164,14 +164,14 @@ fn Wayland.step(mut w: Wayland, now: i64, mut last: i64) needs { std.sys.Net } {
         let size: u64 = (head >> 16).to_u64()
         if size < 8 { w.shut(); return }
         if b.len() < size { break }
-        let r = Reader { b: b[8..size].to_vec() }
+        let r = pal.Reader { b: b[8..size].to_vec() }
         w.line.got.consume(size)
         w.hear(now, from, head & 65535, mut r, mut last)
     }
     if !open || w.line.pump() == false { w.shut() }
 }
 
-fn Wayland.hear(mut w: Wayland, now: i64, from: u32, what: u32, mut r: Reader, mut last: i64) needs { std.sys.Net } {
+fn Wayland.hear(mut w: Wayland, now: i64, from: u32, what: u32, mut r: pal.Reader, mut last: i64) needs { std.sys.Net } {
     match from {
         // An error.
         1 => if what == 0 { w.shut() },
@@ -203,7 +203,7 @@ fn Wayland.hear(mut w: Wayland, now: i64, from: u32, what: u32, mut r: Reader, m
 // ── X11 ─────────────────────────────────────────────────────────────────────────────────────
 
 /// A connection to the X server for its screen saver extension.
-struct XSaver { line: Socket = Socket {}, met: bool = false, root: u32 = 0, op: u8 = 0, asked: bool = false }
+struct XSaver { line: pal.Socket = pal.Socket.new(), met: bool = false, root: u32 = 0, op: u8 = 0, asked: bool = false }
 
 /// The number of a display on this machine: ":0", "unix:0.0" or ":0.1".
 fn display_number(name: str) -> str {
@@ -246,9 +246,9 @@ fn XSaver.open(mut x: XSaver) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std
     b.push('l'); b.push(0)
     le(mut b, 11, 2); le(mut b, 0, 2); le(mut b, kind.len(), 2); le(mut b, key.len(), 2); le(mut b, 0, 2)
     put(mut b, kind)
-    even(mut b, 4)
+    pal.even(mut b, 4)
     for c in key { b.push(c) }
-    even(mut b, 4)
+    pal.even(mut b, 4)
     x.line.put(b)
 }
 
@@ -259,7 +259,7 @@ priv fn XSaver.query(mut x: XSaver) {
     x.asked = false
     let b: Vec<u8> = [x.op, 1]
     le(mut b, 2, 2)
-    put_u32(mut b, x.root)
+    pal.put_u32(mut b, x.root)
     x.line.put(b)
 }
 

@@ -1,9 +1,11 @@
-/// D-Bus, by which a Linux desktop's programs talk to each other: as much of its protocol as the tray's icon
-/// and the time without input need.
-namespace palscape.window
+/// D-Bus, by which a Linux desktop's programs talk to each other: as much of its protocol as the tray's icon,
+/// the time without input and what's playing need.
+namespace pal
 
 /// The session's bus, on a connection of our own.
 pub struct Bus { pub line: Socket = Socket {}, priv met: bool = false, priv serial: u32 = 0, pub me: str = "" }
+
+pub fn Bus.new() -> Bus { Bus {} }
 
 /// What someone on the bus says: a call, an answer (to our message number `re`), an error or a signal.
 pub struct Mail { pub kind: u8, pub silent: bool, pub serial: u32, pub re: u32 = 0, pub path: str = "", pub iface: str = "", pub member: str = "", pub from: str = "", pub sign: str = "", pub body: Vec<u8> = [] }
@@ -12,6 +14,9 @@ pub const CALL: u8 = 1
 pub const ANSWER: u8 = 2
 pub const TROUBLE: u8 = 3
 pub const SIGNAL: u8 = 4
+
+priv fn put(mut out: Vec<u8>, t: str) { for i in 0..t.len() { out.push(t.byte(i)) } }
+priv fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let x: u64 = n; for _ in 0..bytes { out.push((x % 256).to_u8()); x /= 256 } }
 
 // ── writing ─────────────────────────────────────────────────────────────────────────────────
 

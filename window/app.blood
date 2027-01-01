@@ -3,7 +3,7 @@ namespace palscape.window
 
 /// The Mac app's windows: the buddy list (or sign-on), the room directory, and one per conversation.
 @derive(Copy, std.Eq, std.Show)
-pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64) }
+pub enum Win { Main, Rooms, Find, Edit, Account, Chat(u64), Info(u64), Picture(u64), Gifs }
 
 pub enum Msg {
     NameEdit(ui.FieldChange), PasswordEdit(ui.FieldChange), ServerEdit(ui.FieldChange), CodeEdit(ui.FieldChange), Encrypt(bool),
@@ -57,6 +57,11 @@ pub enum Msg {
     ShowFrom(str), MoveGifs(bool),
     /// What a buddy is doing, or went live with: goes there. And no more of that alert.
     GoTo(str), GoLive, HushLive,
+    /// Finding a GIF for a conversation (hunt.blood): what's typed, more of them, the pointer over one and off it,
+    /// the one to send, and the one a draft is a link to. Then whether there's such a search at all.
+    Gifs(u64), ShutGifs, GifEdit(ui.FieldChange), GifSearch, MoreGifs, Over(str), Out(str), TakeGif(str), TakeLink(u64), HuntGifs(bool),
+    /// Our buddy icon, the song we're listening to, and inviting friends.
+    PickIcon, DropIcon, ShareMusic(bool), MakeInvite, CopyInvite(str), CancelInvite(str),
     Focus(Win), Quit,
 }
 
@@ -98,7 +103,7 @@ pub enum Stage { SignedOff, Asked, Connecting, Connected }
 
 /// The small sheets, over the buddy list or the group chat they're about (by its `pal.Chat.id`).
 @derive(Copy, std.Eq, std.Show)
-pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64), Devices, Warn, Report, Link, NewRoom, RoomSettings(u64), Crew(u64), DeleteRoom(u64), Props, Offer(u64), DoorTo }
+pub enum Ask { Away, Status, VisibleTo, Forget, AddBuddy, NewGroup, Rename, NewChat, Invite(u64), RenameChat(u64), Devices, Friend, Warn, Report, Link, NewRoom, RoomSettings(u64), Crew(u64), DeleteRoom(u64), Props, Offer(u64), DoorTo }
 
 /// Whether worlds.blood has its sheet.
 pub fn Ask.world(w: Ask) -> bool { w is .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo }
@@ -226,6 +231,10 @@ pub struct App {
     book: Book,
     art: Vec<Art> = [],
     gallery: Gallery = Gallery {},
+    cards: Cards = Cards {},
+    hunt: Hunting,
+    /// The invite that was copied last.
+    gave: str = "",
     /// Set by anything that could change which emoji are on screen.
     touched: bool = true,
 }
@@ -248,7 +257,7 @@ pub const GROUP_CHATS: str = " group chats"
 pub fn App.new(name: str, server: str, encrypt: bool, dark: bool, zone: i64, move book: Book) -> App {
     let a = App {
         s: pal.State.new(), name: ui.TextField {}, password: ui.TextField {}, server: ui.TextField {}, code: ui.TextField {}, confirm: ui.TextField {}, invite: ui.TextField {}, room: ui.TextField {}, answer: ui.TextField {}, others: ui.TextField {}, query: ui.TextField {}, interest: ui.TextField {}, vault: Vault.empty()
-        encrypt, dark, zone, book: move book
+        encrypt, dark, zone, book: move book, hunt: Hunting { query: ui.TextField {} }
     }
     a.name.set(name)
     a.server.set(server)
@@ -407,6 +416,18 @@ pub fn App.buddy(a: App, name: str) -> Option<u64> {
     for i in 0..a.s.buddies.len() { if pal.same_name(a.s.buddies[i].name, name) { break .Some(i) } } else { .None }
 }
 
+/// The icon of someone we know of, or "".
+pub fn App.icon_by_name(a: App, name: str) -> str {
+    if pal.same_name(name, a.s.me) { return a.s.my_icon() }
+    if a.buddy(name) is .Some(b) { a.s.buddies[b].icon.clone() ?? "" } else { "" }
+}
+
+/// The icon in a profile. The buddy list may have a newer one.
+pub fn App.icon_in(a: App, p: pal.Profile) -> str { let now: str = a.icon_by_name(p.name); if now.len() > 0 { now } else { p.icon.clone() ?? "" } }
+
+/// Where the picture someone offers is, or "".
+pub fn offer_url(o: pal.Offer) -> str { if o.media is .Some(m) { m.url.clone() ?? "" } else { "" } }
+
 /// What goes under a name at the top of its IM window.
 pub fn standing(p: pal.Presence, now: u64) -> str {
     if p.pending == .Some(true) { return "Waiting for them to accept your buddy request" }
@@ -422,13 +443,14 @@ pub fn standing(p: pal.Presence, now: u64) -> str {
 pub fn App.wanted(a: App, win: Win) -> Vec<str> {
     let out: Vec<str> = []
     // The sheet for asking people into a group chat shows buddies.
-    if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { out.push(b.avatar.clone()) } }
-    if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { out.push(o.emoji.clone()) } }
+    if a.ask is .Some(_) && a.ask_win == win { out.push(ASLEEP.clone()); for b in a.s.buddies { a.want_face(b.avatar, b.icon ?? "", mut out) } }
+    if a.ask is .Some(.Props | .Offer(_)) && a.ask_win == win { out.push(a.s.avatar.clone()); for e in pal.WARDROBE { out.push(e.clone()) }; for o in a.worn { want_prop(o, mut out) } }
     match win {
-        .Account | .Picture(_) => (),
+        .Account | .Picture(_) | .Gifs => (),
         .Main => {
             if !a.s.online { for e in AVATARS { out.push(e.clone()) }; return out }
-            for e in [a.s.avatar.clone(), ASLEEP, WAITING] { out.push(e.clone()) }
+            for e in [ASLEEP, WAITING] { out.push(e.clone()) }
+            a.want_face(a.s.avatar, a.s.my_icon(), mut out)
             for (e, _, _) in pal.PRESETS { out.push(e.clone()) }
             for t in a.s.visible_to { out.push(t.avatar.clone()) }
             for r in a.s.requests { out.push(r.avatar.clone()) }
@@ -438,7 +460,7 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
             collect(a.book, a.s.my_standing(), mut out)
             if a.s.live is .Some(l) { collect(a.book, l.shown(), mut out); collect(a.book, l.activity.title, mut out) }
             for b in a.s.buddies {
-                out.push(b.avatar.clone())
+                if b.status != "offline" { a.want_face(b.avatar, b.icon ?? "", mut out) }
                 collect(a.book, b.doing(a.s.now), mut out)
             }
         },
@@ -454,13 +476,14 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
         },
         .Edit => if a.edit is .Some(e) {
             for x in AVATARS { out.push(x.clone()) }
+            a.want_face(a.s.avatar, a.s.my_icon(), mut out)
             out.push(a.s.avatar.clone())
             collect(a.book, e.about.text, mut out)
         },
         .Info(id) => {
             let .Some(i) = a.info_ix(id) else { return out }
             let .Some(p) = a.s.infos[i].profile else { return out }
-            out.push(p.avatar.clone())
+            a.want_face(p.avatar, a.icon_in(p), mut out, true)
             let (_, standing) = a.live(p)
             for t in facts(a, p) { collect(a.book, t, mut out) }
             for t in p.interests { collect(a.book, t, mut out) }
@@ -468,16 +491,17 @@ pub fn App.wanted(a: App, win: Win) -> Vec<str> {
         },
         .Chat(id) => {
             let .Some(c) = a.chat_ix(id) else { return out }
-            for p in a.s.chats[c].people { out.push(p.avatar.clone()); for o in p.props { out.push(o.emoji.clone()) } }
-            for o in a.s.offers { out.push(o.emoji.clone()) }
+            for p in a.s.chats[c].people { out.push(p.avatar.clone()); let i: str = a.s.icon_of(p); if i.len() > 0 { out.push(icon_key(i)) }; for o in p.props { want_prop(o, mut out) } }
+            for o in a.s.offers { out.push(o.emoji.clone()); if offer_url(o).len() > 0 { out.push(thing_key(offer_url(o))) } }
             out.push(RAINBOW.clone())
             if a.talk_ix(id) is .Some(t) && a.talks[t].input.text.len() > 0 { collect(a.book, a.talks[t].input.text, mut out); collect(a.book, smile(a.talks[t].input.text), mut out) }
             if a.s.chats[c].kind is .Group {
                 for e in [ASLEEP, LETTER, HUSHED] { out.push(e.clone()) }
-                for m in a.s.chats[c].group.members { out.push(m.avatar.clone()) }
+                for m in a.s.chats[c].group.members { a.want_face(m.avatar, a.icon_by_name(m.name), mut out) }
                 collect(a.book, a.s.chats[c].title, mut out)
             }
             for l in a.s.chats[c].lines { collect(a.book, if l.kind is .Note { l.text.clone() } else { smile(l.text) }, mut out) }
+            if a.icon_by_name(a.s.chats[c].title).len() > 0 { out.push(icon_key(a.icon_by_name(a.s.chats[c].title))) }
             if a.buddy(a.s.chats[c].title) is .Some(b) { collect(a.book, a.s.buddies[b].doing(a.s.now), mut out) }
         },
     }

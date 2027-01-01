@@ -95,13 +95,19 @@ The clients connect to palscape.chat over TLS 1.3 unless told otherwise: `./pals
 Enter sends, and Shift-Enter starts a new line. A terminal has to tell the two apart for that, as Windows Terminal
 1.25, kitty, Ghostty, WezTerm and foot do; Alt-Enter and Ctrl-J work in the rest.
 
-`./palscape-blood --dark` starts in [dark mode](docs/window-dark.png); the menu under your name switches
-too. Closing an IM or a group chat keeps its conversation, and closing a room leaves it. Closing the buddy list
+`./palscape-blood --dark` starts in [dark mode](docs/window-dark.png); Settings in the menu under your name
+switches too. Closing an IM or a group chat keeps its conversation, and closing a room leaves it. Closing the buddy list
 puts it in the tray, where there is one; Quit is in the tray icon's menu and in the one under your name.
 
 Windows 11 keeps new tray icons behind the **^** arrow by the clock; drag ours out to keep it in view. The buddy list
 also comes back with Show Buddy List, when you right-click Palscape Blood on the taskbar or in the ⋯ menu of a
 conversation, and when you start Palscape Blood again. On Linux it's the icon or the ⋯ menu.
+
+Invite a Friend, in the menu under your name, makes an invite with a link to give them, if the server lets members
+invite people. In the terminal that's `/invites`.
+
+Share What I'm Listening To, under Settings in that menu, lets your buddies see the song that's playing in a music
+player. What a browser plays is left out. It's off until you turn it on. In the terminal it's `/music on`.
 
 Your name, and in the window the server, dark mode and sounds, are remembered for next time, unless the command
 line named them. They're in `~/.config/palscape-blood/settings.json`, or `%APPDATA%\Palscape Blood\settings.json` on
@@ -114,7 +120,7 @@ A link in a message asks before it opens your browser, unless it goes to the ser
 
 Shortly after opening, and twice a day, the clients ask GitHub which release is the latest, and say so if it's newer.
 They send GitHub nothing about you, though like any website it sees your internet address. They don't download or
-install anything. New Versions in the menu under your name, or `/update off` in the terminal, turns that off, and
+install anything. New Versions, under Settings in the menu under your name, or `/update off` in the terminal, turns that off, and
 `/update` looks right away.
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed in each version.
@@ -154,6 +160,14 @@ Click a picture to open it in a window of its own, and right-click it to save, p
 drawn in colored blocks, and `/save 2` puts the real one in your Downloads folder. Pictures from people who aren't your
 buddies are blurred until you click Show; your profile has who that goes for. The server only takes pictures for
 people who have you as a buddy.
+
+GIF by Send, or `/gif cat` in the terminal, looks for GIFs where the server has a search. The server asks KLIPY, which
+so learns what was looked for but not by whom, and the one you pick goes out encrypted like any other picture. Settings
+in the menu under your name, or `/gif off`, turns it off.
+
+Your buddy icon is under Edit My Profile, or `/icon FILE`. Icons, backdrops and props that people upload aren't
+encrypted: they're on the server's website for everyone. The window gets them from there, and the terminal doesn't
+show them.
 
 On Linux, pasting a copied picture needs `wl-clipboard`, or `xclip` on X11, and the picture button needs a desktop
 portal, which GNOME and KDE Plasma have.
@@ -197,14 +211,15 @@ is Blood's own, which its authors say isn't for production.
 
 | Folder | |
 |---|---|
-| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), pictures (`pictures`), what buddies are up to (`doing`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`) and TCP and TLS (`net`) |
+| `core/` | The protocol (`wire`), the client's state (`model`), reconnecting (`link`), how others see you (`status`), pictures (`pictures`), looking for GIFs (`gifs`), buddy icons, backdrops and picture props (`media`), inviting friends (`invites`), what buddies are up to (`doing`), the song that's playing (`music`), your other devices, warnings and reports (`seats`), text styles and links (`markup`), writing in them (`writing`), your rooms, doors and props (`worlds`), your password and codes (`account`) and QR codes (`qr`), all without any I/O, encryption (`crypto`, a conversation's `session`, this `device`, the `vault` its keys are in, `sealed`, which decides what's sent, and `synced`, which reads the history your other devices keep), what's remembered (`settings`), country names (`countries`), new versions (`update`), TCP and TLS (`net`), and a Linux desktop's own sockets (`socket`, `bus`) |
 | `pq/` | ML-KEM-768 and ML-DSA-65, which Blood doesn't have, from the C libraries [mlkem-native](https://github.com/pq-code-package/mlkem-native) and [mldsa-native](https://github.com/pq-code-package/mldsa-native), and Windows' protection for keys |
 | `terminal/` | The terminal client: drawing, asking for passwords (`ask`), and a loop that waits on the keyboard and the socket together |
-| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), pictures (`photo`), choosing and pasting them (`fetch`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), the taskbar's menu on Windows (`jump`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over its own sockets (`socket`, `bus`), and on Windows they call it directly (`win`) |
+| `window/` | The windows, on Blood's `ui`: what's open (`app`), the buddy list and sign-on (`view`), IMs, group chats, rooms and the directory (`talk`), Find People (`find`), profiles (`info`), editing yours (`edit`) in a box for several lines (`note`, `write`), which is also where you write messages, right-click menus (`menu`), the menu under your name and statuses (`status`), the bar over a message (`style`), pictures (`photo`), choosing and pasting them (`fetch`), icons and backdrops (`cards`), finding GIFs and inviting friends (`hunt`), the song that's playing on Windows (`playing`), making rooms, doors and props (`worlds`), your password and codes (`account`), devices, warnings, reports and links (`safety`), text with emoji and styles (`text`), sounds (`sound`), the loop (`main`), and what `ui` has no call for (`desk`): the tray's icon (`tray`, `tray_win`), the taskbar's menu on Windows (`jump`), how long you've been idle (`idle`) and getting sounds to the speakers (`pulse`). On Linux those talk to the desktop over `core`'s `bus`, and on Windows they call it directly (`win`) |
 
 ## Not here
 
-- Games, looking for GIFs, sharing what you're listening to, and the rest of the Mac app. Its controls for these are left out.
+- Games, sharing the one you're playing, uploading backdrops and props, and the rest of the Mac app. Its controls for these are left out.
+- Buddy icons and picture props that move: they show as their first frame.
 - Fonts, in what you write and in what others do. In the terminal sizes don't show either, but you can write in them.
 - Coloring only some of a message in the terminal: `/look` is for everything you write.
 - Adding to your history on Palscape, or using a backup phrase. These clients only [read it](#encrypted-ims), so IMs
@@ -237,7 +252,6 @@ In the window, on Linux:
 - Inter stands in for Apple's San Francisco and Nunito for its rounded cut, which only Macs may use.
   The icons are drawn here for the same reason.
 - `ui` can't tell whether the system is in dark mode, hence `--dark`.
-- A room with an uploaded backdrop shows a drawn one.
 - The buddy list, the directory, an IM and a room together take about 300 MB of memory on the GPU, and
   500 to 600 MB on the CPU.
 - You're idle when nobody has touched the computer for a while, if the desktop says so: GNOME, KDE Plasma, Sway,

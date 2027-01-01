@@ -56,6 +56,7 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
             rule(p, mut v, "rule")
             format_bar(a, p, t, mut v)
             preview(a, p, t, wide, mut v)
+            if chat.kind is .Im { link_strip(a, p, c, t, mut v) }
             parcel_strip(a, p, t, mut v)
             v.row("foot", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, gap: 8.0, align: if talk.input.tall > 1 { .End } else { .Center } }) { mut v =>
                 message_box(a, p, t, if room { "Chat…" } else if group { "Say something to everyone…" } else { "Say something…" }, mut v)
@@ -67,6 +68,12 @@ pub fn conversation(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
                         v.on_click(.PickPicture(talk.id))
                         icon(p, mut v, "i", .Photo, hue(if can { p.look.muted } else { p.look.off }))
                     }
+                }
+                if chat.kind is .Im && a.s.can_look() {
+                    let can: bool = a.gallery.busy == 0 && a.s.no_pictures(c).len() == 0 && !a.s.taking(c)
+                    let round = v.style(ui.Style { radius: 5.0, hover_bg: if can { .Some(hue(p.look.hover)) } else { .None } })
+                    let ink = v.style(type_style(10.0, BOLD, hue(if can { p.look.muted } else { p.look.off })))
+                    v.row("gif", ui.Box { w: .Hug, pad: ui.Insets.xy(3.0, 4.0), style: round }) { mut v => v.on_click(.Gifs(talk.id)); v.text("t", "GIF", ink) }
                 }
                 if chat.kind is .Im && a.s.can_buzz {
                     let there: bool = !(a.buddy(chat.title) is .Some(b) && a.s.buddies[b].status == "offline")
@@ -109,7 +116,10 @@ priv fn im_header(a: App, p: Pen, chat: pal.Chat, lock: pal.Lock, id: u64, mut v
     let menu = Popup { win: p.win, of: Subject.Person(chat.title.clone()), x: v.width(), y: 36.0 }
     v.stack("head", ui.Box { h: .Fixed(42.0) }) { mut v =>
         let room: f32 = v.width() - 100.0
-        header(a, p, mut v, title, cut(under, 10.0, REGULAR, room))
+        let pic: str = a.icon_by_name(chat.title)
+        let shows: bool = pic.len() > 0 && !a.picture(p.win, icon_key(pic)).is_none()
+        header(a, p, mut v, title, cut(under, 10.0, REGULAR, room - if shows { 36.0 } else { 0.0 }), if shows { 46.0 } else { 10.0 })
+        if shows { v.row("icon", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => face(a, p, mut v, "i", "", pic, 28.0) } }
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             if !(lock is .Unknown) {
                 v.row("lock", ui.Box { w: .Hug, pad: ui.Insets.all(3.0), style: round }) { mut v =>
@@ -269,7 +279,7 @@ priv fn people(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
                 if n > 0 { v.col_at("line", n, ui.Box { pad: ui.Insets.xy(6.0, 0.0) }) { mut v => rule(p, mut v, "r") } }
                 v.row_at("who", n, ui.Box { h: .Fixed(24.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
                     if !pal.same_name(who.name, a.s.me) { v.on_click(.OpenIm(who.name.clone())) }
-                    emoji(a, p, mut v, "face", who.avatar, 17.0)
+                    face(a, p, mut v, "face", who.avatar, a.s.icon_of(who), 17.0)
                     v.text("name", who.name, if a.s.is_blocked(who.name) { dim } else { ink })
                 }
                 menu_for(mut v, p.win, Subject.Guest(id, who.name.clone()))
@@ -294,7 +304,7 @@ priv fn members(a: App, p: Pen, chat: pal.Chat, mut v: ui.View<Msg>) {
             let on: bool = m.online == .Some(true)
             v.row_at("who", i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: hover }) { mut v =>
                 if !pal.same_name(m.name, a.s.me) { v.on_click(.OpenIm(m.name.clone())) }
-                emoji(a, p, mut v, "face", if on { m.avatar.clone() } else { ASLEEP }, 17.0)
+                face(a, p, mut v, "face", if on { m.avatar.clone() } else { ASLEEP }, if on { a.icon_by_name(m.name) } else { "" }, 17.0)
                 v.text("name", cut(m.name, 13.0, REGULAR, MEMBERS_W - 54.0), if on && !a.s.is_blocked(m.name) { ink } else { dim })
             }
             menu_for(mut v, p.win, Subject.Person(m.name.clone()))
@@ -323,7 +333,15 @@ priv fn scene(a: App, p: Pen, chat: pal.Chat, w: f32, h: f32, mut v: ui.View<Msg
     let editing: bool = making is .Some(_)
     let dragging: bool = making is .Some(m) && m.from is .Some(_)
     v.stack("scene", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
-        backdrop(chat.scene, w, h, mut v)
+        // The drawn one until theirs is here.
+        let wall: ui.ImageId = a.wall(p.win, chat.place.backdrop)
+        if wall.is_none() { backdrop(chat.scene, w, h, mut v) } else { v.image("wall", ui.Size { w, h }, wall) }
+        if chat.place.waits {
+            let plate = v.style(ui.Style { bg: .Some(sheer(0, 0.6)), radius: 5.0 })
+            v.row("waits", ui.Box { w: .Hug, pad: ui.Insets.all(6.0) }) { mut v =>
+                v.row("plate", ui.Box { w: .Hug, pad: ui.Insets.xy(6.0, 3.0), style: plate }) { mut v => v.text("t", "Only you see this backdrop until an operator approves it", v.style(type_style(10.0, MEDIUM, hue(WHITE)))) }
+            }
+        }
         if making is .Some(m) { draw_doors(p, m.doors, making, w, h, mut v) } else { draw_doors(p, chat.place.doors, .None, w, h, mut v) }
         for i in 0..chat.people.len() {
             let who = chat.people[i]
@@ -400,7 +418,7 @@ priv fn balloon(a: App, p: Pen, who: pal.Person, most: f32, mut v: ui.View<Msg>)
     }
 }
 
-/// The rooms' drawn backdrops. One an owner uploaded isn't fetched; the server names a drawn one too.
+/// The rooms' drawn backdrops. One that was uploaded goes over it (cards.blood).
 priv fn backdrop(name: str, w: f32, h: f32, mut v: ui.View<Msg>) {
     let (top, bottom, floor, floor_h): (u32, u32, u32, f32) = match name {
         "rooftop" => (0x000000, 0x1A1A59, 0x333333, 90.0),

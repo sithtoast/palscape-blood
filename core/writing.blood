@@ -38,6 +38,8 @@ pub fn State.prefer(mut s: State, kept: Settings) {
     s.idle_after = kept.idle_after
     s.later = kept.later
     s.hear_live = kept.live
+    s.hunting = kept.hunting
+    s.sharing = kept.music
     s.look = tidy("", .Some(TextStyle { size: some_text(kept.size), color: some_text(kept.color) })) ?? TextStyle {}
 }
 
@@ -46,11 +48,13 @@ pub fn State.remember(s: State, mut kept: Settings) {
     kept.idle_after = s.idle_after
     kept.later = s.later
     kept.live = s.hear_live
+    kept.hunting = s.hunting
+    kept.music = s.sharing
     kept.size = s.look.size.clone() ?? ""
     kept.color = s.look.color.clone() ?? ""
 }
 
-priv fn some_text(t: str) -> Option<str> { if t.len() > 0 { .Some(t.clone()) } else { .None } }
+fn some_text(t: str) -> Option<str> { if t.len() > 0 { .Some(t.clone()) } else { .None } }
 
 pub fn State.set_size(mut s: State, size: str) { s.look.size = if size == "normal" { .None } else { known_size(.Some(size.clone())) } }
 /// "" is the usual color.

@@ -1,0 +1,111 @@
+/// Inviting friends, and showing buddies what we listen to.
+namespace pal
+
+priv fn on_with_all() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"activity\",\"appActivity\",\"invites\"]}}")?
+    s.outbox.clear()
+    s
+}
+priv fn song(title: str) -> Option<Activity> { (Track { title: title.clone(), artist: "Foo Fighters", player: "Spotify", ids: ["spotify"] }).activity() }
+priv fn line_from_end(s: State, n: u64) -> str { let c = s.chats[0]; c.lines[c.lines.len() - n].text.clone() }
+
+test "nothing is shared until it's turned on, and then each song once" {
+    let s = on_with_all()?
+    s.hear_music(song("Everlong"))
+    s.share()
+    assert !s.listens() && s.outbox.len() == 0 && !(Settings {}).music
+    s.submit("/music on")
+    s.hear_music(song("Everlong"))
+    s.share()
+    s.share()
+    assert s.listens() && s.outbox.len() == 1 && s.outbox[0].contains("\"setActivity\":{\"activity\":{\"kind\":\"music\",\"title\":\"Everlong\",\"detail\":\"Foo Fighters\",\"source\":\"Spotify\"}}")
+    assert (s.my_doing() ?? Activity {}).title == "Everlong"
+    // Skipping through songs doesn't send each one.
+    s.hear_music(song("My Hero"))
+    s.now += 1000
+    s.share()
+    assert s.outbox.len() == 1
+    s.hear_music(song("Monkey Wrench"))
+    s.now += 2000
+    s.share()
+    assert s.outbox.len() == 2 && s.outbox[1].contains("Monkey Wrench")
+    // An app's word comes first.
+    feed(mut s, "{\"appActivity\":{\"activity\":{\"kind\":\"game\",\"title\":\"Chess\"}}}")?
+    assert (s.my_doing() ?? Activity {}).title == "Chess"
+    s.now += 3000
+    s.submit("/music off")
+    s.share()
+    assert s.outbox[2].contains("\"setActivity\":{\"activity\":null}") && s.shared is .None
+    let kept = Settings {}
+    s.share_music(true)
+    s.remember(mut kept)
+    assert kept.music
+}
+
+test "a new connection hears it again" {
+    let s = on_with_all()?
+    s.share_music(true)
+    s.hear_music(song("Everlong"))
+    s.share()
+    assert s.dropped(500) && !s.listens()
+    s.share()
+    s.now += 2000
+    s.come_back("hunter22")
+    let id: u64 = s.next_id - 1
+    feed(mut s, "{\"re\":$id,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"activity\"]}}")?
+    s.outbox.clear()
+    s.share()
+    assert s.outbox.len() == 1 && s.outbox[0].contains("Everlong")
+}
+
+test "browsers aren't music players" {
+    for id in ["MSEdge", "Chrome", "308046B0AF4A39CB", "Mozilla.Firefox_n80bbvh6b1yt2!App", "Brave", "chromium.instance4021", "net.imput.helium", "Zen Browser", "GNOME Web", "org.gnome.Epiphany"] { assert is_browser(id) }
+    for id in ["Spotify.exe", "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "foobar2000.exe", "vlc.exe", "Rhythmbox"] { assert !is_browser(id) }
+    for (id, name) in [("Spotify.exe", "Spotify"), ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify"), ("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Media Player"), ("foobar2000.exe", "foobar2000")] { assert player_name(id) == name }
+    assert (Track { title: "A video", ids: ["Helium", "chromium.instance4021"] }).activity() is .None
+    assert (Track { title: "A video", ids: ["Mystery"], id: "/org/chromium/MediaPlayer2/TrackList/TrackFooBar" }).activity() is .None
+    assert (Track { title: "  ", ids: ["vlc"] }).activity() is .None
+}
+
+test "what a player's properties say" {
+    for (status, is) in [("Playing", "Everlong"), ("Paused", "")] {
+        let b: Vec<u8> = []
+        let all = begin_list(mut b, 8)
+        even(mut b, 8); put_text(mut b, "Volume"); put_sign(mut b, "d"); even(mut b, 8); for _ in 0..8 { b.push(0) }
+        even(mut b, 8); put_text(mut b, "Metadata"); put_sign(mut b, "a{sv}")
+        let meta = begin_list(mut b, 8)
+        even(mut b, 8); put_text(mut b, "mpris:length"); put_sign(mut b, "x"); even(mut b, 8); for _ in 0..8 { b.push(1) }
+        even(mut b, 8); put_text(mut b, "xesam:artist"); put_sign(mut b, "as")
+        let who = begin_list(mut b, 4)
+        put_text(mut b, "Foo Fighters"); put_text(mut b, "Friends")
+        end_list(mut b, who)
+        even(mut b, 8); put_text(mut b, "mpris:trackid"); put_sign(mut b, "o"); put_text(mut b, "/track/7")
+        even(mut b, 8); put_text(mut b, "xesam:title"); put_sign(mut b, "s"); put_text(mut b, "Everlong")
+        end_list(mut b, meta)
+        even(mut b, 8); put_text(mut b, "PlaybackStatus"); put_sign(mut b, "s"); put_text(mut b, status)
+        end_list(mut b, all)
+        let t = track_in(Mail { kind: ANSWER, silent: false, serial: 1, body: b })
+        assert t.title == is && (is == "" || (t.artist == "Foo Fighters, Friends" && t.id == "/track/7"))
+    }
+}
+
+test "invites are made, listed and taken back" {
+    let s = on_with_all()?
+    let mine: str = "{\"code\":\"PALA-AAAA-BBBB\",\"createdAt\":1790000000000,\"expiresAt\":1792592000000,\"status\":\"available\",\"link\":\"https://p.example/join/PALA-AAAA-BBBB\"}"
+    let old: str = "{\"code\":\"PALA-CCCC-DDDD\",\"createdAt\":1780000000000,\"status\":\"used\",\"usedBy\":\"amy\"}"
+    s.submit("/invites")
+    assert s.outbox[0].contains("\"getInvites\":{}")
+    feed(mut s, "{\"re\":${s.next_id - 1},\"myInvites\":{\"list\":[$old],\"remaining\":3,\"refillsAt\":1790812800000}}")?
+    assert line_from_end(s, 2).starts_with("3 invites left this month") && line_from_end(s, 1) == "PALA-CCCC-DDDD   Used by amy"
+    s.submit("/invites new")
+    assert s.outbox[1].contains("\"createInvite\":{}")
+    feed(mut s, "{\"re\":${s.next_id - 1},\"myInvites\":{\"list\":[$old,$mine],\"remaining\":0,\"refillsAt\":1790812800000}}")?
+    assert line_from_end(s, 2) == "Your invite: https://p.example/join/PALA-AAAA-BBBB" && line_from_end(s, 1) == "Good until October 21, for one person. No invites left this month. More on October 1."
+    s.cancel_invite("PALA-AAAA-BBBB")
+    assert s.outbox[2].contains("\"cancelInvite\":{\"code\":\"PALA-AAAA-BBBB\"}") && s.inviting.busy
+    feed(mut s, "{\"re\":${s.next_id - 1},\"error\":{\"code\":\"invalidInvite\",\"message\":\"No such invite.\"}}")?
+    assert !s.inviting.busy && s.inviting.trouble == "No such invite." && s.inviting.list.len() == 2
+}

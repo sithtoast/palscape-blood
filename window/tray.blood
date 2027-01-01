@@ -56,7 +56,7 @@ const PROPS: str = "org.freedesktop.DBus.Properties"
 
 /// The icon as the desktop's panel sees it.
 pub struct TrayItem {
-    priv bus: Bus = Bus {}
+    priv bus: pal.Bus = pal.Bus.new()
     /// The icon's sizes: its side twice, then its pixels, for each.
     pub art: Vec<u32> = []
     /// Whether a panel shows it.
@@ -90,7 +90,7 @@ pub fn TrayItem.step(mut t: TrayItem, now: u64, look: (i32, str)) -> i32 needs {
     }
     let picked: i32 = 0
     while t.bus.mail() is .Some(m) {
-        if m.kind == CALL {
+        if m.kind == pal.CALL {
             let (r, pick) = tray_answer(m, look, t.art, t.made)
             if pick != 0 { picked = pick }
             match r { .Some((sign, body)) => t.bus.answer(m, sign, body), .None => t.bus.refuse(m) }
@@ -101,7 +101,7 @@ pub fn TrayItem.step(mut t: TrayItem, now: u64, look: (i32, str)) -> i32 needs {
         if t.asked != 0 { t.up = false; t.who = "" }
         t.ask_at = now + 3000
         let b: Vec<u8> = []
-        put_text(mut b, WATCHER)
+        pal.put_text(mut b, WATCHER)
         t.found = ""
         t.asked = t.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", b)
     }
@@ -110,8 +110,8 @@ pub fn TrayItem.step(mut t: TrayItem, now: u64, look: (i32, str)) -> i32 needs {
             t.bus.tell("/StatusNotifierItem", ITEM, "NewIcon", "", [])
             t.made += 1
             let b: Vec<u8> = []
-            put_u32(mut b, t.made)
-            put_i32(mut b, 0)
+            pal.put_u32(mut b, t.made)
+            pal.put_i32(mut b, 0)
             t.bus.tell("/MenuBar", DBUSMENU, "LayoutUpdated", "ui", b)
         }
         if was.0 != look.0 || was.1 != look.1 { t.bus.tell("/StatusNotifierItem", ITEM, "NewToolTip", "", []) }
@@ -122,15 +122,15 @@ pub fn TrayItem.step(mut t: TrayItem, now: u64, look: (i32, str)) -> i32 needs {
 }
 
 /// The answers to who draws the tray, and whether there's one to draw in.
-priv fn TrayItem.hear(mut t: TrayItem, m: Mail) {
+priv fn TrayItem.hear(mut t: TrayItem, m: pal.Mail) {
     let r = m.reader()
     t.asked = 0
-    if m.kind != ANSWER { t.up = false; t.who = ""; return }
+    if m.kind != pal.ANSWER { t.up = false; t.who = ""; return }
     if t.found.len() == 0 {
         t.found = r.text()
         let b: Vec<u8> = []
-        put_text(mut b, WATCHER)
-        put_text(mut b, "IsStatusNotifierHostRegistered")
+        pal.put_text(mut b, WATCHER)
+        pal.put_text(mut b, "IsStatusNotifierHostRegistered")
         t.asked = t.bus.call(WATCHER, "/StatusNotifierWatcher", PROPS, "Get", "ss", b)
         return
     }
@@ -138,7 +138,7 @@ priv fn TrayItem.hear(mut t: TrayItem, m: Mail) {
     if t.up && t.found != t.who {
         // Our own name on the bus, as Ubuntu's and KDE's both take.
         let b: Vec<u8> = []
-        put_text(mut b, t.bus.me)
+        pal.put_text(mut b, t.bus.me)
         let _ = t.bus.call(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", "s", b)
     }
     t.who = if t.up { t.found.clone() } else { "" }
@@ -149,7 +149,7 @@ priv fn TrayItem.hear(mut t: TrayItem, m: Mail) {
 const ABOUT_ITEM: str = "<node><interface name=\"org.kde.StatusNotifierItem\"><property name=\"Category\" type=\"s\" access=\"read\"/><property name=\"Id\" type=\"s\" access=\"read\"/><property name=\"Title\" type=\"s\" access=\"read\"/><property name=\"Status\" type=\"s\" access=\"read\"/><property name=\"WindowId\" type=\"i\" access=\"read\"/><property name=\"IconName\" type=\"s\" access=\"read\"/><property name=\"IconPixmap\" type=\"a(iiay)\" access=\"read\"/><property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/><property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/><property name=\"Menu\" type=\"o\" access=\"read\"/><method name=\"Activate\"><arg name=\"x\" type=\"i\" direction=\"in\"/><arg name=\"y\" type=\"i\" direction=\"in\"/></method><method name=\"SecondaryActivate\"><arg name=\"x\" type=\"i\" direction=\"in\"/><arg name=\"y\" type=\"i\" direction=\"in\"/></method><signal name=\"NewIcon\"/><signal name=\"NewToolTip\"/></interface></node>"
 
 /// The answer to a call, with its signature, and what was picked by it. No answer when there's no such thing.
-pub fn tray_answer(m: Mail, look: (i32, str), art: Vec<u32>, made: u32) -> (Option<(str, Vec<u8>)>, i32) {
+pub fn tray_answer(m: pal.Mail, look: (i32, str), art: Vec<u32>, made: u32) -> (Option<(str, Vec<u8>)>, i32) {
     let r = m.reader()
     let b: Vec<u8> = []
     let status: i32 = look.0
@@ -159,14 +159,14 @@ pub fn tray_answer(m: Mail, look: (i32, str), art: Vec<u32>, made: u32) -> (Opti
         if m.member == "Get" && put_prop(mut b, of, r.text(), look, art) { return (.Some(("v", b)), 0) }
         return (.None, 0)
     }
-    if m.member == "Introspect" && m.path == "/StatusNotifierItem" { put_text(mut b, ABOUT_ITEM); return (.Some(("s", b)), 0) }
+    if m.member == "Introspect" && m.path == "/StatusNotifierItem" { pal.put_text(mut b, ABOUT_ITEM); return (.Some(("s", b)), 0) }
     if m.iface == ITEM { return (.Some(("", b)), if m.member == "Activate" || m.member == "SecondaryActivate" { 1 } else { 0 }) }
     if m.iface != DBUSMENU { return (.None, 0) }
     if m.member == "GetLayout" {
         let id: i32 = r.int()
         let deep: i32 = r.int()
         if id < 0 || id.to_u64() > TRAY_MENU.len() { return (.None, 0) }
-        put_u32(mut b, made)
+        pal.put_u32(mut b, made)
         put_layout(mut b, id.to_u64(), deep != 0, status)
         return (.Some(("u(ia{sv}av)", b)), 0)
     }
@@ -176,14 +176,14 @@ pub fn tray_answer(m: Mail, look: (i32, str), art: Vec<u32>, made: u32) -> (Opti
         for _ in 0..std.num.min(n, 100) { want.push(r.int()) }
         // None in particular is all of them.
         if n == 0 { for i in 0..TRAY_MENU.len() + 1 { want.push(i.to_i32()) } }
-        let all = begin_list(mut b, 8)
+        let all = pal.begin_list(mut b, 8)
         for id in want {
             if id < 0 || id.to_u64() > TRAY_MENU.len() { continue }
-            even(mut b, 8)
-            put_i32(mut b, id)
+            pal.even(mut b, 8)
+            pal.put_i32(mut b, id)
             put_choice(mut b, id.to_u64(), status)
         }
-        end_list(mut b, all)
+        pal.end_list(mut b, all)
         return (.Some(("a(ia{sv})", b)), 0)
     }
     if m.member == "Event" { let id: i32 = r.int(); return (.Some(("", b)), clicked(id, r.text())) }
@@ -201,11 +201,11 @@ pub fn tray_answer(m: Mail, look: (i32, str), art: Vec<u32>, made: u32) -> (Opti
             r.skip("v", mut i)
             let _ = r.number()
         }
-        put_u32(mut b, 0)
+        pal.put_u32(mut b, 0)
         return (.Some(("ai", b)), picked)
     }
-    if m.member == "AboutToShow" { put_u32(mut b, 0); return (.Some(("b", b)), 0) }
-    if m.member == "AboutToShowGroup" { put_u32(mut b, 0); put_u32(mut b, 0); return (.Some(("aiai", b)), 0) }
+    if m.member == "AboutToShow" { pal.put_u32(mut b, 0); return (.Some(("b", b)), 0) }
+    if m.member == "AboutToShowGroup" { pal.put_u32(mut b, 0); pal.put_u32(mut b, 0); return (.Some(("aiai", b)), 0) }
     (.None, 0)
 }
 
@@ -213,7 +213,7 @@ priv fn clicked(id: i32, what: str) -> i32 { if id >= 1 && id.to_u64() <= TRAY_M
 
 /// The pictures, in every size up to 48: a(iiay), with the bytes of a pixel from alpha to blue.
 priv fn put_art(mut b: Vec<u8>, art: Vec<u32>, status: i32) {
-    let all = begin_list(mut b, 8)
+    let all = pal.begin_list(mut b, 8)
     let at: u64 = 0
     while status >= 0 && at + 2 <= art.len() {
         let side: u64 = art[at].to_u64()
@@ -222,15 +222,15 @@ priv fn put_art(mut b: Vec<u8>, art: Vec<u32>, status: i32) {
         if side <= 48 {
             let px: Vec<u32> = art[at..at + side * side].to_vec()
             badge(mut px, side, status)
-            even(mut b, 8)
-            put_u32(mut b, side.to_u32())
-            put_u32(mut b, side.to_u32())
-            put_u32(mut b, (side * side * 4).to_u32())
+            pal.even(mut b, 8)
+            pal.put_u32(mut b, side.to_u32())
+            pal.put_u32(mut b, side.to_u32())
+            pal.put_u32(mut b, (side * side * 4).to_u32())
             for c in px { for sh in [24u32, 16, 8, 0] { b.push((c >> sh & 255).to_u8()) } }
         }
         at += side * side
     }
-    end_list(mut b, all)
+    pal.end_list(mut b, all)
 }
 
 /// The names that are only words.
@@ -244,39 +244,39 @@ const MENU_NAMES: [str; 4] = ["Version", "TextDirection", "Status", "IconThemePa
 /// One property as a variant. False for one there isn't.
 priv fn put_prop(mut b: Vec<u8>, iface: str, name: str, look: (i32, str), art: Vec<u32>) -> bool {
     if iface == DBUSMENU {
-        if name == "Version" { put_sign(mut b, "u"); put_u32(mut b, 3) }
-        else if name == "TextDirection" { put_sign(mut b, "s"); put_text(mut b, "ltr") }
-        else if name == "Status" { put_sign(mut b, "s"); put_text(mut b, "normal") }
-        else if name == "IconThemePath" { put_sign(mut b, "as"); put_u32(mut b, 0) }
+        if name == "Version" { pal.put_sign(mut b, "u"); pal.put_u32(mut b, 3) }
+        else if name == "TextDirection" { pal.put_sign(mut b, "s"); pal.put_text(mut b, "ltr") }
+        else if name == "Status" { pal.put_sign(mut b, "s"); pal.put_text(mut b, "normal") }
+        else if name == "IconThemePath" { pal.put_sign(mut b, "as"); pal.put_u32(mut b, 0) }
         else { return false }
         return true
     }
     if iface != ITEM { return false }
-    for (n, is) in ITEM_WORDS { if n == name { put_sign(mut b, "s"); put_text(mut b, is); return true } }
-    if name == "WindowId" { put_sign(mut b, "i"); put_i32(mut b, 0) }
-    else if name == "ItemIsMenu" { put_sign(mut b, "b"); put_u32(mut b, 0) }
-    else if name == "Menu" { put_sign(mut b, "o"); put_text(mut b, "/MenuBar") }
-    else if name == "IconPixmap" { put_sign(mut b, "a(iiay)"); put_art(mut b, art, look.0) }
-    else if name == "OverlayIconPixmap" || name == "AttentionIconPixmap" { put_sign(mut b, "a(iiay)"); put_art(mut b, art, -1) }
-    else if name == "ToolTip" { put_sign(mut b, "(sa(iiay)ss)"); even(mut b, 8); put_text(mut b, ""); put_art(mut b, art, -1); put_text(mut b, look.1); put_text(mut b, "") }
+    for (n, is) in ITEM_WORDS { if n == name { pal.put_sign(mut b, "s"); pal.put_text(mut b, is); return true } }
+    if name == "WindowId" { pal.put_sign(mut b, "i"); pal.put_i32(mut b, 0) }
+    else if name == "ItemIsMenu" { pal.put_sign(mut b, "b"); pal.put_u32(mut b, 0) }
+    else if name == "Menu" { pal.put_sign(mut b, "o"); pal.put_text(mut b, "/MenuBar") }
+    else if name == "IconPixmap" { pal.put_sign(mut b, "a(iiay)"); put_art(mut b, art, look.0) }
+    else if name == "OverlayIconPixmap" || name == "AttentionIconPixmap" { pal.put_sign(mut b, "a(iiay)"); put_art(mut b, art, -1) }
+    else if name == "ToolTip" { pal.put_sign(mut b, "(sa(iiay)ss)"); pal.even(mut b, 8); pal.put_text(mut b, ""); put_art(mut b, art, -1); pal.put_text(mut b, look.1); pal.put_text(mut b, "") }
     else { return false }
     true
 }
 
 priv fn put_props(mut b: Vec<u8>, iface: str, look: (i32, str), art: Vec<u32>) {
-    let all = begin_list(mut b, 8)
+    let all = pal.begin_list(mut b, 8)
     let names: Vec<str> = []
     if iface == DBUSMENU { for n in MENU_NAMES { names.push(n.clone()) } }
     if iface == ITEM { for (n, _) in ITEM_WORDS { names.push(n.clone()) }; for n in ITEM_REST { names.push(n.clone()) } }
-    for n in names { even(mut b, 8); put_text(mut b, n); let _ = put_prop(mut b, iface, n, look, art) }
-    end_list(mut b, all)
+    for n in names { pal.even(mut b, 8); pal.put_text(mut b, n); let _ = put_prop(mut b, iface, n, look, art) }
+    pal.end_list(mut b, all)
 }
 
-priv fn put_pair(mut b: Vec<u8>, key: str, is: str) { even(mut b, 8); put_text(mut b, key); put_sign(mut b, "s"); put_text(mut b, is) }
+priv fn put_pair(mut b: Vec<u8>, key: str, is: str) { pal.even(mut b, 8); pal.put_text(mut b, key); pal.put_sign(mut b, "s"); pal.put_text(mut b, is) }
 
 /// What a menu item is like: a{sv}. Number 0 is the menu itself, and the rest are TRAY_MENU's, from 1.
 priv fn put_choice(mut b: Vec<u8>, id: u64, status: i32) {
-    let all = begin_list(mut b, 8)
+    let all = pal.begin_list(mut b, 8)
     if id == 0 { put_pair(mut b, "children-display", "submenu") }
     else {
         let (pick, label) = TRAY_MENU[id - 1]
@@ -284,21 +284,21 @@ priv fn put_choice(mut b: Vec<u8>, id: u64, status: i32) {
         else { put_pair(mut b, "label", label) }
         if pick == 2 || pick == 3 {
             put_pair(mut b, "toggle-type", "checkmark")
-            even(mut b, 8)
-            put_text(mut b, "toggle-state")
-            put_sign(mut b, "i")
-            put_i32(mut b, if marked(pick, status) { 1 } else { 0 })
+            pal.even(mut b, 8)
+            pal.put_text(mut b, "toggle-state")
+            pal.put_sign(mut b, "i")
+            pal.put_i32(mut b, if marked(pick, status) { 1 } else { 0 })
         }
     }
-    end_list(mut b, all)
+    pal.end_list(mut b, all)
 }
 
 /// (ia{sv}av): an item and, for the menu itself, what's in it.
 priv fn put_layout(mut b: Vec<u8>, id: u64, deep: bool, status: i32) {
-    even(mut b, 8)
-    put_i32(mut b, id.to_i32())
+    pal.even(mut b, 8)
+    pal.put_i32(mut b, id.to_i32())
     put_choice(mut b, id, status)
-    let kids = begin_list(mut b, 1)
-    if id == 0 && deep { for i in 1..TRAY_MENU.len() + 1 { put_sign(mut b, "(ia{sv}av)"); put_layout(mut b, i, false, status) } }
-    end_list(mut b, kids)
+    let kids = pal.begin_list(mut b, 1)
+    if id == 0 && deep { for i in 1..TRAY_MENU.len() + 1 { pal.put_sign(mut b, "(ia{sv}av)"); put_layout(mut b, i, false, status) } }
+    pal.end_list(mut b, kids)
 }

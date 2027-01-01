@@ -246,7 +246,7 @@ pub fn prepare(bytes: [u8], can_gif: bool = true) -> Parcel fails { Unfit } {
     still(upright(bytes)?)?
 }
 
-priv fn upright(bytes: [u8]) -> image.Image fails { Unfit } {
+fn upright(bytes: [u8]) -> image.Image fails { Unfit } {
     let caps = image.Caps { max_pixels: 64000000 }
     let .Some(h) = image.probe(bytes, caps) else { fail .NoPicture }
     // A photo from a phone is many times what goes out.
@@ -255,7 +255,7 @@ priv fn upright(bytes: [u8]) -> image.Image fails { Unfit } {
     turned(pic, if h.format is .Jpeg { orientation(bytes) } else { 1 })
 }
 
-priv fn first_frame(gif: [u8]) -> image.Image fails { Unfit } {
+fn first_frame(gif: [u8]) -> image.Image fails { Unfit } {
     try {
         let r = image.gif_open(gif, image.Caps {})?
         if image.gif_next(gif, mut r)? is .Some(_) { let f = r.frame(); image.Image { w: f.w, h: f.h, pixels: f.pixels.clone() } } else { fail Unfit.NoPicture }
@@ -647,20 +647,33 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.sta
 /// A path with `~` written out.
 pub fn whole_path(path: str) -> str needs { std.sys.Env } { if path.starts_with("~/") { "${std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? "~"}${path[1..]}" } else { path.clone() } }
 
+fn read_picture(at: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    if !is_file(at) { return .Err("There's no file called $at.") }
+    try { .Ok(std.sys.Fs.read_regular_bounded(at, 100000000)?) } catch { _ => .Err("$at can't be read.") }
+}
+
 /// Reads a picture's file and makes it ready, or says why not.
 pub fn prepare_file(at: str, can_gif: bool) -> Result<Parcel, str> needs { std.sys.Fs } {
-    if !is_file(at) { return .Err("There's no file called $at.") }
-    let bytes: std.bytes.Bytes = try { std.sys.Fs.read_regular_bounded(at, 100000000)? } catch { _ => return .Err("$at can't be read.") }
+    let bytes: std.bytes.Bytes = match read_picture(at) { .Ok(b) => b, .Err(why) => return .Err(why) }
     try { .Ok(prepare(bytes.view_of(), can_gif)?) } catch { u => .Err(u.words()) }
 }
 
-/// Does what `/picture` and `/save` asked for. True when there was something.
+/// Does what `/picture`, `/save`, `/gif` and `/icon` asked for. True when there was something.
 pub fn State.errands(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
     let did: bool = false
     for (id, path, said) in std.mem.take(mut s.album.picks) {
         did = true
         let .Some(i) = s.chat_at(id) else { continue }
         match prepare_file(whole_path(path), s.can_gif) { .Ok(p) => { if p.note.len() > 0 { note_in(mut s, i, p.note.clone()) }; s.send_picture(i, said, p) }, .Err(why) => note_in(mut s, i, why.clone()) }
+    }
+    for (id, bytes) in s.taken() {
+        did = true
+        let .Some(i) = s.chat_at(id) else { continue }
+        match try { Result<Parcel, str>.Ok(prepare(bytes[..], s.can_gif)?) } catch { u => .Err(u.words()) } { .Ok(p) => s.send_picture(i, "", p), .Err(why) => note_in(mut s, i, why.clone()) }
+    }
+    if s.icon_from.len() > 0 {
+        did = true
+        match icon_file(whole_path(std.mem.take(mut s.icon_from))) { .Ok(data) => s.send_icon(data, true), .Err(why) => s.note(why) }
     }
     let waiting: Vec<(u64, Picture)> = []
     for (id, p) in std.mem.take(mut s.album.keeps) {
@@ -707,4 +720,4 @@ pub fn Picture.sketched(p: Picture, cols: u64, rows: u64) -> Vec<Vec<Bit>> {
 priv fn dot(pic: image.Image, x: u64, y: u64) -> u32 { let at: u64 = (y * pic.w.to_u64() + x) * 4; pic.pixels[at].to_u32() << 16 | pic.pixels[at + 1].to_u32() << 8 | pic.pixels[at + 2].to_u32() }
 
 /// What's going on in conversation `i`, for the line over where you write.
-pub fn State.goings_on(s: State, i: u64) -> str { if s.sending(i) is .Some(n) { "Sending your picture… $n%" } else { s.chats[i].typing_now() } }
+pub fn State.goings_on(s: State, i: u64) -> str { if s.sending(i) is .Some(n) { "Sending your picture… $n%" } else if s.taking(i) { "Getting the GIF…" } else { s.chats[i].typing_now() } }

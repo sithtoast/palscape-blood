@@ -2,43 +2,43 @@ namespace palscape.window
 
 test "a D-Bus message comes back as it went out" {
     let body: Vec<u8> = []
-    put_text(mut body, "org.kde.StatusNotifierWatcher")
-    put_i32(mut body, -5)
-    let b: Vec<u8> = letter(CALL, 2, 7, 0, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "", "si", body)
+    pal.put_text(mut body, "org.kde.StatusNotifierWatcher")
+    pal.put_i32(mut body, -5)
+    let b: Vec<u8> = pal.letter(pal.CALL, 2, 7, 0, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "", "si", body)
     // The first bytes as the standard has them: little-endian, a call, no starting programs, version 1.
     assert b[0] == 'l' && b[1] == 1 && b[2] == 2 && b[3] == 1 && b.len() % 8 == body.len() % 8
-    let .Some((m, size)) = unletter(b) else { assert false; return }
+    let .Some((m, size)) = pal.unletter(b) else { assert false; return }
     assert size == b.len() && m.serial == 7 && m.path == "/org/freedesktop/DBus" && m.iface == "org.freedesktop.DBus" && m.member == "GetNameOwner" && m.sign == "si"
     let r = m.reader()
     assert r.text() == "org.kde.StatusNotifierWatcher" && r.int() == -5 && r.done()
     // Cut short it waits for the rest, and nonsense is known for what it is.
-    for n in 0..b.len() { assert unletter(b[0..n]) is .None }
+    for n in 0..b.len() { assert pal.unletter(b[0..n]) is .None }
     b[0] = 'x'
-    let .Some((_, none)) = unletter(b) else { assert false; return }
+    let .Some((_, none)) = pal.unletter(b) else { assert false; return }
     assert none == 0
 }
 
 test "nothing sent to us can break the reader" (seed: u64, mut random: std.Tape) {
-    let b: Vec<u8> = letter(CALL, 0, 9, 3, "a.b", "/MenuBar", DBUSMENU, "EventGroup", "", "a(isvu)", [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    let b: Vec<u8> = pal.letter(pal.CALL, 0, 9, 3, "a.b", "/MenuBar", DBUSMENU, "EventGroup", "", "a(isvu)", [1, 2, 3, 4, 5, 6, 7, 8, 9])
     for _ in 0..random.pick(8) { b[4 + random.pick(b.len() - 4)] = random.pick(256).to_u8() }
-    if unletter(b) is .Some((m, _)) { for what in ["EventGroup", "GetGroupProperties", "GetLayout", "Event"] { m.member = what.clone(); m.iface = DBUSMENU; let _ = tray_answer(m, (0, "x"), [], 1) } }
+    if pal.unletter(b) is .Some((m, _)) { for what in ["EventGroup", "GetGroupProperties", "GetLayout", "Event"] { m.member = what.clone(); m.iface = DBUSMENU; let _ = tray_answer(m, (0, "x"), [], 1) } }
 }
 
 test "where the session's bus is" {
-    assert bus_path("unix:path=/run/user/1000/bus") == "/run/user/1000/bus"
-    assert bus_path("tcp:host=x;unix:guid=12,path=/tmp/a%2db%20c;unix:path=/no") == "/tmp/a-b c"
-    assert bus_path("unix:abstract=/tmp/x") == "" && bus_path("") == ""
+    assert pal.bus_path("unix:path=/run/user/1000/bus") == "/run/user/1000/bus"
+    assert pal.bus_path("tcp:host=x;unix:guid=12,path=/tmp/a%2db%20c;unix:path=/no") == "/tmp/a-b c"
+    assert pal.bus_path("unix:abstract=/tmp/x") == "" && pal.bus_path("") == ""
 }
 
-priv fn asked(iface: str, member: str, sign: str, body: Vec<u8>) -> Mail { Mail { kind: CALL, silent: false, serial: 1, path: "/MenuBar", iface: iface.clone(), member: member.clone(), sign: sign.clone(), body: body.clone() } }
+priv fn asked(iface: str, member: str, sign: str, body: Vec<u8>) -> pal.Mail { pal.Mail { kind: pal.CALL, silent: false, serial: 1, path: "/MenuBar", iface: iface.clone(), member: member.clone(), sign: sign.clone(), body: body.clone() } }
 
 test "the tray's menu is as the desktop wants it, with a mark for how you are" {
     let b: Vec<u8> = []
-    put_i32(mut b, 0); put_i32(mut b, -1); put_u32(mut b, 0)
+    pal.put_i32(mut b, 0); pal.put_i32(mut b, -1); pal.put_u32(mut b, 0)
     let (got, pick) = tray_answer(asked(DBUSMENU, "GetLayout", "iias", b), (1, "tip"), [], 4)
     let .Some((sign, body)) = got else { assert false; return }
     assert sign == "u(ia{sv}av)" && pick == 0
-    let r = Reader { b: body }
+    let r = pal.Reader { b: body }
     assert r.number() == 4
     r.even(8)
     assert r.int() == 0
@@ -67,14 +67,14 @@ test "clicks on the tray's icon and its menu are picked up" {
     let (_, pick) = tray_answer(asked(ITEM, "Activate", "ii", [0, 0, 0, 0, 0, 0, 0, 0]), (0, ""), [], 1)
     assert pick == 1
     let b: Vec<u8> = []
-    put_i32(mut b, 7); put_text(mut b, "clicked"); put_sign(mut b, "s"); put_text(mut b, ""); put_u32(mut b, 0)
+    pal.put_i32(mut b, 7); pal.put_text(mut b, "clicked"); pal.put_sign(mut b, "s"); pal.put_text(mut b, ""); pal.put_u32(mut b, 0)
     let (_, pick) = tray_answer(asked(DBUSMENU, "Event", "isvu", b), (0, ""), [], 1)
     assert pick == 5
     // Several at once, of which the first only says it was pointed at.
     let b: Vec<u8> = []
-    let all = begin_list(mut b, 8)
-    for (id, what) in [(6i32, "hovered"), (3i32, "clicked")] { even(mut b, 8); put_i32(mut b, id); put_text(mut b, what); put_sign(mut b, "ai"); put_u32(mut b, 4); put_u32(mut b, 1); put_u32(mut b, 5) }
-    end_list(mut b, all)
+    let all = pal.begin_list(mut b, 8)
+    for (id, what) in [(6i32, "hovered"), (3i32, "clicked")] { pal.even(mut b, 8); pal.put_i32(mut b, id); pal.put_text(mut b, what); pal.put_sign(mut b, "ai"); pal.put_u32(mut b, 4); pal.put_u32(mut b, 1); pal.put_u32(mut b, 5) }
+    pal.end_list(mut b, all)
     let (_, pick) = tray_answer(asked(DBUSMENU, "EventGroup", "a(isvu)", b), (0, ""), [], 1)
     assert pick == 2
     let (none, _) = tray_answer(asked(PROPS, "Get", "ss", []), (0, ""), [], 1)
@@ -87,10 +87,10 @@ test "the icon gets a dot in its corner, in the status's color" {
     assert px[0] == 0 && px[11 * 16 + 11] == 0xFFF5A623
     let art: Vec<u32> = [2, 2, 0xFF112233, 0, 0, 0, 1, 1, 0x80445566]
     let b: Vec<u8> = []
-    put_text(mut b, ITEM); put_text(mut b, "IconPixmap")
+    pal.put_text(mut b, ITEM); pal.put_text(mut b, "IconPixmap")
     let (got, _) = tray_answer(asked(PROPS, "Get", "ss", b), (0, ""), art, 1)
     let .Some((_, body)) = got else { assert false; return }
-    let r = Reader { b: body }
+    let r = pal.Reader { b: body }
     assert r.sign() == "a(iiay)"
     let end: u64 = r.number().to_u64()
     r.even(8)
@@ -137,17 +137,17 @@ test "what a Wayland desktop has" {
         let last: i64 = -1
         for (name, is, version) in [(4u32, "wl_output", 4u32), (9u32, "wl_seat", 9u32), (12u32, "ext_idle_notifier_v1", 3u32)] {
             let b: Vec<u8> = []
-            put_u32(mut b, name)
-            put_u32(mut b, is.len().to_u32() + 1)
+            pal.put_u32(mut b, name)
+            pal.put_u32(mut b, is.len().to_u32() + 1)
             put(mut b, is)
             b.push(0)
-            put_u32(mut b, version)
-            let r = Reader { b }
+            pal.put_u32(mut b, version)
+            let r = pal.Reader { b }
             w.hear(9000, 2, 0, mut r, mut last)
             assert r.done()
         }
         assert w.seat == 9 && w.notifier == 12 && w.version == 2 && !w.on
-        let none = Reader { b: [] }
+        let none = pal.Reader { b: [] }
         w.hear(9000, 7, 0, mut none, mut last)
         assert w.on && last == 0
         w.hear(9000, 6, 0, mut none, mut last)

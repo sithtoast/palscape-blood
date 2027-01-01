@@ -1,0 +1,127 @@
+/// Looking for GIFs, against what the server sends.
+namespace pal
+
+/// Signed on, with an encrypted IM with amy open.
+priv fn looking() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sealing.able = true
+    s.sealing.loud = true
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"pictures\",\"gifs\",\"gifSearch\",\"gifMotion\"]}}")?
+    s.sealing.phase = .On
+    let i: u64 = open_chat(mut s, .Im, "amy")
+    s.show(i)
+    s.outbox.clear()
+    s
+}
+
+priv fn reply_to(mut s: State, back: u64, body: str) fails { std.json.Bad } { let id: u64 = s.next_id - back; feed(mut s, "{\"re\":$id,$body}")? }
+priv fn said_last(s: State, back: u64) -> str { let c = s.chats[s.active]; c.lines[c.lines.len() - back].text.clone() }
+
+test "a search fills the list, a page at a time, and an old answer doesn't" {
+    let s = looking()?
+    s.look_for("  cats ")
+    assert s.outbox[0].contains("\"searchGIFs\":{\"query\":\"cats\",\"page\":1}") && s.hunt.busy
+    s.look_for("dogs")
+    reply_to(mut s, 2, "\"gifResults\":{\"query\":\"cats\",\"page\":1,\"more\":false,\"results\":[{\"slug\":\"a-cat\",\"title\":\"Cat\",\"width\":1,\"height\":1}]}")?
+    assert s.hunt.list.len() == 0 && s.hunt.busy
+    reply_to(mut s, 1, "\"gifResults\":{\"query\":\"dogs\",\"page\":1,\"more\":true,\"results\":[{\"slug\":\"dog-1\",\"title\":\"Dog\",\"width\":200,\"height\":100},{\"slug\":\"../x\",\"title\":\"\",\"width\":1,\"height\":1}]}")?
+    assert s.hunt.list.len() == 1 && s.hunt.more && s.hunt.done && !s.hunt.busy
+    s.look_further()
+    assert s.outbox[2].contains("\"query\":\"dogs\",\"page\":2")
+    // What's on both pages is there once.
+    reply_to(mut s, 1, "\"gifResults\":{\"query\":\"dogs\",\"page\":2,\"more\":false,\"results\":[{\"slug\":\"dog-1\",\"title\":\"Dog\",\"width\":200,\"height\":100},{\"slug\":\"dog_2\",\"title\":\"\",\"width\":1,\"height\":1}]}")?
+    assert s.hunt.list.len() == 2 && !s.hunt.more
+    s.look_further()
+    assert s.outbox.len() == 3
+    s.look_for("")
+    reply_to(mut s, 1, "\"error\":{\"code\":\"noGIFSearch\",\"message\":\"KLIPY isn't answering.\"}")?
+    assert s.hunt.trouble == "KLIPY isn't answering." && !s.hunt.busy
+    s.look_for("${std.text.join(["é" for _ in 0..150], "")}")
+    assert s.hunt.query.char_count() == 100
+}
+
+test "a GIF's stills come once, and it comes in parts" {
+    let s = looking()?
+    s.glimpse("dog-1")
+    s.glimpse("dog-1")
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"getGIFPreview\":{\"slug\":\"dog-1\"}")
+    reply_to(mut s, 1, "\"gifPreview\":{\"slug\":\"dog-1\",\"data\":\"AQID\"}")?
+    assert s.glimpsed("dog-1") == .Some([1u8, 2, 3])
+    s.glimpse("gone")
+    reply_to(mut s, 1, "\"error\":{\"code\":\"noSuchGIF\",\"message\":\"Gone.\"}")?
+    assert s.has_glimpse("gone") && s.glimpsed("gone") is .None
+    let id: u64 = s.chats[1].id
+    s.take_gif(1, "dog-1")
+    s.take_gif(1, "dog-1")
+    // The first part says how many there are, and then the rest are asked for together.
+    assert s.outbox.len() == 3 && s.outbox[2].contains("\"getGIFPart\":{\"slug\":\"dog-1\",\"index\":0}") && s.taking(1) && s.goings_on(1) == "Getting the GIF…"
+    reply_to(mut s, 1, "\"gifPart\":{\"slug\":\"dog-1\",\"index\":0,\"count\":3,\"data\":\"AQ==\"}")?
+    assert s.outbox.len() == 5 && s.outbox[4].contains("\"index\":2")
+    reply_to(mut s, 1, "\"gifPart\":{\"slug\":\"dog-1\",\"index\":2,\"count\":3,\"data\":\"Aw==\"}")?
+    assert s.taken().len() == 0
+    reply_to(mut s, 2, "\"gifPart\":{\"slug\":\"dog-1\",\"index\":1,\"count\":3,\"data\":\"Ag==\"}")?
+    let got = s.taken()
+    assert got.len() == 1 && got[0].0 == id && got[0].1 == [1u8, 2, 3] && !s.taking(1) && s.taken().len() == 0
+    // The moving one is apart from that.
+    s.roll("dog-1")
+    s.roll("dog-1")
+    assert s.outbox.len() == 6 && s.outbox[5].contains("getGIFMotion") && !s.taking(1)
+    reply_to(mut s, 1, "\"gifMotion\":{\"slug\":\"dog-1\",\"index\":0,\"count\":1,\"data\":\"BwA=\"}")?
+    assert s.rolled("dog-1") == .Some([7u8, 0])
+}
+
+test "a GIF that can't be had says so where it was to go" {
+    let s = looking()?
+    s.take_gif(1, "dog-1")
+    reply_to(mut s, 1, "\"gifPart\":{\"slug\":\"dog-1\",\"index\":0,\"count\":99999,\"data\":\"AQ==\"}")?
+    assert !s.taking(1) && said_last(s, 1).starts_with("That GIF couldn't be had")
+    s.take_gif(1, "dog-1")
+    reply_to(mut s, 1, "\"error\":{\"code\":\"noSuchGIF\",\"message\":\"KLIPY doesn't have it.\"}")?
+    assert !s.taking(1) && said_last(s, 1).contains("KLIPY doesn't have it.")
+    // Dropped while it came.
+    s.take_gif(1, "dog-1")
+    s.glimpse("dog-1")
+    assert s.dropped(500) && !s.taking(1) && !s.has_glimpse("dog-1")
+}
+
+test "links to a GIF's page" {
+    for (t, is) in [
+        ("https://klipy.com/gifs/dog-1", "dog-1"), (" https://www.klipy.com/gif/Dog_1/ ", "Dog_1"), ("HTTPS://KLIPY.COM/gifs/x?a=b/c", "x"), ("https://klipy.com/gifs/x#y", "x"),
+        ("https://klipy.com/gifs/", ""), ("https://klipy.com/gifs/a/b", ""), ("http://klipy.com/gifs/a", ""), ("https://klipy.com.evil.example/gifs/a", ""), ("https://me@klipy.com/gifs/a", ""),
+        ("look https://klipy.com/gifs/a", ""), ("https://klipy.com/gifs/a b", ""), ("https://klipy.com/stickers/a", ""), ("https://klipy.com/gifs/a%20", ""), ("https://", ""), ("", ""),
+    ] { assert klipy_link(t) == is }
+    let s = looking()?
+    assert s.linked_gif(1, "https://klipy.com/gifs/dog-1") == "dog-1" && s.linked_gif(0, "https://klipy.com/gifs/dog-1") == ""
+    s.hunting = false
+    assert s.linked_gif(1, "https://klipy.com/gifs/dog-1") == ""
+}
+
+test "looking from the terminal" {
+    let s = looking()?
+    s.submit("/gif dancing dog")
+    reply_to(mut s, 1, "\"gifResults\":{\"query\":\"dancing dog\",\"page\":1,\"more\":true,\"results\":[${std.text.join(["{\"slug\":\"dog-$i\",\"title\":\"${if i == 1 { "" } else { "Dog $i" }}\",\"width\":1,\"height\":1}" for i in 1..11], ",")}]}")?
+    assert said_last(s, 9) == "1. dog 1" && said_last(s, 2) == "8. Dog 8" && said_last(s, 1).contains("KLIPY") && said_last(s, 1).contains("/gif more")
+    s.submit("/gif more")
+    assert said_last(s, 2) == "10. Dog 10"
+    s.submit("/gif more")
+    assert s.outbox[1].contains("\"page\":2")
+    s.submit("/gif 2")
+    assert s.outbox[2].contains("\"getGIFPart\":{\"slug\":\"dog-2\"") && s.taking(1)
+    s.submit("/gif off")
+    s.submit("/gif cats")
+    assert s.outbox.len() == 3 && !s.can_look() && said_last(s, 1).contains("/gif on")
+    let kept = Settings {}
+    s.remember(mut kept)
+    assert !kept.hunting
+    s.submit("/gif on")
+    s.show(0)
+    s.submit("/gif cats")
+    assert said_last(s, 1) == "Pictures only go in IMs."
+    // The window has one of its own for it.
+    s.show(1)
+    s.sealing.loud = false
+    s.submit("/gif cats")
+    assert s.hunt.open && s.hunt.query == "cats"
+}

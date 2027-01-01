@@ -4,7 +4,7 @@ namespace palscape.window
 
 /// What was right-clicked. `Chat` is a group chat, by its `pal.Chat.id`.
 @derive(std.Eq, std.Show)
-pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Sounds, Updates, Reason, TextSize(u64), TextColor(u64), Marker(u64), Room(u64), Guest(u64, str), Topics, Scenes, Targets, Spots(u64), Picture(u64, str), ShowFrom }
+pub enum Subject { Buddy(str), Group(str), Person(str), MoveTo(str), Chat(u64), Country, MyCountry, Idle, Clear, Settings, Sounds, Updates, Reason, TextSize(u64), TextColor(u64), Marker(u64), Room(u64), Guest(u64, str), Topics, Scenes, Targets, Spots(u64), Picture(u64, str), ShowFrom }
 
 /// A menu open in one window, with its corner where the pointer was.
 @derive(std.Eq, std.Show)
@@ -70,6 +70,7 @@ pub fn items(a: App, of: Subject) -> Vec<Item> {
             out
         },
         .Idle => [Item { text: if m == 0 { "Never" } else { "After $m minutes" }, on: a.s.idle_after != m, msg: Msg.Idle(m) } for m in IDLES],
+        .Settings => settings(a),
         .Sounds => [Item { text: name.clone(), on: a.kept.sounds != id, msg: Msg.Sounds(id.clone()) } for (id, name) in PACKS],
         .Updates => [
             Item { text: "Check Now", on: !a.updates.busy, msg: Msg.Command("/update") },
@@ -185,19 +186,20 @@ pub fn popup(a: App, p: Pen, up: Popup, mut v: ui.View<Msg>) {
         shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3
     })
     let all: Vec<Item> = choices(a, up.of)
+    let wide: f32 = if up.of is .Settings { 226.0 } else { MENU_W }
     let tall: f32 = 10.0
     for it in all { tall += if it.text.len() > 0 { 22.0 } else { 11.0 } }
     // All of it stays in the window. The countries stay under their button, and scroll.
     let room: f32 = v.height() - 8.0 - if up.of is .Country | .MyCountry | .Reason { up.y } else { 0.0 }
     let h: f32 = std.num.min(tall, std.num.max(room, 32.0))
-    let x: f32 = std.num.max(std.num.min(up.x, v.width() - MENU_W - 4.0), 0.0)
+    let x: f32 = std.num.max(std.num.min(up.x, v.width() - wide - 4.0), 0.0)
     let y: f32 = std.num.max(std.num.min(up.y, v.height() - h - 4.0), 0.0)
     v.stack("popup", ui.Box { h: .Fill, style: over }) { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, .Unpop)
         v.col("away", ui.Box.fill()) { mut v => v.on_click(.Unpop); v.space() }
         v.on_input() { move e => match e.kind { .Down { button, .. } => if button == ui.Button.Right { .Send(.Unpop) } else { .Pass }, _ => .Pass } }
         v.col("at", ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-            v.scroll("card${a.popups}", ui.Box { w: .Fixed(MENU_W), h: .Fixed(h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
+            v.scroll("card${a.popups}", ui.Box { w: .Fixed(wide), h: .Fixed(h), pad: ui.Insets.all(5.0), style: card }) { mut v =>
                 for i in 0..all.len() {
                     if all[i].text.len() == 0 { v.col_ix(i, ui.Box { h: .Fixed(11.0), pad: ui.Insets.xy(8.0, 5.0) }) { mut v => rule(p, mut v, "r") }; continue }
                     v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, pad: ui.Insets { left: if all[i].tint is .Some(_) { 7.0 } else { 0.0 } } }) { mut v =>

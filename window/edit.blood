@@ -60,6 +60,16 @@ pub fn edit(a: App, p: Pen, mut v: ui.View<Msg>) {
                         }
                     }
                 }
+                if a.s.can_icon {
+                    let busy: bool = a.s.dressing.busy || a.gallery.busy == MY_ICON
+                    v.row("icon", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        side(p, mut v, "Icon")
+                        face(a, p, mut v, "i", a.s.avatar, a.s.my_icon(), 40.0)
+                        push_button(p, mut v, "pick", if busy { "Working…" } else if a.s.icon is .None { "Choose a Picture…" } else { "Change…" }, !busy, false, .PickIcon)
+                        if a.s.icon is .Some(_) { push_button(p, mut v, "drop", "Use My Emoji", !busy, false, .DropIcon) }
+                    }
+                    v.text_box("icon-is", if a.s.dressing.trouble.len() > 0 { a.s.dressing.trouble.clone() } else if a.s.icon_waits() { pal.ICON_WAITS.clone() } else { "Others see it beside your name. In a chat room's scene you're still your emoji." }, .Fill, .Hug, if a.s.dressing.trouble.len() > 0 { trouble } else { caption })
+                }
                 v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     side(p, mut v, "Name")
                     v.text_field("name", "Screen name", e.name, field_spec(p, mut v, e.name, true), |move c| Msg.NewNameEdit(move c))

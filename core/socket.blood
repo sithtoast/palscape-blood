@@ -1,8 +1,10 @@
 /// A Unix socket that never keeps anyone waiting: what's to go out goes when there's room, and what has come
 /// is there to take. The tray, the time without input and the sounds on Linux go through these.
-namespace palscape.window
+namespace pal
 
 pub struct Socket { priv fd: Option<std.os.Fd> = .None, priv out: std.bytes.Bytes = std.bytes.Bytes.new(), priv sent: u64 = 0, pub got: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn Socket.new() -> Socket { Socket {} }
 
 /// Goes to the socket at `path`. It's shut when there's nobody there.
 pub fn Socket.open(mut s: Socket, path: str) needs { std.sys.Unix, std.sys.Net } {

@@ -38,7 +38,7 @@ pub fn Held.drop(mut h: Held) needs { Native } {
 }
 
 /// The 64 bits at an address Windows wrote to.
-priv fn at_address(at: u64) -> u64 needs { Native } {
+pub fn at_address(at: u64) -> u64 needs { Native } {
     if !(std.os.target() is .Windows) || at == 0 { return 0 }
     let two: Vec<u32> = [0, 0]
     Native.copy_pixels(mut two, at, 8)

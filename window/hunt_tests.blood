@@ -1,0 +1,168 @@
+/// Finding GIFs, buddy icons, backdrops and inviting friends, in the window client.
+namespace palscape.window
+
+priv fn hunting() -> (App, u64) {
+    let a = App.new("n00b", "localhost", false, false, 0, Book.parse([]))
+    a.stage = .Connected
+    a.s.online = true
+    a.s.now = 1000000
+    a.s.me = "n00b"
+    a.s.avatar = "😎"
+    a.s.can_picture = true
+    a.s.can_gif = true
+    a.s.can_hunt = true
+    a.s.can_roll = true
+    a.s.can_icon = true
+    a.s.can_invite = true
+    a.s.can_share = true
+    a.s.sealing.phase = .On
+    a.s.buddies = [pal.Presence { name: "amy", status: "online", avatar: "👾", icon: .Some("http://localhost/media/amy.png") }]
+    hunt_does(mut a, .OpenIm("amy"))
+    let id: u64 = a.talks[a.talks.len() - 1].id
+    (a, id)
+}
+
+priv fn hunt_does(mut a: App, m: Msg) { let cmds = ui.Cmds.new<Msg>(); on(mut a, m.clone(), mut cmds) }
+
+priv fn hunt_view(win: Win, a: App) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 420.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, { a, mut v => draw(win, a, mut v) })
+    w
+}
+
+priv fn foot() -> ui.Id { ui.key("root").child("page").child("main").child("foot") }
+
+test "GIFs go under the shorter column" {
+    let list: Vec<pal.Gif> = [pal.Gif { slug: "a", width: 100, height: 200 }, pal.Gif { slug: "b", width: 100, height: 100 }, pal.Gif { slug: "c", width: 100, height: 50 }, pal.Gif { slug: "d" }]
+    let all = columns(list, 2, 100.0)
+    assert [i for (i, _) in all[0]] == [0u64] && [i for (i, _) in all[1]] == [1u64, 2, 3]
+    assert all[0][0].1 == 200.0 && all[1][1].1 == 50.0 && all[1][2].1 == 100.0
+}
+
+test "the GIF button opens a window that looks, and closes once one is picked" {
+    let (a, id) = hunting()
+    assert hunt_view(.Chat(id), a).rect_of(foot().child("gif")) is .Some(_)
+    let n: u64 = a.s.outbox.len()
+    hunt_does(mut a, .Gifs(id))
+    assert a.windows() == [Win.Main, .Chat(id), .Gifs]
+    assert a.s.outbox[n].contains("searchGIFs") && a.s.outbox.len() == n + 1
+    a.s.hunt.list = [pal.Gif { slug: "cat-1", title: "Cat", width: 200, height: 100 }]
+    a.s.hunt.done = true
+    // It asks for what they look like, once.
+    a.tend_hunt()
+    a.tend_hunt()
+    assert a.s.outbox.len() == n + 2 && a.s.outbox[n + 1].contains("getGIFPreview")
+    let box = hunt_view(.Gifs, a).rect_of(ui.key("root").child("page").child("list-").child("cols").index(0))
+    assert box is .Some(_)
+    // The pointer has to rest on one.
+    hunt_does(mut a, .Over("cat-1"))
+    assert a.moving_gif() == ""
+    a.s.now += 300
+    a.tend_hunt()
+    assert a.moving_gif() == "cat-1" && a.s.outbox[n + 2].contains("getGIFMotion")
+    hunt_does(mut a, .Out("cat-1"))
+    assert a.moving_gif() == ""
+    hunt_does(mut a, .TakeGif("cat-1"))
+    assert !a.hunt.open && a.s.outbox[n + 3].contains("getGIFPart")
+    let .Some(c) = a.chat_ix(id) else { assert false; return }
+    assert a.s.taking(c)
+}
+
+test "/gif opens the window with what was looked for, and looks once" {
+    let (a, id) = hunting()
+    let n: u64 = a.s.outbox.len()
+    let .Some(t) = a.talk_ix(id) else { assert false; return }
+    a.talks[t].input.set(a.book, "/gif dancing cat")
+    hunt_does(mut a, .Submit(id))
+    assert a.hunt.open && a.hunt.query.value == "dancing cat" && a.hunt.id == id
+    let looked: u64 = 0
+    for x in a.s.outbox[n..] { if x.contains("searchGIFs") { looked += 1 } }
+    assert looked == 1
+}
+
+test "GIF search waits for the typing to stop, and goes away with its setting" {
+    let (a, id) = hunting()
+    hunt_does(mut a, .Gifs(id))
+    let n: u64 = a.s.outbox.len()
+    a.hunt.query.set("dancing")
+    a.hunt.typed_at = a.s.now
+    a.tend_hunt()
+    assert a.s.outbox.len() == n
+    a.s.now += 400
+    a.tend_hunt()
+    a.tend_hunt()
+    assert a.s.outbox.len() == n + 1 && a.s.outbox[n].contains("dancing")
+    hunt_does(mut a, .HuntGifs(false))
+    a.tend_hunt()
+    assert !a.hunt.open && hunt_view(.Chat(id), a).rect_of(foot().child("gif")) is .None
+}
+
+test "a draft that's only a link to a GIF can go as one" {
+    let (a, id) = hunting()
+    let .Some(t) = a.talk_ix(id) else { assert false; return }
+    a.talks[t].input.set(a.book, "https://klipy.com/gifs/cat-1")
+    let strip: ui.Id = ui.key("root").child("page").child("main").child("link")
+    assert hunt_view(.Chat(id), a).rect_of(strip) is .Some(_)
+    hunt_does(mut a, .TakeLink(id))
+    assert a.talks[t].input.text == "" && a.s.outbox[a.s.outbox.len() - 1].contains("cat-1")
+    assert hunt_view(.Chat(id), a).rect_of(strip) is .None
+}
+
+test "icons are asked for once, and the emoji shows until they're here" {
+    let (a, _) = hunting()
+    let key: str = icon_key("http://localhost/media/amy.png")
+    assert is_card(key) && !is_card("👾") && !is_card("a:b")
+    assert a.wanted(.Main).contains(key) && a.wanted(.Main).contains("👾")
+    assert a.card(key) is .None && a.card(key) is .None
+    let .Some(w) = a.next_wish() else { assert false; return }
+    assert a.next_wish() is .None && a.cards.out == 1
+    assert w.url == "http://localhost/media/amy.png" && w.plain && w.side == 64 && w.round
+    a.granted(pal.Granted { key: key.clone(), w: 1, h: 1, px: [1, 2, 3, 255] })
+    assert a.card(key) is .Some(_) && a.cards.out == 0 && !a.wanted(.Main).contains("👾")
+    // One that never came is tried again later, not at once.
+    let bad: str = icon_key("http://localhost/media/bad.png")
+    let _ = a.card(bad)
+    let _ = a.next_wish()
+    a.granted(pal.Granted { key: bad.clone() })
+    assert a.card(bad) is .None && a.next_wish() is .None
+    a.s.now += 300001
+    assert a.card(bad) is .None && a.next_wish() is .Some(_)
+}
+
+test "nobody's icon shows while they're off, and ours shows once it's set" {
+    let (a, _) = hunting()
+    a.s.buddies[0].status = "offline"
+    assert !a.wanted(.Main).contains(icon_key("http://localhost/media/amy.png"))
+    assert a.icon_by_name("N00B") == ""
+    a.s.icon = .Some(pal.MediaInfo { id: "m1", kind: "icon", status: "pending", preview: .Some("http://localhost/media/me.png?t=1") })
+    assert a.icon_by_name("N00B") == "http://localhost/media/me.png?t=1"
+}
+
+test "inviting a friend asks for the list, and copies what to give" {
+    let (a, _) = hunting()
+    hunt_does(mut a, .Ask(.Friend))
+    assert a.s.outbox[a.s.outbox.len() - 1].contains("getInvites") && a.ask_win == .Main
+    a.s.inviting = pal.Inviting { known: true, left: 2, list: [pal.MemberInvite { code: "PALA-1", status: "available", link: .Some("https://x/join/PALA-1") }, pal.MemberInvite { code: "PALA-2", status: "used" }] }
+    let list: ui.Id = ui.key("root").child("sheet").child("card").child("list")
+    let w = hunt_view(.Main, a)
+    assert w.rect_of(list.child("invite").index(0).child("do")) is .Some(_) && w.rect_of(list.child("invite").index(1).child("do")) is .None
+    hunt_does(mut a, .CopyInvite("PALA-1"))
+    assert a.copy == "https://x/join/PALA-1" && a.gave == "PALA-1"
+    let n: u64 = a.s.outbox.len()
+    hunt_does(mut a, .CancelInvite("PALA-1"))
+    hunt_does(mut a, .CancelInvite("PALA-1"))
+    assert a.s.outbox.len() == n + 1 && a.s.outbox[n].contains("cancelInvite")
+}
+
+test "what's brought for the icon goes to the server, and not in a conversation" {
+    let (a, _) = hunting()
+    hunt_does(mut a, .PickIcon)
+    hunt_does(mut a, .PickIcon)
+    assert a.gallery.orders.len() == 1 && a.gallery.orders[0].id == MY_ICON
+    a.gallery.orders = []
+    a.brought(Brought { id: MY_ICON, got: .Trouble("No.") })
+    assert a.s.dressing.trouble == "No."
+    a.brought(Brought { id: MY_ICON, got: .Icon([1, 2, 3]) })
+    assert a.s.dressing.busy && a.s.outbox[a.s.outbox.len() - 1].contains("uploadPart")
+}

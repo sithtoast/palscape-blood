@@ -71,6 +71,7 @@ pub fn draw(win: Win, a: App, mut v: ui.View<Msg>) {
             .Chat(id) => if a.chat_ix(id) is .Some(c) && a.talk_ix(id) is .Some(t) { conversation(a, p, c, t, mut v) },
             .Info(id) => if a.info_ix(id) is .Some(i) { profile(a, p, i, mut v) },
             .Picture(id) => if a.viewer_ix(id) is .Some(i) { viewer(a, p, i, mut v) },
+            .Gifs => gifs(a, p, mut v),
         }
         // In the window that asked for it, when one did.
         if win == (if a.vault.open { Win.Account } else { Win.Main }) && a.s.online && a.s.recovery.len() > 0 { recovery_sheet(a, p, mut v) }
@@ -146,9 +147,9 @@ pub fn strip_style() -> ui.Style {
 }
 
 /// The glossy title strip, very 2002.
-pub fn header(a: App, p: Pen, mut v: ui.View<Msg>, title: str, under: str) {
+pub fn header(a: App, p: Pen, mut v: ui.View<Msg>, title: str, under: str, lead: f32 = 10.0) {
     let bar = v.style(strip_style())
-    v.col("strip", ui.Box { h: .Fixed(if under.len() > 0 { 42.0 } else { 28.0 }), justify: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+    v.col("strip", ui.Box { h: .Fixed(if under.len() > 0 { 42.0 } else { 28.0 }), justify: .Center, gap: 1.0, pad: ui.Insets { left: lead, right: 10.0 }, style: bar }) { mut v =>
         shadowed(a, p, mut v, "title", title, 13.0, TITLE, 1.0)
         if under.len() > 0 { shadowed(a, p, mut v, "under", under, 10.0, REGULAR, 0.85) }
     }
@@ -384,7 +385,7 @@ priv fn my_header(a: App, p: Pen, mut v: ui.View<Msg>) {
     let bar = v.style(strip_style())
     let status: str = cut(a.s.my_standing(), 10.0, REGULAR, v.width() - 74.0)
     v.row("strip", ui.Box { h: .Fixed(42.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
-        emoji(a, p, mut v, "me", a.s.avatar, 28.0)
+        face(a, p, mut v, "me", a.s.avatar, a.s.my_icon(), 28.0)
         v.col("who", ui.Box { gap: 1.0 }) { mut v =>
             shadowed(a, p, mut v, "name", "${a.s.me}  #${a.s.number}", 13.0, TITLE, 1.0)
             v.row("status", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
@@ -504,7 +505,7 @@ priv fn buddy_row(a: App, p: Pen, mut v: ui.View<Msg>, i: u64) {
     let name = v.style(type_style(13.0, if off { REGULAR } else if away { SEMIBOLD_ITALIC } else { SEMIBOLD }, hue(if quiet { p.look.muted } else { p.look.ink })))
     v.row_at("buddy", i, ui.Box { h: .Fixed(if doing.len() > 0 { 37.0 } else { 28.0 }), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
         v.on_click(.OpenIm(b.name.clone()))
-        emoji(a, p, mut v, "face", if waiting { WAITING } else if off { ASLEEP } else { b.avatar.clone() }, 18.0)
+        face(a, p, mut v, "face", if waiting { WAITING } else if off { ASLEEP } else { b.avatar.clone() }, if waiting || off { "" } else { b.icon ?? "" }, 18.0)
         v.col("who", ui.Box {}) { mut v =>
             v.row("who", ui.Box { gap: 4.0, align: .Center }) { mut v =>
                 v.text("name", b.name, name)
@@ -601,6 +602,7 @@ priv fn sheet(a: App, p: Pen, mut v: ui.View<Msg>, what: Ask) {
         .VisibleTo => ("Visible To", "", ""),
         .Forget => ("Remove This Computer?", "", "Remove"),
         .Devices | .Warn | .Report | .Link => { safety_sheet(a, p, mut v, what); return },
+        .Friend => { friend_sheet(a, p, mut v); return },
         .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo => { world_sheet(a, p, mut v, what); return },
         .AddBuddy => ("Add Buddy", "Screen name or #", "Add"),
         .NewGroup => ("New Group", "Group name", "Add"),
@@ -658,7 +660,7 @@ priv fn picker(a: App, p: Pen, mut v: ui.View<Msg>) {
             v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: row }) { mut v =>
                 v.on_click(.Tick(b.name.clone()))
                 tick_box(p, mut v, a.ticked.contains(b.name))
-                emoji(a, p, mut v, "face", if off { ASLEEP } else { b.avatar.clone() }, 16.0)
+                face(a, p, mut v, "face", if off { ASLEEP } else { b.avatar.clone() }, if off { "" } else { b.icon ?? "" }, 16.0)
                 v.text("name", b.name, if off { dim } else { ink })
             }
         }

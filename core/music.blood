@@ -1,0 +1,167 @@
+/// What's playing on this computer, for buddies to see if they're to. Linux's players say so over D-Bus (MPRIS), and
+/// Windows' through its media controls (window/playing.blood). Browsers are left out: they call everything they play
+/// music, and nobody means to share that.
+namespace pal
+
+/// What a player says. `ids` is everything it's called.
+pub struct Track { pub title: str = "", pub artist: str = "", pub player: str = "", pub ids: Vec<str> = [], pub id: str = "" }
+
+priv const BROWSERS: [str; 26] = [
+    "msedge", "microsoftedge", "chrome", "chromium", "firefox", "brave", "opera", "vivaldi", "thebrowsercompany", "librewolf", "waterfox", "floorp", "helium",
+    "thorium", "zenbrowser", "zenapp", "yandex", "epiphany", "gnomeweb", "falkon", "qutebrowser", "midori", "palemoon", "seamonkey", "mullvadbrowser", "torbrowser",
+]
+
+/// Whether that's a browser's name. On Windows Firefox goes by 16 digits.
+pub fn is_browser(id: str) -> bool {
+    let low: str = std.text.lower(id).replace(" ", "").replace(".", "").replace("-", "").replace("_", "")
+    for b in BROWSERS { if low.contains(b) { return true } }
+    if id.len() != 16 { return false }
+    for i in 0..16 { let c: u8 = id.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false } }
+    true
+}
+
+/// A player's name from what Windows calls it: "Spotify.exe", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic".
+pub fn player_name(id: str) -> str {
+    let low: str = std.text.lower(id).replace(" ", "").replace(".", "")
+    for (key, name) in [("spotify", "Spotify"), ("applemusic", "Apple Music"), ("zunemusic", "Media Player"), ("vlc", "VLC"), ("tidal", "TIDAL"), ("amazonmusic", "Amazon Music"), ("deezer", "Deezer")] { if low.contains(key) { return name.clone() } }
+    let parts: Vec<str> = [p.clone() for p in id.split("!")]
+    let t: str = parts[parts.len() - 1].clone()
+    if std.text.lower(t).ends_with(".exe") { t = t[0..t.len() - 4].clone() }
+    let words: Vec<str> = [p.clone() for p in t.split(".")]
+    words[words.len() - 1].clone()
+}
+
+/// It as buddies see it, or nothing when it isn't music.
+pub fn Track.activity(t: Track) -> Option<Activity> {
+    let title: str = t.title.trim().clone()
+    if title.len() == 0 || t.id.starts_with("/org/chromium/") || t.ids.view_of().any(|i| is_browser(i)) { return .None }
+    .Some(Activity { kind: "music", title, detail: some_text(t.artist.trim()), source: some_text(t.player.trim()) })
+}
+
+// ── Linux ───────────────────────────────────────────────────────────────────────────────────
+
+priv const PLAYERS: str = "org.mpris.MediaPlayer2."
+priv const PLAYER_AT: str = "/org/mpris/MediaPlayer2"
+
+/// The song that's playing in any of the players on the bus at `at`.
+pub fn playing_on(at: str) -> Option<Activity> needs { std.sys.Clock, std.sys.Unix, std.sys.Net } {
+    let b = Bus.new()
+    b.open_at(at)
+    let got: Option<Activity> = ask_players(mut b)
+    b.close()
+    got
+}
+
+priv fn ask_players(mut b: Bus) -> Option<Activity> needs { std.sys.Clock, std.sys.Net } {
+    let until: u64 = std.sys.Clock.now() / 1000000 + 2000
+    let .Some(m) = ask_bus(mut b, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", "", [], until) else { return .None }
+    let r = m.reader()
+    let end: u64 = r.number().to_u64() + 4
+    while r.at < end && !r.done() {
+        let name: str = r.text()
+        // That one only repeats what the others say.
+        if !name.starts_with(PLAYERS) || name.ends_with(".playerctld") { continue }
+        let .Some(song) = all_of(mut b, name, "org.mpris.MediaPlayer2.Player", until) else { continue }
+        let t: Track = track_in(song)
+        if t.title.len() == 0 { continue }
+        let short: str = name[PLAYERS.len()..].clone()
+        t.player = short.clone()
+        t.ids = [short]
+        if all_of(mut b, name, "org.mpris.MediaPlayer2", until) is .Some(who) { named(who, mut t) }
+        if t.activity() is .Some(a) { return .Some(a) }
+    }
+    .None
+}
+
+priv fn all_of(mut b: Bus, name: str, iface: str, until: u64) -> Option<Mail> needs { std.sys.Clock, std.sys.Net } {
+    let what: Vec<u8> = []
+    put_text(mut what, iface)
+    ask_bus(mut b, name, PLAYER_AT, "org.freedesktop.DBus.Properties", "GetAll", "s", what, until)
+}
+
+/// Asks and waits for the answer, though not for long.
+priv fn ask_bus(mut b: Bus, to: str, path: str, iface: str, member: str, sign: str, body: Vec<u8>, until: u64) -> Option<Mail> needs { std.sys.Clock, std.sys.Net } {
+    let n: u32 = b.call(to, path, iface, member, sign, body)
+    loop {
+        if !b.is_open() { return .None }
+        while b.mail() is .Some(m) { if m.re == n { return if m.kind == ANSWER { .Some(m) } else { .None } } }
+        if std.sys.Clock.now() / 1000000 > until { return .None }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// What a player's properties say is playing. No title when nothing is.
+fn track_in(m: Mail) -> Track {
+    let t = Track {}
+    let on: bool = false
+    let r = m.reader()
+    let end: u64 = r.number().to_u64()
+    r.even(8)
+    end += r.at
+    while r.at < end && !r.done() {
+        r.even(8)
+        let key: str = r.text()
+        let of: str = r.sign()
+        if key == "PlaybackStatus" && of == "s" { on = r.text() == "Playing"; continue }
+        if key == "Metadata" && of == "a{sv}" { song_in(mut r, mut t); continue }
+        let at: u64 = 0
+        r.skip(of, mut at)
+    }
+    if on { t } else { Track {} }
+}
+
+priv fn song_in(mut r: Reader, mut t: Track) {
+    let end: u64 = r.number().to_u64()
+    r.even(8)
+    end += r.at
+    while r.at < end && !r.done() {
+        r.even(8)
+        let key: str = r.text()
+        let of: str = r.sign()
+        if key == "xesam:title" && of == "s" { t.title = r.text(); continue }
+        if key == "mpris:trackid" && (of == "s" || of == "o") { t.id = r.text(); continue }
+        if key == "xesam:artist" && of == "as" {
+            let some: Vec<str> = []
+            let n: u64 = r.number().to_u64()
+            let last: u64 = r.at + n
+            while r.at < last && !r.done() { some.push(r.text()) }
+            t.artist = std.text.join([a.clone() for a in some if a.trim().len() > 0], ", ")
+            continue
+        }
+        let at: u64 = 0
+        r.skip(of, mut at)
+    }
+}
+
+/// What the player calls itself.
+fn named(m: Mail, mut t: Track) {
+    let r = m.reader()
+    let end: u64 = r.number().to_u64()
+    r.even(8)
+    end += r.at
+    while r.at < end && !r.done() {
+        r.even(8)
+        let key: str = r.text()
+        let of: str = r.sign()
+        if (key == "Identity" || key == "DesktopEntry") && of == "s" {
+            let v: str = r.text()
+            if key == "Identity" && v.trim().len() > 0 { t.player = v.clone() }
+            t.ids.push(v)
+            continue
+        }
+        let at: u64 = 0
+        r.skip(of, mut at)
+    }
+}
+
+/// How often to ask, in milliseconds.
+pub const SONG_EVERY: u64 = 10000
+
+/// Says what's playing each time it's asked, until `asks` closes. It's asked with where the bus is, which only the
+/// main thread can look up. Linux only. Fork it.
+pub fn listen_for_music(asks: std.sync.Channel<str>, line: std.sync.Sink<Option<Activity>>) needs { std.sys.Clock, std.sys.Unix, std.sys.Net } {
+    loop {
+        let at: str = try { asks.recv()? } catch { _ => return }
+        let _ = line.try_send(playing_on(at))
+    }
+}

@@ -9,6 +9,27 @@ Add new entries under **Unreleased** as you work, and say which client they're f
 release, rename **Unreleased** to the new version and date, and set the version in `core/wire.blood`,
 `terminal/package.blood` and `window/package.blood`.
 
+## [0.17.0] - 2027-01-01
+
+### Added
+- **GIF search** (both), in encrypted IMs, where the server has one. In the window, click GIF by Send and type what
+  you're after; one moves while the pointer rests on it. Click one and it waits over the message field, as pictures do.
+  A message that's only a link to a GIF on klipy.com can go as the GIF itself. In the terminal, `/gif cat` lists some and
+  `/gif 2` sends the second. The server asks KLIPY for you, so KLIPY doesn't learn who's looking.
+- **Buddy icons** (both). The window shows your buddies' beside their names, in IMs, in chat rooms and in their profiles.
+  Choose yours under Edit My Profile, or with `/icon FILE`. `/icon off` goes back to your emoji. An operator may have to
+  approve it before others see it.
+- **Uploaded backdrops and props** (window). Rooms show the picture their owner uploaded, and people wear the ones they
+  picked. When someone offers you one you can wear it.
+- **Share what you're listening to** (both). Buddies see the song that plays in a music player, though not in a browser.
+  It's off until you turn it on, under Settings in the menu under your name or with `/music on`.
+- **Invite a Friend** (both), in the menu under your name or with `/invites`: makes an invite with a link to
+  give them, and shows which ones have been used.
+
+### Changed
+- **Settings**, in the menu under your name, has dark mode, the tray, sounds and the other choices that used to fill
+  that menu (window).
+
 ## [0.16.1] - 2027-01-01
 
 ### Changed

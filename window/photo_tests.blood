@@ -149,7 +149,7 @@ test "whose pictures show is part of the profile" {
 }
 
 test "asking the desktop for a file, and its answer" {
-    let r = Reader { b: open_request() }
+    let r = pal.Reader { b: open_request("Choose a Picture to Send") }
     assert r.text() == "" && r.text() == "Choose a Picture to Send"
     let n: u64 = r.number().to_u64()
     r.even(8)
@@ -159,17 +159,17 @@ test "asking the desktop for a file, and its answer" {
     assert r.text() == "filters" && r.sign() == "a(sa(us))"
     // An answer with something else first.
     let b: Vec<u8> = []
-    put_u32(mut b, 0)
-    let all = begin_list(mut b, 8)
-    even(mut b, 8); put_text(mut b, "writable"); put_sign(mut b, "b"); put_u32(mut b, 1)
-    even(mut b, 8); put_text(mut b, "uris"); put_sign(mut b, "as")
-    let list = begin_list(mut b, 4)
-    put_text(mut b, "file:///home/n00b/my%20cat.png")
-    end_list(mut b, list)
-    end_list(mut b, all)
-    let said = Reader { b }
+    pal.put_u32(mut b, 0)
+    let all = pal.begin_list(mut b, 8)
+    pal.even(mut b, 8); pal.put_text(mut b, "writable"); pal.put_sign(mut b, "b"); pal.put_u32(mut b, 1)
+    pal.even(mut b, 8); pal.put_text(mut b, "uris"); pal.put_sign(mut b, "as")
+    let list = pal.begin_list(mut b, 4)
+    pal.put_text(mut b, "file:///home/n00b/my%20cat.png")
+    pal.end_list(mut b, list)
+    pal.end_list(mut b, all)
+    let said = pal.Reader { b }
     assert path_from(mut said) == "/home/n00b/my cat.png"
-    let no = Reader { b: [1, 0, 0, 0, 0, 0, 0, 0] }
+    let no = pal.Reader { b: [1, 0, 0, 0, 0, 0, 0, 0] }
     assert path_from(mut no) == ""
 }
 

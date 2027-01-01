@@ -8,10 +8,10 @@ test "making an account sends what the server needs, and signing on doesn't" {
     let line: str = s.outbox[0].clone()
     for part in ["{\"id\":1,\"register\":{", "\"avatar\":\"🐸\"", "\"agreed\":true", "\"invite\":\"PALA-7K3M-QX9D\"", "\"recovery\"", "\"device\":\"run\"", "\"client\":\"Palscape Blood $VERSION\""] { assert line.contains(part) }
     s.sign_up("n00b", "hunter22", "🐸", "  ")
-    assert !s.outbox[1].contains("invite")
+    assert !s.outbox[1].contains("\"invite\":")
     s.sign_on("n00b", "hunter22", .None, "123456", "t0k")
     assert s.outbox[2].contains("\"signOn\"") && s.outbox[2].contains("\"code\":\"123456\"")
-    for part in ["agreed", "invite", "deviceToken"] { assert !s.outbox[2].contains(part) }
+    for part in ["agreed", "\"invite\":", "deviceToken"] { assert !s.outbox[2].contains(part) }
 }
 
 test "an invite can be typed or pasted, as a code or as a link" {

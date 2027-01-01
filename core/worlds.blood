@@ -22,7 +22,7 @@ pub const INSTEAD: u64 = 5
 pub const WARDROBE: [str; 20] = ["🎩", "👑", "🧢", "🎧", "🕶️", "🥸", "🌸", "🎸", "🍕", "☕️", "🦜", "🐸", "⭐️", "🔥", "💾", "🎮", "📟", "🛹", "🎈", "🪄"]
 
 /// Something someone in a room would like us to wear.
-pub struct Offer { id: u64, room: str, from: str, emoji: str }
+pub struct Offer { id: u64, room: str, from: str, emoji: str, media: Option<MediaInfo> = .None }
 
 /// How changes to our rooms are going, for the sheets that make them. `done` is how many have worked, ever.
 pub struct Building { busy: bool = false, trouble: str = "", done: u64 = 0 }
@@ -38,6 +38,7 @@ fn put_room(mut s: State, i: u64, r: RoomInfo) {
     s.chats[i].place = Place {
         owner: r.owner.clone() ?? "", mine: r.owner_number == .Some(s.number), can_edit: r.can_edit == .Some(true), locked: r.locked == .Some(true)
         doors: r.doors.clone() ?? [], crew: s.chats[i].place.crew.clone()
+        backdrop: r.backdrop.clone() ?? "", waits: r.backdrop_pending == .Some(true)
     }
 }
 
@@ -83,18 +84,21 @@ fn on_props(mut s: State, room: str, name: str, props: Vec<Prop>) {
     for p in 0..s.chats[i].people.len() { if same_name(s.chats[i].people[p].name, name) { s.chats[i].people[p].props = props.clone() } }
 }
 
-fn on_offered(mut s: State, room: str, from: str, emoji: str) {
+fn on_offered(mut s: State, o: PropOffered) {
+    let (room, from): (str, str) = (o.room.clone(), o.from.clone())
+    let item: Option<WardrobeItem> = o.media.clone()
+    let emoji: str = if item is .Some(w) && w.emoji.len() > 0 { w.emoji.clone() } else { o.emoji.clone() }
     if s.is_blocked(from) { return }
     let id: u64 = s.next_offer
     s.next_offer += 1
-    s.offers.push(Offer { id, room: room.clone(), from: from.clone(), emoji: emoji.clone() })
+    s.offers.push(Offer { id, room: room.clone(), from: from.clone(), emoji: emoji.clone(), media: if item is .Some(w) { .Some(w.media.clone()) } else { .None } })
     cue(mut s, .Message)
     if s.find_room(room) is .Some(i) { s.chats[i].heard += 1; note_in(mut s, i, "$from offers you $emoji${if s.sealing.loud { ". /wear puts it on." } else { "" }}") }
 }
 
-fn on_avatar(mut s: State, room: str, name: str, avatar: str) {
-    let .Some(i) = s.find_room(room) else { return }
-    for p in 0..s.chats[i].people.len() { if same_name(s.chats[i].people[p].name, name) { s.chats[i].people[p].avatar = avatar.clone() } }
+fn on_avatar(mut s: State, c: AvatarChanged) {
+    let .Some(i) = s.find_room(c.room) else { return }
+    for p in 0..s.chats[i].people.len() { if same_name(s.chats[i].people[p].name, c.name) { s.chats[i].people[p].avatar = c.avatar.clone(); s.chats[i].people[p].icon = c.icon.clone() ?? "" } }
 }
 
 /// We went through a door out of `from`: its conversation is the next room's now, with nothing said in it yet.
@@ -245,7 +249,8 @@ pub fn with_prop(props: Vec<Prop>, emoji: str) -> Vec<Prop> {
 pub fn State.wear(mut s: State, props: Vec<Prop>) {
     s.props = props.clone()
     for c in 1..s.chats.len() { for p in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[p].name, s.me) { s.chats[c].people[p].props = props.clone() } } }
-    send(mut s, "setProps", std.json.encode(SetProps { props: props.clone() }), .Quiet)
+    // The server knows where each picture is.
+    send(mut s, "setProps", std.json.encode(SetProps { props: [Prop { url: .None, ..p.clone() } for p in props] }), .Quiet)
 }
 
 pub fn State.offer(mut s: State, i: u64, to: str, emoji: str) {
@@ -255,8 +260,12 @@ pub fn State.offer(mut s: State, i: u64, to: str, emoji: str) {
 
 /// Wears what was offered, or doesn't.
 pub fn State.take_offer(mut s: State, id: u64, yes: bool) {
-    let emoji: str = for o in s.offers { if o.id == id { break o.emoji.clone() } } else { return }
-    s.offers = [o.clone() for o in s.offers if o.id != id]
+    let at: Option<u64> = for n in 0..s.offers.len() { if s.offers[n].id == id { break .Some(n) } } else { .None }
+    let .Some(n) = at else { return }
+    let .Some(o) = s.offers.try_remove(n) else { return }
+    // A picture has to be ours first.
+    if yes && o.media is .Some(m) { send(mut s, "acceptProp", std.json.encode(AcceptProp { from: o.from.clone(), media: m.id.clone() }), .Keep { media: m.id.clone() }); return }
+    let emoji: str = o.emoji.clone()
     if yes { let on: Vec<Prop> = with_prop(s.props, emoji); s.wear(on) }
 }
 

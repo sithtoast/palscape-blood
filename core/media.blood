@@ -1,0 +1,227 @@
+/// Pictures everyone may see: buddy icons, the backdrops of members' rooms, and things to wear that aren't emoji
+/// (PROTOCOL.md, sections 6k, 6l and 6y). The server keeps them on its website, and says where each one is. Ours
+/// go to it in parts, and on some servers an operator has to approve them before anyone else sees them.
+namespace pal
+
+/// What the server takes for an icon.
+pub const ICON_SIDE: u64 = 128
+const ICON_BYTES: u64 = 131072
+const ICON_MOVING_BYTES: u64 = 262144
+const ICON_FRAMES: u64 = 100
+/// The most any of them has.
+priv const MEDIA_BYTES: u64 = 1048576
+priv const MEDIA_PIXELS: u64 = 1600000
+
+/// Our new icon on its way to the server.
+pub struct Dressing { pub busy: bool = false, pub trouble: str = "", data: Vec<u8> = [], n: u64 = 0, sent: u64 = 0, tell: bool = false }
+
+// ── what we hear ────────────────────────────────────────────────────────────────────────────
+
+/// Where our own icon is, approved or not, or "".
+pub fn State.my_icon(s: State) -> str { if s.icon is .Some(m) { m.url.clone() ?? m.preview.clone() ?? "" } else { "" } }
+
+/// Whether our icon waits for an operator.
+pub fn State.icon_waits(s: State) -> bool { if s.icon is .Some(m) { m.status == "pending" } else { false } }
+
+/// Where the icon of someone in a room is, or "".
+pub fn State.icon_of(s: State, p: Person) -> str { if same_name(p.name, s.me) { s.my_icon() } else { p.icon.clone() } }
+
+fn on_icon(mut s: State, m: Option<MediaInfo>, why: Pending) {
+    let was: bool = s.icon_waits()
+    s.icon = m.clone()
+    if !(why is .Icon) {
+        // It waited, and someone has looked at it.
+        if was && !s.icon_waits() { s.tell(if m is .Some(_) { "Your buddy icon was approved. Everyone sees it now." } else { "Your buddy icon wasn't approved, so your emoji shows instead." }) }
+        return
+    }
+    let tell: bool = s.dressing.tell
+    s.dressing = Dressing { n: s.dressing.n }
+    if tell { s.note(if m is .None { "Your emoji shows again." } else if s.icon_waits() { ICON_WAITS.clone() } else { "That's your buddy icon now." }) }
+}
+
+pub const ICON_WAITS: str = "Only you see your new icon until an operator approves it."
+
+// ── sending ours ────────────────────────────────────────────────────────────────────────────
+
+/// Makes `data`, which `make_icon` got ready, our buddy icon. `tell` answers in notes, for a typed command.
+pub fn State.send_icon(mut s: State, data: Vec<u8>, tell: bool = false) {
+    if s.dressing.busy || data.len() == 0 { return }
+    let n: u64 = s.dressing.n + 1
+    s.dressing = Dressing { busy: true, data: data.clone(), n, tell }
+    send_icon_part(mut s)
+}
+
+/// Goes back to the emoji.
+pub fn State.drop_icon(mut s: State, tell: bool = false) {
+    s.dressing = Dressing { busy: true, n: s.dressing.n, tell }
+    send(mut s, "setIcon", std.json.encode(SetIcon { media: .None }), .Icon)
+}
+
+/// They go one at a time.
+priv fn send_icon_part(mut s: State) {
+    let size: u64 = s.dressing.data.len()
+    let from: u64 = s.dressing.sent * PART
+    if from >= size { return }
+    let what = UploadPart { upload: "icon-${s.dressing.n}", index: s.dressing.sent, count: (size + PART - 1) / PART, kind: "icon", data: b64(s.dressing.data[from..std.num.min(from + PART, size)]) }
+    s.dressing.sent += 1
+    send(mut s, "uploadPart", std.json.encode(what), .Icon)
+}
+
+/// The server has the part we sent last.
+fn on_icon_part(mut s: State) { if s.dressing.busy { send_icon_part(mut s) } }
+
+fn on_uploaded(mut s: State, m: MediaInfo, why: Pending) { if why is .Icon { send(mut s, "setIcon", std.json.encode(SetIcon { media: .Some(m.id.clone()) }), .Icon) } }
+
+fn on_icon_fault(mut s: State, why: str) {
+    let tell: bool = s.dressing.tell
+    s.dressing = Dressing { n: s.dressing.n, trouble: why.clone() }
+    if tell { s.note("Your icon wasn't changed: $why") }
+}
+
+/// An icon ready to send, from a picture's bytes: the middle of it, small and square. A GIF that's small enough stays
+/// as it is and moves. Slow for a large one, so call it away from the window.
+pub fn make_icon(bytes: [u8]) -> Vec<u8> fails { Unfit } {
+    if clean_gif(bytes) is .Some(g) && g.frames > 1 {
+        if g.w <= ICON_SIDE && g.h <= ICON_SIDE && g.frames <= ICON_FRAMES && g.data.len() <= ICON_MOVING_BYTES { return g.data.clone() }
+        return square(first_frame(g.data[..])?)?
+    }
+    square(upright(bytes)?)?
+}
+
+pub fn icon_file(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = match read_picture(path) { .Ok(b) => b, .Err(why) => return .Err(why) }
+    try { .Ok(make_icon(bytes.view_of())?) } catch { u => .Err(u.words()) }
+}
+
+priv fn square(pic: image.Image) -> Vec<u8> fails { Unfit } {
+    try {
+        let least: u64 = std.num.min(pic.w.to_u64(), pic.h.to_u64())
+        let mid: image.Image = middle(pic, least, least)
+        let small: image.Image = within(mid, ICON_SIDE)?
+        let png: Vec<u8> = image.png_encode(small)?
+        if png.len() <= ICON_BYTES { png } else { image.jpeg_encode(image.flatten_rgba(small, 0xFFFFFF)?, 85)? }
+    } catch { _ => fail Unfit.NoPicture }
+}
+
+/// The middle `w` by `h` of it.
+priv fn middle(pic: image.Image, w: u64, h: u64) -> image.Image {
+    let (pw, ph): (u64, u64) = (pic.w.to_u64(), pic.h.to_u64())
+    let (x, y): (u64, u64) = ((pw - w) / 2, (ph - h) / 2)
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for r in 0..h { let at: u64 = ((y + r) * pw + x) * 4; append(mut px, pic.pixels[at..at + w * 4]) }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: px }
+}
+
+// ── getting them ────────────────────────────────────────────────────────────────────────────
+
+/// One to get. `key` is for whoever asked. With a `side` it's fitted into a square that large, and `round` takes the
+/// corners off. `plain` allows an address without encryption, for a server we're on without it.
+pub struct Wish { key: str, url: str, plain: bool = false, side: u64 = 0, round: bool = false }
+/// It, as pixels. No width means there's nothing to show.
+pub struct Granted { key: str, w: u64 = 0, h: u64 = 0, px: Vec<u8> = [] }
+
+/// Whether an address is one of a server's pictures, and may be asked for.
+pub fn media_ok(url: str, plain: bool) -> bool {
+    if !(url.starts_with("https://") || (plain && url.starts_with("http://"))) || url.len() > 2000 || !url.contains("/media/") { return false }
+    for i in 0..url.len() { let c: u8 = url.byte(i); if c <= ' ' || c >= 127 || c == '@' || c == '"' || c == '\\' { return false } }
+    true
+}
+
+/// Gets each picture it's asked for, until `asks` closes. Fork it.
+pub fn fetch_media(asks: std.sync.Channel<Wish>, line: std.sync.Sink<Granted>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Random, std.sys.Clock }
+{
+    loop {
+        let w: Wish = try { asks.recv()? } catch { _ => return }
+        let bytes: Vec<u8> = if media_ok(w.url, w.plain) { get(w.url, w.plain) } else { [] }
+        let _ = line.try_send(develop_media(w, bytes))
+    }
+}
+
+priv fn get(url: str, plain: bool) -> Vec<u8> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, tls.Tls, std.sys.Random, std.sys.Clock } {
+    provide { http.HostLookup = http.DnsLookup } { provide { http.ClientFetch(http.ClientFetchConfig { allow_http: plain, allow_private_ips: plain }) } {
+        try {
+            let r = http.Client.execute(http.ClientRequest.get(url).with_header("User-Agent", "palscape-blood")?.with_max_response_bytes(MEDIA_BYTES))?
+            if r.status == 200 { r.body.clone() } else { [] }
+        } catch { _ => [] }
+    } }
+}
+
+/// The pixels to show. An animation shows its first frame.
+fn develop_media(w: Wish, bytes: Vec<u8>) -> Granted {
+    let none = Granted { key: w.key.clone() }
+    if bytes.len() == 0 { return none }
+    try {
+        let pic: image.Image = if clean_gif(bytes[..]) is .Some(g) { first_frame(g.data[..])? } else { image.decode(bytes[..], image.Caps { max_pixels: MEDIA_PIXELS })? }
+        if w.side > 0 { pic = framed(pic, w.side, w.round)? }
+        Granted { key: w.key.clone(), w: pic.w.to_u64(), h: pic.h.to_u64(), px: pic.pixels.clone() }
+    } catch { _ => none }
+}
+
+/// It in the middle of a clear square, as large as fits.
+fn framed(pic: image.Image, side: u64, round: bool) -> image.Image fails { image.Error } {
+    let (pw, ph): (u64, u64) = (pic.w.to_u64(), pic.h.to_u64())
+    let most: u64 = std.num.max(pw, ph)
+    let (w, h): (u64, u64) = (std.num.max(pw * side / most, 1), std.num.max(ph * side / most, 1))
+    let small: image.Image = if w == pw && h == ph { pic.clone() } else { image.resize_with_cap(pic, w.to_u32(), h.to_u32(), MEDIA_PIXELS)? }
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+    let (x0, y0): (u64, u64) = ((side - w) / 2, (side - h) / 2)
+    // A fifth of the side, as the other apps have it.
+    let r: f64 = if round { w.to_f64() / 5.0 } else { 0.0 }
+    for y in 0..side { for x in 0..side {
+        if x < x0 || y < y0 || x >= x0 + w || y >= y0 + h { for _ in 0..4 { out.push(0) }; continue }
+        let at: u64 = ((y - y0) * w + x - x0) * 4
+        for k in 0..3 { out.push(small.pixels[at + k]) }
+        out.push((small.pixels[at + 3].to_f64() * corner((x - x0).to_f64() + 0.5, (y - y0).to_f64() + 0.5, w.to_f64(), h.to_f64(), r)).to_u8())
+    } }
+    image.Image { w: side.to_u32(), h: side.to_u32(), pixels: out }
+}
+
+/// How much of the dot at `x`, `y` is inside a `w` by `h` box whose corners are round by `r`: 0 to 1.
+priv fn corner(x: f64, y: f64, w: f64, h: f64, r: f64) -> f64 {
+    let dx: f64 = std.num.max(std.num.max(r - x, x - (w - r)), 0.0)
+    let dy: f64 = std.num.max(std.num.max(r - y, y - (h - r)), 0.0)
+    if dx <= 0.0 || dy <= 0.0 { return 1.0 }
+    std.num.max(std.num.min(r + 0.5 - (dx * dx + dy * dy).sqrt(), 1.0), 0.0)
+}
+
+/// The part of a picture that fills `w` by `h` without changing its shape, at most that many dots.
+pub fn filling(pw: u64, ph: u64, px: Vec<u8>, w: u64, h: u64) -> Option<(u64, u64, Vec<u8>)> {
+    if pw == 0 || ph == 0 || w == 0 || h == 0 || px.len() != pw * ph * 4 { return .None }
+    let pic = image.Image { w: pw.to_u32(), h: ph.to_u32(), pixels: px.clone() }
+    // As wide as it is and as high as that allows, or the other way round.
+    let (cw, ch): (u64, u64) = if pw * h > ph * w { (std.num.max(ph * w / h, 1), ph) } else { (pw, std.num.max(pw * h / w, 1)) }
+    let cut: image.Image = middle(pic, cw, ch)
+    if cw <= w { return .Some((cw, ch, cut.pixels)) }
+    try { let small: image.Image = image.resize_with_cap(cut, w.to_u32(), h.to_u32(), MEDIA_PIXELS * 4)?; .Some((w, h, small.pixels)) } catch { _ => .None }
+}
+
+// ── things to wear ──────────────────────────────────────────────────────────────────────────
+
+/// Our wardrobe has changed. One we said yes to goes on now that it's there.
+fn on_wardrobe(mut s: State, items: Vec<WardrobeItem>, why: Pending) {
+    let .Keep { media } = why else { return }
+    for w in items { if w.media.id == media { let on: Vec<Prop> = with_picture(s.props, w); s.wear(on) } }
+}
+
+/// `props` and a picture, where nothing is yet.
+fn with_picture(props: Vec<Prop>, w: WardrobeItem) -> Vec<Prop> {
+    let out: Vec<Prop> = with_prop(props, if w.emoji.len() > 0 { w.emoji } else { "⭐️" })
+    let n: u64 = out.len() - 1
+    out[n].media = .Some(w.media.id.clone())
+    out[n].url = w.media.url.clone()
+    out
+}
+
+/// The file `/icon` named, once.
+pub fn State.icon_named(mut s: State) -> str needs { std.sys.Env } { let at: str = std.mem.take(mut s.icon_from); if at.len() > 0 { whole_path(at) } else { "" } }
+
+/// `/icon`. False when `word` isn't that. A file is for whoever calls `errands`.
+fn icon_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/icon" { return false }
+    if !s.can_icon { s.note("This server doesn't have buddy icons. /avatar 🐸 changes your emoji.") }
+    else if rest.len() == 0 { s.note(if s.icon is .None { "You have no buddy icon, so your emoji shows. For example: /icon ~/Pictures/cat.jpg" } else if s.icon_waits() { ICON_WAITS.clone() } else { "You have a buddy icon. /icon FILE changes it, and /icon off goes back to your emoji." }) }
+    else if std.text.lower(rest) == "off" { s.drop_icon(true) }
+    else { s.icon_from = path_in(rest) }
+    true
+}

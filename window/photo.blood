@@ -35,11 +35,13 @@ pub struct Gallery {
     started: Vec<str> = [],
     /// What the helper should bring, and whether it's at it.
     orders: Vec<Order> = [],
+    /// GIFs that were picked and are here, for when it has time.
+    given: Vec<(u64, Vec<u8>)> = [],
     busy: u64 = 0,
 }
 
 /// What a window should have of a picture.
-priv struct Want { win: Win, sha: str, grade: Grade, small: Option<Vec<u8>>, picture: Option<pal.Picture>, plays: bool, dots: u64 }
+priv struct Want { win: Win, sha: str, grade: Grade, small: Option<Vec<u8>>, picture: Option<pal.Picture>, plays: bool, dots: u64, gif: str = "" }
 
 pub fn App.viewer_ix(a: App, id: u64) -> Option<u64> { for i in 0..a.gallery.viewers.len() { if a.gallery.viewers[i].id == id { break .Some(i) } } else { .None } }
 
@@ -54,6 +56,9 @@ pub fn App.picture_in(a: App, id: u64, sha: str) -> Option<pal.Picture> {
 pub fn App.plays(a: App, sha: str) -> bool { if a.gallery.stopped.contains(sha) { false } else { a.kept.gifs || a.gallery.started.contains(sha) } }
 
 priv fn photo_ix(a: App, win: Win, sha: str) -> Option<u64> { for i in 0..a.gallery.photos.len() { if a.gallery.photos[i].sha == sha && a.gallery.photos[i].win == win { break .Some(i) } } else { .None } }
+
+/// The one a window holds by that name, or none.
+pub fn App.photo_of(a: App, win: Win, sha: str) -> ui.ImageId { if photo_ix(a, win, sha) is .Some(x) { a.gallery.photos[x].id } else { ui.ImageId.none() } }
 
 priv fn needed(a: App) -> Vec<Want> {
     let out: Vec<Want> = []
@@ -77,12 +82,27 @@ priv fn needed(a: App) -> Vec<Want> {
             out.push(Want { win: .Chat(t.id), sha: p.sha256.clone(), grade: if shows { .Full } else { .Blur }, small: .None, picture: .Some(p.clone()), plays, dots: CHAT_DOTS })
         }
     }
+    if a.hunt.open {
+        // A few at a time, so the window doesn't wait for all of them.
+        let (moves, new): (str, u64) = (a.moving_gif(), 0)
+        for g in a.s.hunt.list {
+            let sha: str = gif_key(g.slug)
+            let small: Option<Vec<u8>> = .None
+            if photo_ix(a, .Gifs, sha) is .None {
+                if new >= 4 { continue }
+                small = a.s.glimpsed(g.slug)
+                if small is .None { continue }
+                new += 1
+            }
+            out.push(Want { win: .Gifs, sha, grade: .Small, small, picture: .None, plays: g.slug == moves, dots: 320, gif: g.slug.clone() })
+        }
+    }
     for w in a.gallery.viewers { out.push(Want { win: .Picture(w.id), sha: w.picture.sha256.clone(), grade: .Full, small: .None, picture: .Some(w.picture.clone()), plays: w.picture.moving() is .Some(_) && a.plays(w.picture.sha256), dots: pal.PICTURE_SIDE }) }
     out
 }
 
 /// Hands a picture to a window's renderer, in place of `old` if there's one.
-priv fn put_up(mut r: ui.app.Runner<Win, Msg>, win: Win, old: ui.ImageId, px: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+pub fn put_up(mut r: ui.app.Runner<Win, Msg>, win: Win, old: ui.ImageId, px: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
     let .Some(ix) = r.find_slot(win) else { return ui.ImageId.none() }
     let leased = r.take_slot(ix)
     let id: ui.ImageId = ui.ImageId.none()
@@ -90,11 +110,12 @@ priv fn put_up(mut r: ui.app.Runner<Win, Msg>, win: Win, old: ui.ImageId, px: [u
     id
 }
 
-priv fn take_down(mut r: ui.app.Runner<Win, Msg>, x: Photo) needs { ui.WindowHost } {
-    if x.id.is_none() || r.window_handle(x.win) != x.handle { return }
-    let .Some(ix) = r.find_slot(x.win) else { return }
+/// Takes one down again, unless that window has gone and everything in it.
+pub fn let_down(mut r: ui.app.Runner<Win, Msg>, win: Win, handle: u64, id: ui.ImageId) needs { ui.WindowHost } {
+    if id.is_none() || r.window_handle(win) != handle { return }
+    let .Some(ix) = r.find_slot(win) else { return }
     let leased = r.take_slot(ix)
-    if move leased is .Some(slot) { slot.sh.release_image(x.id); r.restore_slot(ix, move slot) }
+    if move leased is .Some(slot) { slot.sh.release_image(id); r.restore_slot(ix, move slot) }
 }
 
 /// A few dots' worth of a picture, large again: only its colors are left.
@@ -121,7 +142,7 @@ pub fn develop(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.Wi
         let x = a.gallery.photos[i]
         let live: bool = r.window_handle(x.win) == x.handle && want.view_of().any(|w| w.sha == x.sha && w.win == x.win && (w.grade != .Blur || x.grade == .Blur))
         if live { i += 1; continue }
-        if a.gallery.photos.try_remove(i) is .Some(gone) { take_down(mut r, gone) }
+        if a.gallery.photos.try_remove(i) is .Some(gone) { let_down(mut r, gone.win, gone.handle, gone.id) }
         changed = true
     }
     let opened: bool = false
@@ -133,13 +154,14 @@ pub fn develop(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.Wi
         if has is .None || (has == .Some(Grade.Blur) && w.grade != .Blur) {
             // The small one is here already.
             let little: Option<Vec<u8>> = if w.picture is .Some(q) { q.small() } else { w.small.clone() }
-            let pic: Option<image.Image> = if little is .Some(s) { if w.grade is .Blur { blurred(s[..]) } else { decoded(s[..], 128) } } else { .None }
+            let pic: Option<image.Image> = if little is .Some(s) { if w.grade is .Blur { blurred(s[..]) } else { decoded(s[..], if w.gif.len() > 0 { w.dots } else { 128 }) } } else { .None }
             let old: ui.ImageId = if at is .Some(x) { a.gallery.photos[x].id } else { ui.ImageId.none() }
             let id: ui.ImageId = if pic is .Some(q) { put_up(mut r, w.win, old, q.pixels[..], q.w.to_u64(), q.h.to_u64()) } else { old }
             let now = Photo { win: w.win.clone(), handle, sha: w.sha.clone(), grade: if w.grade is .Blur { .Blur } else { .Small }, id }
             if at is .Some(x) { a.gallery.photos[x] = now } else { a.gallery.photos.push(now) }
             changed = true
         }
+        if w.gif.len() > 0 { if photo_ix(a, w.win, w.sha) is .Some(x) && (w.plays || a.gallery.photos[x].film is .Some(_)) { stir(mut r, mut a, x, w) }; continue }
         let .Some(p) = w.picture else { continue }
         let .Some(x) = photo_ix(a, w.win, w.sha) else { continue }
         if !(w.grade is .Full) { continue }
@@ -170,6 +192,25 @@ pub fn develop(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.Wi
         if roll(mut r, mut a, x) { r.invalidate(w.win) }
     }
     changed
+}
+
+/// Plays the small GIF the pointer's on, and puts its still back when the pointer's gone.
+priv fn stir(mut r: ui.app.Runner<Win, Msg>, mut a: App, x: u64, w: Want) needs { ui.WindowHost } {
+    if !w.plays {
+        a.gallery.photos[x].film = .None
+        let old: ui.ImageId = a.gallery.photos[x].id
+        if a.s.glimpsed(w.gif) is .Some(b) && decoded(b[..], w.dots) is .Some(q) { a.gallery.photos[x].id = put_up(mut r, w.win, old, q.pixels[..], q.w.to_u64(), q.h.to_u64()) }
+        r.invalidate(w.win)
+        return
+    }
+    if a.gallery.photos[x].still { return }
+    if a.gallery.photos[x].film is .None {
+        let .Some(data) = a.s.rolled(w.gif) else { return }
+        let reel: Option<Film> = threaded(data, a.s.now)
+        if reel is .None { a.gallery.photos[x].still = true; return }
+        a.gallery.photos[x].film = reel
+    }
+    if roll(mut r, mut a, x) { r.invalidate(w.win) }
 }
 
 priv fn threaded(data: Vec<u8>, now: u64) -> Option<Film> {
@@ -375,11 +416,21 @@ pub fn on_picture(mut a: App, m: Msg) {
 /// Asks the helper for something, one thing at a time.
 pub fn App.order(mut a: App, o: Order) { if a.gallery.busy == 0 && a.gallery.orders.len() == 0 { a.gallery.orders.push(o.clone()) } }
 
+/// Has the helper see to GIFs that came and a file that was named for an icon.
+pub fn App.hand_over(mut a: App) needs { std.sys.Env } {
+    for g in a.s.taken() { a.gallery.given.push(g.clone()) }
+    if a.gallery.busy != 0 || a.gallery.orders.len() > 0 { return }
+    if a.gallery.given.try_remove(0) is .Some((id, data)) { a.order(Order { id, what: .Given(data), gifs: a.s.can_gif }); return }
+    let at: str = a.s.icon_named()
+    if at.len() > 0 { a.order(Order { id: MY_ICON, what: .Icon(at), gifs: true }) }
+}
+
 /// Takes what the helper brought.
 pub fn App.brought(mut a: App, b: Brought) {
     a.gallery.busy = 0
     a.touched = true
+    if b.id == MY_ICON { match b.got { .Icon(data) => a.s.send_icon(data), .Trouble(why) => a.s.dressing.trouble = why.clone(), _ => () }; return }
     let .Some(t) = a.talk_ix(b.id) else { return }
     let .Some(c) = a.chat_ix(b.id) else { return }
-    match b.got { .Here(p) => a.talks[t].parcel = .Some(p.clone()), .Trouble(why) => a.s.note_to(c, why), .Nothing => () }
+    match b.got { .Here(p) => a.talks[t].parcel = .Some(p.clone()), .Trouble(why) => a.s.note_to(c, why), .Nothing | .Icon(_) => () }
 }

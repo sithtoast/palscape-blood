@@ -1,0 +1,109 @@
+/// The song that's playing, for "Share What I'm Listening To". Linux players say so on the desktop's bus
+/// (core/music.blood). On Windows they tell the system, which shows it beside the volume, and that's asked here.
+namespace palscape.window
+
+/// Says what's playing each time it's asked, until `asks` closes. Fork it.
+pub fn listen(asks: std.sync.Channel<str>, line: std.sync.Sink<Option<pal.Activity>>) needs { Native, std.sys.Clock, std.sys.Unix, std.sys.Net } {
+    // Windows wants to know which threads use this.
+    if std.os.target() is .Windows { let _ = Native.com_start(0, 0) }
+    loop {
+        let bus: str = try { asks.recv()? } catch { _ => return }
+        let _ = line.try_send(if std.os.target() is .Windows { playing_on_windows() } else { pal.playing_on(bus) })
+    }
+}
+
+priv const SESSIONS: str = "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager"
+priv const SESSIONS_MADE: str = "2050c4ee-11a0-57de-aed7-c97c70338245"
+priv const IN_TIME: str = "00000036-0000-0000-c000-000000000046"
+
+/// An object that one of `thing`'s functions hands out, or 0.
+priv fn given(mut h: Held, thing: u64, which: u64) -> u64 needs { Native } {
+    let out: u64 = h.put(std.Vec.filled(8, 0u8))
+    if com(thing, which, [out]) < 0 { 0 } else { at_address(out) }
+}
+
+priv fn number(mut h: Held, thing: u64, which: u64) -> Option<u64> needs { Native } {
+    let out: u64 = h.put(std.Vec.filled(8, 0u8))
+    if com(thing, which, [out]) < 0 { .None } else { .Some(at_address(out) & 0xffff_ffff) }
+}
+
+/// The words it hands out.
+priv fn said_by(mut h: Held, thing: u64, which: u64) -> str needs { Native } {
+    if !(std.os.target() is .Windows) { return "" }
+    let it: u64 = given(mut h, thing, which)
+    // No words at all are 0.
+    if it == 0 { return "" }
+    let n: u32 = 0
+    let at: u64 = Native.string_at(it, mut n)
+    let t: str = if at == 0 { "" } else { words_at(at, std.num.min(n.to_u64(), 1000)) }
+    let _ = Native.drop_string(it)
+    t
+}
+
+/// What a request comes to, once it's done. Two seconds is a long time for these.
+priv fn result(mut h: Held, asked: u64) -> u64 needs { Native, std.sys.Clock } {
+    if asked == 0 { return 0 }
+    let out: u64 = h.put(std.Vec.filled(8, 0u8))
+    let timed: u64 = if com(asked, 0, [h.put(guid(IN_TIME)), out]) < 0 { 0 } else { at_address(out) }
+    let done: bool = false
+    for _ in 0..200 {
+        let is: u64 = number(mut h, timed, 7) ?? 2
+        if is != 0 { done = is == 1; break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    com_drop(timed)
+    let got: u64 = if done { given(mut h, asked, 8) } else { 0 }
+    com_drop(asked)
+    got
+}
+
+priv fn playing_on_windows() -> Option<pal.Activity> needs { Native, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return .None }
+    let h = Held {}
+    let name: u64 = 0
+    let of: u64 = 0
+    let letters: Vec<u16> = wide(SESSIONS)
+    if Native.string(letters, SESSIONS.len().to_u32(), mut name) >= 0 { let _ = Native.factory(name, h.put(guid(SESSIONS_MADE)), mut of); let _ = Native.drop_string(name) }
+    let all: u64 = result(mut h, given(mut h, of, 6))
+    com_drop(of)
+    let found: Option<pal.Activity> = .None
+    // The one Windows shows first, and then the others.
+    let first: u64 = given(mut h, all, 6)
+    found = song_of(mut h, first)
+    com_drop(first)
+    if found is .None {
+        let list: u64 = given(mut h, all, 7)
+        for i in 0..std.num.min(number(mut h, list, 7) ?? 0, 16) {
+            let out: u64 = h.put(std.Vec.filled(8, 0u8))
+            if com(list, 6, [i, out]) < 0 { continue }
+            let one: u64 = at_address(out)
+            found = song_of(mut h, one)
+            com_drop(one)
+            if found is .Some(_) { break }
+        }
+        com_drop(list)
+    }
+    com_drop(all)
+    h.drop()
+    found
+}
+
+/// The song in one player, if it's playing one. Not what's in a browser, nor films and pictures.
+priv fn song_of(mut h: Held, player: u64) -> Option<pal.Activity> needs { Native, std.sys.Clock } {
+    if player == 0 { return .None }
+    let id: str = said_by(mut h, player, 6)
+    if pal.is_browser(id) { return .None }
+    let now: u64 = given(mut h, player, 9)
+    let plays: bool = (number(mut h, now, 7) ?? 0) == 4
+    com_drop(now)
+    if !plays { return .None }
+    let about: u64 = result(mut h, given(mut h, player, 7))
+    if about == 0 { return .None }
+    let kind: u64 = given(mut h, about, 14)
+    // 2 is a film and 3 a picture. Most players don't say.
+    let what: u64 = if kind == 0 { 0 } else { number(mut h, kind, 6) ?? 0 }
+    com_drop(kind)
+    let t = pal.Track { title: said_by(mut h, about, 6), artist: said_by(mut h, about, 9), player: pal.player_name(id) }
+    com_drop(about)
+    if what == 2 || what == 3 { .None } else { t.activity() }
+}

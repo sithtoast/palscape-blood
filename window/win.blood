@@ -157,6 +157,16 @@ pub shareable extern service Native {
     @target(os: "windows")
     fn notify(what: u32, @ptr data: [u32]) -> i32 = "Shell_NotifyIconW";
 
+    /// What newer parts of Windows go by: words in an object of their own, and how those objects are made (playing.blood).
+    @target(os: "windows")
+    fn string(@ptr letters: [u16], count: u32, mut out: u64) -> i32 = "WindowsCreateString";
+    @target(os: "windows")
+    fn string_at(it: u64, mut count: u32) -> u64 = "WindowsGetStringRawBuffer";
+    @target(os: "windows")
+    fn drop_string(it: u64) -> i32 = "WindowsDeleteString";
+    @target(os: "windows")
+    fn factory(name: u64, face: u64, mut out: u64) -> i32 = "RoGetActivationFactory";
+
     /// COM, for the taskbar's menu (jump.blood). `invoke` calls a function in an object's table.
     @target(os: "windows")
     fn com_start(zero: u64, how: u32) -> i32 = "CoInitializeEx";

@@ -25,6 +25,8 @@ pub struct Person {
     said: str = "",
     said_at: u64 = 0,
     props: Vec<Prop> = [],
+    /// Where their buddy icon is, or "". The scene has their emoji.
+    icon: str = "",
 }
 
 /// What only a room has.
@@ -38,6 +40,9 @@ pub struct Place {
     doors: Vec<Door> = [],
     /// Who may do what there, once an owner has asked.
     crew: Option<RoomCrew> = .None,
+    /// Where the picture that's shown instead of a scene is, or "", and whether an operator still has to approve it.
+    backdrop: str = "",
+    waits: bool = false,
 }
 
 pub struct Chat {
@@ -196,6 +201,16 @@ pub enum Pending {
     Build { tell: bool, then: Option<UpdateRoom>, look: bool },
     Offer { room: str, to: str, emoji: str },
     Account(Step),
+    /// A part of our new buddy icon, or the change to it.
+    Icon,
+    /// A picture someone offered, to put on once it's ours.
+    Keep { media: str },
+    /// GIFs: a page of a search, what one looks like, and a part of one.
+    Hunt { query: str, page: u64, tell: bool },
+    Glimpse { slug: str },
+    Reel { slug: str, moves: bool },
+    /// Our invites. `made` asked for a new one.
+    Invites { tell: bool, made: bool },
     /// Nobody needs to know if it didn't work.
     Hushed,
     Quiet,
@@ -290,6 +305,25 @@ pub struct State {
     live_until: u64 = 0,
     /// Whether to hear of it when a buddy goes live.
     hear_live: bool = true,
+    /// Whether buddies see what we listen to, what this computer says is playing, and what the server was last told
+    /// and when.
+    sharing: bool = false,
+    can_share: bool = false,
+    music: Option<Activity> = .None,
+    shared: Option<Activity> = .None,
+    shared_at: u64 = 0,
+    /// Whether the server has buddy icons, our own, a new one on its way, and the file it's to come from.
+    can_icon: bool = false,
+    icon: Option<MediaInfo> = .None,
+    dressing: Dressing = Dressing {},
+    icon_from: str = "",
+    /// Whether the server looks for GIFs, shows them moving, and whether they want that.
+    can_hunt: bool = false,
+    can_roll: bool = false,
+    hunting: bool = true,
+    pub hunt: Hunt = Hunt {},
+    can_invite: bool = false,
+    inviting: Inviting = Inviting {},
     /// A link that's ready to open.
     open: str = "",
     /// The account wants a sign-in code too.
@@ -481,7 +515,16 @@ pub fn State.apply(mut s: State, move f: Frame) {
             s.can_code = w.capabilities.contains("twoFactor")
             s.can_picture = s.sealing.able && w.capabilities.contains("pictures")
             s.can_gif = w.capabilities.contains("gifs")
+            s.can_share = w.capabilities.contains("activity")
+            s.can_icon = w.capabilities.contains("icons")
+            s.can_hunt = w.capabilities.contains("gifSearch")
+            s.can_roll = w.capabilities.contains("gifMotion")
+            s.can_invite = w.capabilities.contains("invites")
             s.doing = .None
+            // That lasts only as long as the connection.
+            s.shared = .None
+            s.shared_at = 0
+            s.icon = .None
             s.warning = 0
             // The server says so next if we still have or do these.
             s.custom = .None
@@ -679,6 +722,8 @@ pub fn State.apply(mut s: State, move f: Frame) {
             for c in 1..s.chats.len() { for w in 0..s.chats[c].people.len() { if same_name(s.chats[c].people[w].name, me) { s.chats[c].people[w].avatar = to.clone() } } }
         } else if why is .Load { n } {
             on_load(mut s, n)
+        } else if why is .Icon {
+            on_icon_part(mut s)
         } else if why is .Oust(_) {
             ousted(mut s)
         } else if why is .Forget {
@@ -737,8 +782,16 @@ pub fn State.apply(mut s: State, move f: Frame) {
         .RoomPeople(p) => on_room_people(mut s, p.room, p.people, why),
         .RoomClosed(r) => on_room_closed(mut s, r.room, r.reason),
         .PropsChanged(p) => on_props(mut s, p.room, p.name, p.props),
-        .PropOffered(o) => on_offered(mut s, o.room, o.from, o.emoji),
-        .AvatarChanged(c) => on_avatar(mut s, c.room, c.name, c.avatar),
+        .PropOffered(o) => on_offered(mut s, o),
+        .AvatarChanged(c) => on_avatar(mut s, c),
+        .Uploaded(m) => on_uploaded(mut s, m, why),
+        .Icon(m) => on_icon(mut s, m, why),
+        .Wardrobe(items) => on_wardrobe(mut s, items, why),
+        .GifResults(r) => on_gifs(mut s, r, why),
+        .GifPreview(p) => on_glimpse(mut s, p),
+        .GifPart(p) => on_reel(mut s, p, false),
+        .GifMotion(p) => on_reel(mut s, p, true),
+        .Invites(m) => on_invites(mut s, m, why),
         .Codes(c) => on_codes(mut s, c, why),
         .CodesSetup(c) => on_setup(mut s, c),
         .NoRecovery => on_no_recovery(mut s),
@@ -752,7 +805,7 @@ priv fn leave_people(mut people: Vec<Person>, name: str) {
     }
 }
 
-priv fn person(o: Occupant) -> Person { Person { name: o.name.clone(), avatar: o.avatar.clone(), x: o.x, y: o.y, props: o.props.clone() ?? [] } }
+priv fn person(o: Occupant) -> Person { Person { name: o.name.clone(), avatar: o.avatar.clone(), x: o.x, y: o.y, props: o.props.clone() ?? [], icon: o.icon.clone() ?? "" } }
 
 /// Walking takes a sticky balloon down.
 priv fn walk_to(mut p: Person, x: f64, y: f64) {
@@ -773,6 +826,12 @@ priv fn on_fault(mut s: State, e: Refusal, why: Pending) {
         .Walk { room } | .Offer { room, .. } => if s.find_room(room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         .Build { tell, .. } => not_built(mut s, tell, e.message),
         .Account(what) => on_step_fault(mut s, what, e),
+        .Icon => on_icon_fault(mut s, e.message),
+        .Hunt { query, tell, .. } => on_hunt_fault(mut s, query, tell, e.message),
+        // It keeps its place, empty.
+        .Glimpse { slug } => s.hunt.stills.insert(slug.clone(), []),
+        .Reel { slug, moves } => on_reel_fault(mut s, slug, moves, e.message),
+        .Invites { tell, .. } => on_invites_fault(mut s, tell, e.message),
         .Say { room } => if s.find_chat(.Room, room) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         .Buzz { chat } => if s.find_chat(.Im, chat) is .Some(i) { note_in(mut s, i, e.message.clone()) },
         // Someone new, or nothing kept. Either way there's nothing older to show.
@@ -1420,7 +1479,7 @@ priv fn command(mut s: State, t: str) {
         send(mut s, "leave", std.json.encode(RoomRef { room: room.clone() }), .Leave { room })
         return
     }
-    if picture_command(mut s, word, rest) || open_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
+    if picture_command(mut s, word, rest) || gif_command(mut s, word, rest) || icon_command(mut s, word, rest) || invites_command(mut s, word, rest) || open_command(mut s, word, rest) || music_command(mut s, word, rest) || group_command(mut s, word, rest) || own_command(mut s, word, rest) || status_command(mut s, word, rest) || seat_command(mut s, word, rest) || look_command(mut s, word, rest) || world_command(mut s, word, rest) || account_command(mut s, word, rest) { return }
     if word == "/find" || word == "/random" {
         if !s.can_find { s.note("This server doesn't have a member search.") }
         else if word == "/find" { s.search(rest, false, "", true) }
@@ -1451,7 +1510,7 @@ priv fn command(mut s: State, t: str) {
     send(mut s, "removeBuddy", std.json.encode(NameRef { name: rest }), .Quiet)
 }
 
-priv const HELP: [str; 35] = [
+priv const HELP: [str; 38] = [
     "/im NAME      open an IM           /buzz NAME    shake their window",
     "/join ROOM    join or make a room    /rooms        list them",
     "/leave        leave this room or group chat, or close this IM",
@@ -1478,8 +1537,11 @@ priv const HELP: [str; 35] = [
     "/status 🎮 Gaming   what you're up to    /busy  the same, but busy",
     "/status off   clear it             /idle MINUTES  when you look idle",
     "/picture FILE send a picture       /save 2       save one you got",
+    "/gif WORDS    look for a GIF       /gif 2        send that one",
+    "/icon FILE    your buddy icon      /icon off     only your emoji",
     "/open NAME    join or watch what they're doing",
     "/live off     don't tell me who goes live        /live on       do",
+    "/music on     show buddies what you listen to   /invites  invite a friend",
     "/invisible    look offline         /visible      stop that",
     "/visible NAME they still see you   /hide NAME    or they don't",
     "/update       look for a new version    /update off   don't look by itself",
@@ -1532,6 +1594,9 @@ pub fn month_year(at_ms: u64, zone: i64) -> str {
     let (y, m, _) = civil(day_of(at_ms, zone))
     "${MONTHS[(m - 1).to_u64()]} $y"
 }
+
+/// "January 31".
+fn month_day(at_ms: u64, zone: i64) -> str { let (_, m, d) = civil(day_of(at_ms, zone)); "${MONTHS[(m - 1).to_u64()]} $d" }
 
 /// "3 hours ago".
 pub fn ago(at: u64, now: u64) -> str {

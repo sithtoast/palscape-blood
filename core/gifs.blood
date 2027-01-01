@@ -1,0 +1,244 @@
+/// Looking for GIFs (PROTOCOL.md, sections 6at and 6au). The server asks KLIPY, so KLIPY never learns who looked, and
+/// a GIF that's picked goes out like any other: cleaned, encrypted, and only in an encrypted IM.
+namespace pal
+
+/// What KLIPY asks search boxes to say.
+pub const SEARCH_KLIPY: str = "Search KLIPY"
+pub const BY_KLIPY: str = "Powered by KLIPY"
+priv const LAST_PAGE: u64 = 20
+priv const LONGEST_QUERY: u64 = 100
+/// The most parts of a GIF, and of a small one that only shows how it moves.
+priv const GIF_PARTS: u64 = 640
+priv const SMALL_PARTS: u64 = 32
+priv const PARTS_AT_ONCE: u64 = 6
+priv const STILLS_AT_ONCE: u64 = 8
+/// How many of the small ones to hold on to.
+priv const REELS: u64 = 12
+/// How many the terminal lists at a time.
+priv const LISTED: u64 = 8
+
+/// A GIF on its way, in parts: to send in conversation `chat`, or with `moves` only to look at.
+struct Reel { slug: str, moves: bool, chat: u64 = 0, parts: Vec<Vec<u8>> = [], asked: u64 = 0, got: u64 = 0, data: Vec<u8> = [], here: bool = false }
+
+pub struct Hunt {
+    /// What was looked for, and what came of it so far. No words at all asks for what's popular.
+    pub query: str = "",
+    pub list: Vec<Gif> = [],
+    page: u64 = 0,
+    pub more: bool = false,
+    pub busy: bool = false,
+    pub trouble: str = "",
+    /// An answer has come. Before that an empty list means nothing.
+    pub done: bool = false,
+    /// A typed command wants the window for it.
+    pub open: bool = false,
+    /// What they look like, by their names, and the ones asked for.
+    stills: Map<str, Vec<u8>> = Map.new(),
+    asked: Set<str> = Set.new(),
+    reels: Vec<Reel> = [],
+    /// All there, for whoever makes them ready to send.
+    ready: Vec<(u64, Vec<u8>)> = [],
+    /// How many the terminal has listed.
+    listed: u64 = 0,
+}
+
+/// Whether there's a search, and they want it.
+pub fn State.can_look(s: State) -> bool { s.can_hunt && s.can_picture && s.hunting }
+
+/// Looks for GIFs. The answer replaces what's there.
+pub fn State.look_for(mut s: State, words: str, tell: bool = false) {
+    let query: str = some_of(words.trim(), LONGEST_QUERY)
+    s.hunt = Hunt { query: query.clone(), busy: true, reels: [r.clone() for r in s.hunt.reels if !r.moves], ready: s.hunt.ready.clone() }
+    send(mut s, "searchGIFs", std.json.encode(SearchGifs { query: query.clone(), page: 1 }), .Hunt { query, page: 1, tell })
+}
+
+pub fn State.look_further(mut s: State, tell: bool = false) {
+    if s.hunt.busy || !s.hunt.more { return }
+    s.hunt.busy = true
+    let (query, page): (str, u64) = (s.hunt.query.clone(), s.hunt.page + 1)
+    send(mut s, "searchGIFs", std.json.encode(SearchGifs { query: query.clone(), page }), .Hunt { query, page, tell })
+}
+
+/// The first `n` characters.
+priv fn some_of(t: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n { if at >= t.len() { break }; at += std.text.decode_char(t, at).len }
+    t[0..at].clone()
+}
+
+fn on_gifs(mut s: State, r: GifResults, why: Pending) {
+    let .Hunt { query, page, tell } = why else { return }
+    // Something else has been looked for since.
+    if query != s.hunt.query || page != s.hunt.page + 1 { return }
+    s.hunt.page = page
+    s.hunt.busy = false
+    s.hunt.done = true
+    s.hunt.trouble = ""
+    s.hunt.more = r.more && page < LAST_PAGE
+    for g in r.results { if is_slug(g.slug) && !s.hunt.list.view_of().any(|x| x.slug == g.slug) { s.hunt.list.push(g.clone()) } }
+    if tell { list_gifs(mut s) }
+}
+
+fn on_hunt_fault(mut s: State, query: str, tell: bool, why: str) {
+    if tell { s.note(why.clone()) }
+    if query != s.hunt.query { return }
+    s.hunt.busy = false
+    s.hunt.trouble = why.clone()
+}
+
+/// The next few, for the terminal.
+priv fn list_gifs(mut s: State) {
+    let from: u64 = s.hunt.listed
+    if s.hunt.list.len() == 0 { s.note("No GIFs found."); return }
+    let to: u64 = std.num.min(from + LISTED, s.hunt.list.len())
+    for i in from..to { let g: Gif = s.hunt.list[i].clone(); s.note("${i + 1}. ${if g.title.trim().len() > 0 { g.title.trim().clone() } else { g.slug.replace("-", " ") }}") }
+    s.hunt.listed = to
+    s.note("/gif ${from + 1} sends that one.${if to < s.hunt.list.len() || s.hunt.more { " /gif more lists more." } else { "" }} $BY_KLIPY")
+}
+
+// ── what they look like ─────────────────────────────────────────────────────────────────────
+
+/// Gets a GIF's still, once.
+pub fn State.glimpse(mut s: State, slug: str) {
+    if s.cut() || s.hunt.asked.contains(slug) { return }
+    let _ = s.hunt.asked.insert(slug.clone())
+    send(mut s, "getGIFPreview", std.json.encode(SlugRef { slug: slug.clone() }), .Glimpse { slug: slug.clone() })
+}
+
+/// Asks for the next few stills there aren't any of yet.
+pub fn State.glimpses(mut s: State) {
+    let out: u64 = s.hunt.asked.len().saturating_sub(s.hunt.stills.len())
+    let next: Vec<str> = []
+    for g in s.hunt.list { if out + next.len() >= STILLS_AT_ONCE { break }; if !s.hunt.asked.contains(g.slug) { next.push(g.slug.clone()) } }
+    for slug in next { s.glimpse(slug) }
+}
+
+/// It, when it's here.
+pub fn State.glimpsed(s: State, slug: str) -> Option<Vec<u8>> { if s.hunt.stills.lookup(slug) is .Some(b) && b.len() > 0 { .Some(b.clone()) } else { .None } }
+pub fn State.has_glimpse(s: State, slug: str) -> bool { s.hunt.stills.lookup(slug) is .Some(_) }
+
+fn on_glimpse(mut s: State, p: GifPreview) {
+    if !s.hunt.asked.contains(p.slug) { return }
+    let bytes: Vec<u8> = try { unb64(p.data)? } catch { _ => [] }
+    s.hunt.stills.insert(p.slug.clone(), if bytes.len() <= 65536 { bytes } else { [] })
+}
+
+/// Gets the small one that moves.
+pub fn State.roll(mut s: State, slug: str) {
+    if !s.can_roll || s.cut() || reel_at(s, slug, true) is .Some(_) { return }
+    let held: u64 = 0
+    for r in s.hunt.reels { if r.moves { held += 1 } }
+    if held >= REELS { for i in 0..s.hunt.reels.len() { if s.hunt.reels[i].moves { let _ = s.hunt.reels.try_remove(i); break } } }
+    s.hunt.reels.push(Reel { slug: slug.clone(), moves: true })
+    ask_reel(mut s, s.hunt.reels.len() - 1)
+}
+
+pub fn State.rolled(s: State, slug: str) -> Option<Vec<u8>> { if reel_at(s, slug, true) is .Some(i) && s.hunt.reels[i].here { .Some(s.hunt.reels[i].data.clone()) } else { .None } }
+
+// ── getting one to send ─────────────────────────────────────────────────────────────────────
+
+/// Gets a GIF, for conversation `i`. `taken` has it when it's here.
+pub fn State.take_gif(mut s: State, i: u64, slug: str) {
+    let why: str = s.no_pictures(i)
+    if why.len() > 0 { note_in(mut s, i, why); return }
+    if reel_at(s, slug, false) is .Some(_) { return }
+    s.hunt.reels.push(Reel { slug: slug.clone(), moves: false, chat: s.chats[i].id })
+    ask_reel(mut s, s.hunt.reels.len() - 1)
+}
+
+/// Whether one is on its way for conversation `i`.
+pub fn State.taking(s: State, i: u64) -> bool { let id: u64 = s.chats[i].id; s.hunt.reels.view_of().any(|r| !r.moves && r.chat == id) }
+
+/// The GIFs that have come, and for which `Chat.id`.
+pub fn State.taken(mut s: State) -> Vec<(u64, Vec<u8>)> { std.mem.take(mut s.hunt.ready) }
+
+priv fn reel_at(s: State, slug: str, moves: bool) -> Option<u64> { for i in 0..s.hunt.reels.len() { if s.hunt.reels[i].moves == moves && s.hunt.reels[i].slug == slug { break .Some(i) } } else { .None } }
+
+/// The first part says how many there are.
+priv fn ask_reel(mut s: State, i: u64) {
+    let (slug, moves): (str, bool) = (s.hunt.reels[i].slug.clone(), s.hunt.reels[i].moves)
+    let most: u64 = if s.hunt.reels[i].got == 0 { 1 } else { std.num.min(s.hunt.reels[i].parts.len(), s.hunt.reels[i].got + PARTS_AT_ONCE) }
+    while s.hunt.reels[i].asked < most {
+        let index: u64 = s.hunt.reels[i].asked
+        s.hunt.reels[i].asked += 1
+        send(mut s, if moves { "getGIFMotion" } else { "getGIFPart" }, std.json.encode(SlugPart { slug: slug.clone(), index }), .Reel { slug: slug.clone(), moves })
+    }
+}
+
+fn on_reel(mut s: State, p: GifPart, moves: bool) {
+    let .Some(i) = reel_at(s, p.slug, moves) else { return }
+    if s.hunt.reels[i].here { return }
+    if s.hunt.reels[i].got == 0 && p.count > 0 && p.count <= if moves { SMALL_PARTS } else { GIF_PARTS } { s.hunt.reels[i].parts = [[] for _ in 0..p.count] }
+    let bytes: Vec<u8> = try { unb64(p.data)? } catch { _ => [] }
+    if p.index >= s.hunt.reels[i].parts.len() || bytes.len() == 0 || bytes.len() > PART || s.hunt.reels[i].parts[p.index].len() > 0 { on_reel_fault(mut s, p.slug, moves, "It came damaged."); return }
+    s.hunt.reels[i].parts[p.index] = bytes
+    s.hunt.reels[i].got += 1
+    if s.hunt.reels[i].got < s.hunt.reels[i].parts.len() { ask_reel(mut s, i); return }
+    let all: Vec<u8> = []
+    for part in std.mem.take(mut s.hunt.reels[i].parts) { append(mut all, part[..]) }
+    if moves { s.hunt.reels[i].data = all; s.hunt.reels[i].here = true; return }
+    let .Some(r) = s.hunt.reels.try_remove(i) else { return }
+    s.hunt.ready.push((r.chat, all))
+}
+
+fn on_reel_fault(mut s: State, slug: str, moves: bool, why: str) {
+    let .Some(i) = reel_at(s, slug, moves) else { return }
+    // One that won't move stays there, so it isn't asked for again.
+    if moves { s.hunt.reels[i].parts = []; return }
+    let .Some(r) = s.hunt.reels.try_remove(i) else { return }
+    if s.chat_at(r.chat) is .Some(c) { note_in(mut s, c, "That GIF couldn't be had: $why") }
+}
+
+/// The connection dropped: nothing that was on its way will come.
+fn hunt_dropped(mut s: State) {
+    s.hunt.reels = [r.clone() for r in s.hunt.reels if r.here]
+    s.hunt.busy = false
+    let here: Map<str, Vec<u8>> = s.hunt.stills.clone()
+    s.hunt.asked = Set.new()
+    for k in here.keys() { let _ = s.hunt.asked.insert(k.clone()) }
+}
+
+// ── links and /gif ──────────────────────────────────────────────────────────────────────────
+
+fn is_slug(t: str) -> bool {
+    if t.len() == 0 || t.len() > 200 { return false }
+    for i in 0..t.len() { let c: u8 = t.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false } }
+    true
+}
+
+/// KLIPY's name for a GIF, when `text` is nothing but a link to its page: https://klipy.com/gifs/NAME. Or "".
+pub fn klipy_link(text: str) -> str {
+    let t: str = text.trim().clone()
+    if t.len() > 2048 || !std.text.lower(t).starts_with("https://") { return "" }
+    let end: u64 = t.len()
+    for i in 0..t.len() { if t.byte(i) <= ' ' { return "" }; if end == t.len() && (t.byte(i) == '?' || t.byte(i) == '#') { end = i } }
+    let rest: str = t[8..std.num.max(end, 8)].clone()
+    let parts: Vec<str> = rest.split("/")
+    if parts.len() == 4 && parts[3].len() == 0 { let _ = parts.try_remove(3) }
+    if parts.len() != 3 { return "" }
+    let (host, kind): (str, str) = (std.text.lower(parts[0]), std.text.lower(parts[1]))
+    if (host == "klipy.com" || host == "www.klipy.com") && (kind == "gifs" || kind == "gif") && is_slug(parts[2]) { parts[2].clone() } else { "" }
+}
+
+/// The GIF a draft in conversation `i` is a link to, if it could go as a picture instead.
+pub fn State.linked_gif(s: State, i: u64, draft: str) -> str {
+    let slug: str = klipy_link(draft)
+    if slug.len() > 0 && s.can_look() && s.no_pictures(i).len() == 0 { slug } else { "" }
+}
+
+/// `/gif`. False when `word` isn't that.
+fn gif_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/gif" { return false }
+    let low: str = std.text.lower(rest)
+    if low == "on" || low == "off" { s.hunting = low == "on"; s.note(if s.hunting { "GIF search is on. /gif WORDS looks for one." } else { "GIF search is off. /gif on brings it back." }); return true }
+    if !s.hunting { s.note("GIF search is off. /gif on brings it back."); return true }
+    if !s.can_look() { s.note("This server doesn't have a GIF search."); return true }
+    let why: str = s.no_pictures(s.active)
+    if why.len() > 0 { s.note(why); return true }
+    let n: u64 = try { std.num.parse_u64(rest)? } catch { _ => 0 }
+    if n > 0 && n <= s.hunt.list.len() { let slug: str = s.hunt.list[n - 1].slug.clone(); s.take_gif(s.active, slug); return true }
+    if !s.sealing.loud { s.look_for(rest); s.hunt.open = true; return true }
+    if klipy_link(rest).len() > 0 { s.take_gif(s.active, klipy_link(rest)); return true }
+    if low != "more" { s.look_for(rest, true) } else if s.hunt.listed < s.hunt.list.len() { list_gifs(mut s) } else if s.hunt.more { s.look_further(true) } else { s.note("That's all of them.") }
+    true
+}

@@ -23,6 +23,13 @@ pub struct Screen {
     /// To look for a new version, and what came of it.
     looks: std.sync.Sink<bool>,
     latest: std.sync.Channel<str>,
+    /// The same for the song that's playing, and when to ask next.
+    listens: std.sync.Sink<str>,
+    bus: str,
+    songs: std.sync.Channel<Option<pal.Activity>>,
+    song_at: u64 = 0,
+    /// An answer about it is on its way.
+    hears: bool = false,
 }
 
 /// One decoded terminal event's effect on the app. `rx` holds the bytes a paste points into.
@@ -238,7 +245,9 @@ priv fn wait(mut sc: Screen, mut a: App, fd: i32, max_ns: i64) -> (Act, bool)
     let said: str = a.s.heard_of.clone()
     match sc.latest.try_recv() { .Ok(v) => a.updates.hear(mut a.s, mut a.kept, now, v), .Err(_) => () }
     if a.look(now) { let _ = sc.looks.try_send(true) }
-    let ns: i64 = if sc.rt.keys.deadline != 0 { 20_000_000 } else if a.s.heard_of != said { 1_000_000 } else if a.updates.busy && (max_ns < 0 || max_ns > 200_000_000) { 200_000_000 } else if max_ns < 0 { 1_000_000_000 } else { max_ns }
+    match sc.songs.try_recv() { .Ok(song) => { sc.hears = false; a.s.hear_music(song) }, .Err(_) => () }
+    if a.s.listens() && (now >= sc.song_at || sc.song_at > now + pal.SONG_EVERY) { sc.song_at = now + pal.SONG_EVERY; sc.hears = true; let _ = sc.listens.try_send(sc.bus.clone()) }
+    let ns: i64 = if sc.rt.keys.deadline != 0 { 20_000_000 } else if a.s.heard_of != said { 1_000_000 } else if (a.updates.busy || sc.hears) && (max_ns < 0 || max_ns > 200_000_000) { 200_000_000 } else if max_ns < 0 { 1_000_000_000 } else { max_ns }
     let ready: i32 = sc.wake.wait_host(mut sc.host, fd, ns)
     if ready < 0 { return (.Quit, false) }
     if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 {
@@ -287,8 +296,9 @@ priv fn session(mut sc: Screen, mut a: App, move conn: pal.Conn) -> bool
     let ended: str = ""
     loop {
         a.s.now = now_ms()
-        // Files for /picture and /save.
+        // Files for /picture, /save and the like.
         let _ = a.s.errands()
+        a.s.share()
         if a.s.open.len() > 0 { let at: str = std.mem.take(mut a.s.open); a.s.note("Open this in your browser${if at.contains("#ticket=") { " within a minute" } else { "" }}: $at") }
         let _ = a.s.calm()
         let _ = a.s.tend()
@@ -462,18 +472,27 @@ pub fn main() -> u8 {
         let latest: std.sync.Channel<str> = std.sync.Channel.new(1)
         let answers: std.sync.Sink<str> = latest.sink()
         defer { std.sync.Sink.release(move answers) }
-        let sc = Screen { host, wake: terminal.WakeChannel.open(), rt, looks: asks.sink(), latest }
+        let wants: std.sync.Channel<str> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move wants) }
+        let songs: std.sync.Channel<Option<pal.Activity>> = std.sync.Channel.new(1)
+        let tunes: std.sync.Sink<Option<pal.Activity>> = songs.sink()
+        defer { std.sync.Sink.release(move tunes) }
+        let sc = Screen { host, wake: terminal.WakeChannel.open(), rt, looks: asks.sink(), latest, listens: wants.sink(), bus: pal.bus_here(), songs }
         scope {
             let looker = fork { pal.look_for_updates(asks, answers) }
+            let listener = fork { pal.listen_for_music(wants, tunes) }
             run(mut sc, mut a, target, c.ask)
-            let Screen { host: h, wake, looks, latest: heard, .. } = sc
+            let Screen { host: h, wake, looks, latest: heard, listens, songs: last, .. } = sc
             std.sync.Sink.release(move looks)
             std.sync.Channel.release(move heard)
+            std.sync.Sink.release(move listens)
+            std.sync.Channel.release(move last)
             terminal.WakeChannel.close(move wake)
             let code: u8 = terminal.Host.close(move h).to_u8()
             // No need to wait for an answer nobody will see.
             if a.updates.busy { std.sys.Process.exit(code) }
             std.tasks.Task.join_ok(move looker)
+            std.tasks.Task.join_ok(move listener)
             code
         }
     }

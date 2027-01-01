@@ -4,7 +4,7 @@ namespace pal
 
 pub const PROTOCOL_VERSION: u64 = 2
 /// Both clients' version. Each `package.blood` repeats it.
-pub const VERSION: str = "0.16.1"
+pub const VERSION: str = "0.17.0"
 /// The longest line taken from the server. Most are under 64 KiB, but a page of a group chat's history
 /// is up to 100 messages of up to 4,000 characters.
 pub const MAX_LINE: u64 = 2097152
@@ -167,6 +167,23 @@ pub struct GoThrough { room: str, door: str }
 pub struct SetProps { props: Vec<Prop> }
 @derive(std.Json)
 pub struct OfferProp { room: str, to: str, emoji: str }
+/// Keeps a picture someone offered. The reply is our wardrobe, with it.
+@derive(std.Json)
+pub struct AcceptProp { from: str, media: str }
+
+// Small pictures that go to the server (media.blood). An icon that's `None` takes ours away.
+@derive(std.Json)
+pub struct UploadPart { upload: str, index: u64, count: u64, kind: str, data: str }
+@derive(std.Json)
+pub struct SetIcon { media: Option<str> }
+
+// Looking for GIFs (gifs.blood).
+@derive(std.Json)
+pub struct SearchGifs { query: str, page: u64 }
+@derive(std.Json)
+pub struct SlugRef { slug: str }
+@derive(std.Json)
+pub struct SlugPart { slug: str, index: u64 }
 
 // The password, and what guards the account beside it (account.blood). A code goes along while the account has them.
 @derive(std.Json)
@@ -230,8 +247,8 @@ pub fn sign_up_line(id: u64, name: str, password: str, avatar: str, invite: str,
 }
 
 priv fn introduction(name: str, password: str, avatar: Option<str>, device: str, sealing: bool) -> SignOn {
-    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery", "activity", "appActivity", "liveAlerts", "apps"]
-    if sealing { for c in ["e2e", "history", "pictures", "gifs"] { capabilities.push(c.clone()) } }
+    let capabilities: Vec<str> = ["buddies", "im", "typing", "away", "rooms", "offline", "scenes", "stats", "groups", "safety", "groupChats", "directory", "renames", "buzz", "customStatus", "invisible", "twoFactor", "devices", "richText", "richSpans", "warnings", "worlds", "topicRooms", "recovery", "activity", "appActivity", "liveAlerts", "apps", "icons", "media", "invites"]
+    if sealing { for c in ["e2e", "history", "pictures", "gifs", "gifSearch", "gifMotion"] { capabilities.push(c.clone()) } }
     SignOn {
         name: name.clone(),
         password: password.clone(),
@@ -352,6 +369,8 @@ pub struct Presence {
     /// How often they've been warned, in percent.
     warning: Option<u64> = .None,
     activity: Option<Activity> = .None,
+    /// Where their buddy icon is, if they have one.
+    icon: Option<str> = .None,
 }
 
 /// What someone is listening to, playing, watching or streaming. `app` is the server's word on which app
@@ -360,11 +379,14 @@ pub struct Presence {
 pub struct Activity {
     kind: str = "",
     title: str = "",
-    detail: Option<str> = .None,
-    source: Option<str> = .None,
-    url: Option<str> = .None,
-    app: Option<str> = .None,
+    @std.Json(omit_empty: true) detail: Option<str> = .None,
+    @std.Json(omit_empty: true) source: Option<str> = .None,
+    @std.Json(omit_empty: true) url: Option<str> = .None,
+    @std.Json(omit_empty: true) app: Option<str> = .None,
 }
+/// What we're doing, or `None` when that's over.
+@derive(std.Json)
+struct ShareActivity { activity: Option<Activity> }
 @derive(std.Json)
 pub struct ActivityBox { activity: Option<Activity> = .None }
 /// A buddy has started streaming.
@@ -402,6 +424,9 @@ pub struct RoomInfo {
     locked: Option<bool> = .None,
     @std.Json(rename: "canEdit") can_edit: Option<bool> = .None,
     doors: Option<Vec<Door>> = .None,
+    /// Where the picture that's shown instead of `scene` is, and whether only its owners see it yet.
+    @std.Json(rename: "backdropURL") backdrop: Option<str> = .None,
+    @std.Json(rename: "backdropPending") backdrop_pending: Option<bool> = .None,
 }
 
 /// A way into the room `target`: a rectangle in the scene, 0 to 1 across and down.
@@ -416,8 +441,8 @@ pub struct Door {
     @std.Json(omit_empty: true) label: Option<str> = .None,
 }
 
-/// Something worn: how far it is from the middle of the avatar, in avatars. One with `media` is a picture,
-/// which these clients show as its emoji. One that `covers` is worn instead of the avatar.
+/// Something worn: how far it is from the middle of the avatar, in avatars. One with `media` is a picture
+/// that's at `url`, and `emoji` shows until it's here. One that `covers` is worn instead of the avatar.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Prop {
     emoji: str,
@@ -426,6 +451,7 @@ pub struct Prop {
     @std.Json(omit_empty: true) media: Option<str> = .None,
     @std.Json(omit_empty: true) size: Option<f64> = .None,
     @std.Json(omit_empty: true) covers: Option<bool> = .None,
+    @std.Json(omit_empty: true) url: Option<str> = .None,
 }
 
 /// Who may do what in a room, as its owners see it.
@@ -447,9 +473,52 @@ pub struct RoomClosed { room: str, reason: str = "" }
 @derive(std.Json)
 pub struct PropsChanged { room: str, name: str, props: Vec<Prop> = [] }
 @derive(std.Json)
-pub struct PropOffered { room: str, from: str, emoji: str }
+pub struct PropOffered { room: str, from: str, emoji: str, media: Option<WardrobeItem> = .None }
 @derive(std.Json)
-pub struct AvatarChanged { room: str, name: str, avatar: str = "" }
+pub struct AvatarChanged { room: str, name: str, avatar: str = "", icon: Option<str> = .None }
+
+/// A picture we sent for everyone to see. Until an operator has approved it, only we do, at `preview`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MediaInfo {
+    id: str,
+    kind: str = "",
+    status: str = "",
+    url: Option<str> = .None,
+    @std.Json(rename: "previewURL") preview: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct Uploaded { media: MediaInfo }
+@derive(std.Json)
+pub struct IconIs { media: Option<MediaInfo> = .None }
+/// A picture to wear: our own, someone's gift, or one everyone has.
+@derive(std.Json, std.Eq, std.Show)
+pub struct WardrobeItem { media: MediaInfo, emoji: str = "", name: str = "", source: str = "" }
+@derive(std.Json)
+pub struct Wardrobe { items: Vec<WardrobeItem> = [] }
+
+/// A GIF a search found, by KLIPY's name for it.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Gif { slug: str, title: str = "", width: u64 = 0, height: u64 = 0 }
+@derive(std.Json)
+pub struct GifResults { query: str = "", page: u64 = 1, more: bool = false, results: Vec<Gif> = [] }
+@derive(std.Json)
+pub struct GifPreview { slug: str, data: str }
+@derive(std.Json)
+pub struct GifPart { slug: str, index: u64, count: u64 = 0, data: str }
+
+/// An invite we made. `status` is available, used, expired or cancelled.
+@derive(std.Json, std.Eq, std.Show)
+pub struct MemberInvite {
+    code: str,
+    @std.Json(rename: "createdAt") made_at: u64 = 0,
+    @std.Json(rename: "expiresAt") until: Option<u64> = .None,
+    status: str = "",
+    @std.Json(rename: "usedBy") used_by: Option<str> = .None,
+    /// The page to sign up on with the code filled in, when the server knows its address.
+    link: Option<str> = .None,
+}
+@derive(std.Json)
+pub struct MyInvites { list: Vec<MemberInvite> = [], remaining: u64 = 0, @std.Json(rename: "refillsAt") refills_at: u64 = 0 }
 
 /// A computer or phone that signs on without a code.
 @derive(std.Json, std.Eq, std.Show)
@@ -461,7 +530,7 @@ pub struct Codes { on: bool, devices: Vec<KnownDevice> = [] }
 pub struct CodesSetup { secret: str, link: str = "" }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct Occupant { name: str, avatar: str = "", x: f64 = 0.5, y: f64 = 0.5, props: Option<Vec<Prop>> = .None }
+pub struct Occupant { name: str, avatar: str = "", x: f64 = 0.5, y: f64 = 0.5, props: Option<Vec<Prop>> = .None, icon: Option<str> = .None }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct RoomState { room: RoomInfo, occupants: Vec<Occupant> }
@@ -499,6 +568,7 @@ pub struct Profile {
     @std.Json(rename: "formerNames") former_names: Option<Vec<FormerName>> = .None,
     country: Option<str> = .None,
     page: Option<str> = .None,
+    icon: Option<str> = .None,
     // The rest is only in your own.
     @std.Json(rename: "hideLastSeen") hide_last_seen: Option<bool> = .None,
     searchable: Option<bool> = .None,
@@ -805,6 +875,16 @@ pub enum Event {
     PropsChanged(PropsChanged),
     PropOffered(PropOffered),
     AvatarChanged(AvatarChanged),
+    /// A picture of ours is all there, and which one is our buddy icon.
+    Uploaded(MediaInfo),
+    Icon(Option<MediaInfo>),
+    Wardrobe(Vec<WardrobeItem>),
+    GifResults(GifResults),
+    GifPreview(GifPreview),
+    /// A part of a GIF, and of the small one that shows it moving.
+    GifPart(GifPart),
+    GifMotion(GifPart),
+    Invites(MyInvites),
     /// Whether signing on takes a code.
     Codes(Codes),
     CodesSetup(CodesSetup),
@@ -898,6 +978,14 @@ priv fn decode_event(name: str, v: std.json.Cursor) -> Event fails { std.json.Ba
     if name == "propsChanged" { return .PropsChanged(v.decode<PropsChanged>()?) }
     if name == "propOffered" { return .PropOffered(v.decode<PropOffered>()?) }
     if name == "avatarChanged" { return .AvatarChanged(v.decode<AvatarChanged>()?) }
+    if name == "mediaUploaded" { let b = v.decode<Uploaded>()?; return .Uploaded(b.media) }
+    if name == "icon" { let b = v.decode<IconIs>()?; return .Icon(b.media) }
+    if name == "wardrobe" { let w = v.decode<Wardrobe>()?; return .Wardrobe(w.items) }
+    if name == "gifResults" { return .GifResults(v.decode<GifResults>()?) }
+    if name == "gifPreview" { return .GifPreview(v.decode<GifPreview>()?) }
+    if name == "gifPart" { return .GifPart(v.decode<GifPart>()?) }
+    if name == "gifMotion" { return .GifMotion(v.decode<GifPart>()?) }
+    if name == "myInvites" { return .Invites(v.decode<MyInvites>()?) }
     if name == "twoFactor" { return .Codes(v.decode<Codes>()?) }
     if name == "twoFactorSetup" { return .CodesSetup(v.decode<CodesSetup>()?) }
     if name == "recoveryNeeded" { return .NoRecovery }

@@ -28,13 +28,14 @@ priv const STATS_MS: u64 = 60000
 /// What a click, a key or a typed character does. Pure: the main loop does the talking.
 pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     a.touched = true
-    if !(m is .Focus(_)) { a.touched_at = a.s.now }
+    if !(m is .Focus(_) | .Out(_)) { a.touched_at = a.s.now }
     let from: Win = if a.popup is .Some(up) { up.win } else { .Main }
     // Any choice closes an open menu, and typing goes on in the conversation it was over.
-    if a.popup is .Some(up) && !(m is .Pop(_) | .MoveTo(_) | .Never | .Focus(_) | .Scroll(_, _)) {
+    if a.popup is .Some(up) && !(m is .Pop(_) | .MoveTo(_) | .Never | .Focus(_) | .Scroll(_, _) | .Over(_) | .Out(_)) {
         if up.win is .Chat(_) && !(a.ask is .Some(_) && a.ask_win == up.win) { cmds.focus(input_id()) }
         a.popup = .None
     }
+    if on_more(mut a, m, mut cmds) { return }
     match move m {
         .NameEdit(c) => {
             let was: str = a.name.value.clone()
@@ -174,7 +175,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = false
             a.ask = .Some(what)
             // These are only asked for in the buddy list. A menu may still be up in another window.
-            a.ask_win = if what is .Devices | .Forget | .Away | .Status | .VisibleTo { .Main } else if what is .NewRoom { .Rooms } else { from }
+            a.ask_win = if what is .Devices | .Friend | .Forget | .Away | .Status | .VisibleTo { .Main } else if what is .NewRoom { .Rooms } else { from }
             a.ticked = []
             a.others.set("")
             a.answer.set(match what {
@@ -191,6 +192,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if what is .VisibleTo { a.s.alert = "" }
             if what.world() { open_world(mut a, what) }
             if what is .Devices { a.s.newcomer = .None; return }
+            if what is .Friend { a.gave = ""; a.s.ask_invites(); return }
             cmds.focus(if what is .Invite(_) { others_id() } else if what is .Status | .VisibleTo { status_id() } else { answer_id() })
         },
         .Tick(name) => {
@@ -211,7 +213,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             match what {
                 .Away => a.s.submit("/away $said"),
                 .Status => a.s.set_custom(.Some(status)),
-                .VisibleTo | .Devices | .Warn | .Report | .Link | .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo => (),
+                .VisibleTo | .Devices | .Friend | .Warn | .Report | .Link | .NewRoom | .RoomSettings(_) | .Crew(_) | .DeleteRoom(_) | .Props | .Offer(_) | .DoorTo => (),
                 .Forget => a.s.forget(),
                 .AddBuddy => a.s.submit("/add $said"),
                 .NewGroup => a.s.add_group(said),
@@ -301,6 +303,7 @@ pub fn on(mut a: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Edit => (),
             .Account => cmds.focus(old_id()),
             .Chat(_) => cmds.focus(input_id()),
+            .Gifs => cmds.focus(gif_id()),
             .Info(_) | .Picture(_) => (),
         },
         .Tuck => { a.menu = false; if a.tray_up { a.tucked = true } },
@@ -405,6 +408,8 @@ priv fn type_in(mut a: App, id: u64, text: str, spans: Vec<pal.Span> = []) {
     a.s.show(c)
     a.s.submit(text, spans)
     settle_account(mut a)
+    // "/gif" opens the window for it, with what was looked for.
+    if a.s.hunt.open { a.s.hunt.open = false; let words: str = a.s.hunt.query.clone(); open_hunt(mut a, id, words, true) }
     // "/im someone" opened or picked another conversation: show its window.
     let now: u64 = a.s.chats[a.s.active].id
     if a.s.active > 0 && (now != id || a.s.chats.len() > before) {
@@ -462,6 +467,13 @@ priv fn upload(mut r: ui.app.Runner<Win, Msg>, mut a: App) -> bool needs { ui.Wi
             for e in a.wanted(win) {
                 let key: str = plain(e)
                 if a.art[at].held.contains(key) { continue }
+                if is_card(key) {
+                    // One that isn't here yet is looked for again when it comes.
+                    let .Some(g) = a.card(key) else { continue }
+                    a.art[at].held.insert(key, slot.sh.upload_image(g.px[..], g.w, g.h))
+                    news = true
+                    continue
+                }
                 let id: ui.ImageId = if a.book.picture(key) is .Some(px) { news = true; slot.sh.upload_image(px, 64, 64) } else { ui.ImageId.none() }
                 a.art[at].held.insert(key, id)
             }
@@ -597,6 +609,9 @@ priv fn start_over(mut a: App) {
     a.gallery.viewers = []
     a.gallery.hidden = []
     a.gallery.orders = []
+    a.gallery.given = []
+    a.cards = Cards { out: a.cards.out }
+    a.hunt = Hunting { query: ui.TextField {} }
     a.rooms_open = false
     a.find_open = false
     a.edit = .None
@@ -769,12 +784,28 @@ pub fn main() -> u8 {
         defer { std.sync.Channel.release(move parcels) }
         let brings: std.sync.Sink<Brought> = parcels.sink()
         defer { std.sync.Sink.release(move brings) }
+        let wishes: std.sync.Channel<pal.Wish> = std.sync.Channel.new(64)
+        defer { std.sync.Channel.release(move wishes) }
+        let granted: std.sync.Channel<pal.Granted> = std.sync.Channel.new(64)
+        defer { std.sync.Channel.release(move granted) }
+        let grants: std.sync.Sink<pal.Granted> = granted.sink()
+        defer { std.sync.Sink.release(move grants) }
+        let tunes: std.sync.Channel<str> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move tunes) }
+        let songs: std.sync.Channel<Option<pal.Activity>> = std.sync.Channel.new(1)
+        defer { std.sync.Channel.release(move songs) }
+        let hums: std.sync.Sink<Option<pal.Activity>> = songs.sink()
+        defer { std.sync.Sink.release(move hums) }
+        // When to ask for the song that's playing again.
+        let song_at: u64 = 0
         // `ui` can't watch a socket on Linux yet, so while there's one the loop looks in this often.
         // `call` is a connection being made on another thread, for the sign-on `a.turn` was then.
         scope {
         let looker = fork { pal.look_for_updates(looks, answers) }
         let tender = fork { tray_tend(hidden, true) }
         let fetcher = fork { fetch_pictures(orders, brings) }
+        let hanger = fork { pal.fetch_media(wishes, grants) }
+        let listener = fork { listen(tunes, hums) }
         let code: u8 = loop (conn: Option<pal.Conn> = .None, call: Option<Call> = .None) {
             r.set_idle_wait_ms(if soon || desk.sounding() || a.rolling() || a.gallery.busy != 0 || conn is .Some(_) || call is .Some(_) { CHECK_MS } else if a.s.cut() { 200 } else { 1000 })
             if !r.next(mut a, declare, draw, on) {
@@ -782,7 +813,7 @@ pub fn main() -> u8 {
                 desk.take_away()
                 if move conn is .Some(c) { c.close() }
                 // It would hold the program up until it connects or gives up.
-                if a.updates.busy || a.gallery.busy != 0 { std.sys.Process.exit(0) }
+                if a.updates.busy || a.gallery.busy != 0 || a.cards.out > 0 { std.sys.Process.exit(0) }
                 if move call is .Some(k) { let Call { job, .. } = k; std.sys.Process.exit(0); std.tasks.Task.join_ok(move job) }
                 break 0
             }
@@ -791,6 +822,7 @@ pub fn main() -> u8 {
             soon = focus_new(mut r, mut a, mut met)
             // These are made ready on another thread, and wait over where you write.
             for (id, path) in a.s.picks() { let at: str = pal.whole_path(path); a.order(Order { id, what: .File(at), gifs: a.s.can_gif }) }
+            a.hand_over()
             let was: u64 = a.s.now
             a.s.now = now_ms()
             let online: bool = a.s.online
@@ -849,12 +881,19 @@ pub fn main() -> u8 {
             if a.kept != saved { saved = a.kept.clone(); pal.save_settings(saved) }
             for t in 0..a.talks.len() { if measure(mut r, mut a, t) { redraw = true } }
             if a.gallery.orders.len() > 0 && a.gallery.orders.try_remove(0) is .Some(o) {
-                let asked: Order = Order { owner: ours(a.title(.Chat(o.id))), bus: bus_here(), ..o.clone() }
+                let asked: Order = Order { owner: ours(a.title(if o.id == MY_ICON { Win.Edit } else { Win.Chat(o.id) })), bus: pal.bus_here(), ..o.clone() }
                 if orders.try_send(asked) is .Ok(_) { a.gallery.busy = o.id; redraw = true }
             }
             match parcels.try_recv() { .Ok(b) => { a.brought(b); redraw = true }, .Err(_) => () }
             if a.s.open.len() > 0 { a.browse = std.mem.take(mut a.s.open); r.wake_now() }
             if a.s.calm() { redraw = true }
+            a.tend_hunt()
+            match songs.try_recv() { .Ok(song) => { a.s.hear_music(song); redraw = true }, .Err(_) => () }
+            if a.s.listens() && (a.s.now >= song_at || song_at > a.s.now + pal.SONG_EVERY) { song_at = a.s.now + pal.SONG_EVERY; let _ = tunes.try_send(pal.bus_here()) }
+            a.s.share()
+            loop { match granted.try_recv() { .Ok(g) => a.granted(g), .Err(_) => break } }
+            while a.next_wish() is .Some(w) { let _ = wishes.try_send(w.clone()) }
+            if hang(mut r, mut a) { redraw = true }
             if develop(mut r, mut a) { redraw = true }
             if upload(mut r, mut a) { redraw = true }
             if redraw { soon = true; r.invalidate_all(); r.wake_now() }
@@ -864,6 +903,10 @@ pub fn main() -> u8 {
         std.tasks.Task.join_ok(move looker)
         std.sync.Channel.close(orders)
         std.tasks.Task.join_ok(move fetcher)
+        std.sync.Channel.close(wishes)
+        std.tasks.Task.join_ok(move hanger)
+        std.sync.Channel.close(tunes)
+        std.tasks.Task.join_ok(move listener)
         desk.meet(hidden, true)
         desk.close()
         std.tasks.Task.join_ok(move tender)
@@ -883,13 +926,14 @@ pub fn App.windows(a: App) -> Vec<Win> {
     for t in a.talks { if t.open && a.chat_ix(t.id) is .Some(_) { out.push(.Chat(t.id)) } }
     for i in a.s.infos { out.push(.Info(i.id)) }
     for w in a.gallery.viewers { out.push(.Picture(w.id)) }
+    if a.hunt.open { out.push(.Gifs) }
     out
 }
 
 /// A window's title. A buzz finds the window by it.
 pub fn App.title(a: App, win: Win) -> str {
     match win {
-        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In",
+        .Main => "Palscape", .Rooms => "Chat Rooms", .Find => "Find People", .Edit => "Edit My Profile", .Account => "Password and Sign-In", .Gifs => "Find a GIF",
         .Info(id) => if a.info_ix(id) is .Some(i) { "${a.s.infos[i].name}: Info" } else { "" },
         .Picture(id) => if a.viewer_ix(id) is .Some(i) { a.gallery.viewers[i].picture.called() } else { "" },
         .Chat(id) => {
@@ -911,6 +955,7 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
             .Edit => (440.0, 640.0),
             .Account => (380.0, 560.0),
             .Info(_) => (380.0, 440.0),
+            .Gifs => (400.0, 520.0),
             .Picture(id) => { let .Some(i) = a.viewer_ix(id) else { continue }; let (w, h) = photo_size(a.gallery.viewers[i].picture, 900.0, 640.0, 1.0); (std.num.max(w, 300.0), std.num.max(h, 180.0) + 42.0) },
             .Chat(id) => {
                 let .Some(c) = a.chat_ix(id) else { continue }
@@ -921,6 +966,6 @@ priv fn declare(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         sh.window_with(win, title, ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.Size.new(w, h), min: .Some(min), visible: !(win is .Main && a.tucked) }, theme: if a.dark { .Dark } else { .Light }
         })
-        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Picture(id) => .ShutPicture(id) })
+        sh.on_close(match win { .Main => .ShutMain, .Rooms => .Rooms(false), .Find => .ShutFind, .Edit => .ShutEdit, .Account => .Account(false), .Chat(id) => .Shut(id), .Info(id) => .ShutInfo(id), .Gifs => .ShutGifs, .Picture(id) => .ShutPicture(id) })
     }
 }

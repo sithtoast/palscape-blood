@@ -1,0 +1,71 @@
+/// Inviting friends (PROTOCOL.md, section 6q): each member can make a few invites a month, and each lets one person
+/// sign up.
+namespace pal
+
+pub struct Inviting {
+    /// The ones we made, newest first.
+    pub list: Vec<MemberInvite> = [],
+    /// How many more we can make, and when there are more again.
+    pub left: u64 = 0,
+    pub refills_at: u64 = 0,
+    pub busy: bool = false,
+    pub trouble: str = "",
+    /// The list has come.
+    pub known: bool = false,
+}
+
+pub const INVITES_ARE: str = "Palscape grows by invitation. Each invite lets one person sign up within 30 days, and you'll show as the one who invited them. Only invite people you know."
+
+priv fn invites(mut s: State, message: str, body: str, tell: bool, made: bool = false) { s.inviting.busy = true; s.inviting.trouble = ""; send(mut s, message, body, .Invites { tell, made }) }
+
+pub fn State.ask_invites(mut s: State, tell: bool = false) { invites(mut s, "getInvites", "{}", tell) }
+pub fn State.make_invite(mut s: State, tell: bool = false) { invites(mut s, "createInvite", "{}", tell, true) }
+/// It's no good any more, and doesn't come back to this month's.
+pub fn State.cancel_invite(mut s: State, code: str, tell: bool = false) { invites(mut s, "cancelInvite", std.json.encode(CodeOnly { code: code.trim().clone() }), tell) }
+
+fn on_invites(mut s: State, m: MyInvites, why: Pending) {
+    s.inviting = Inviting { list: m.list.clone(), left: m.remaining, refills_at: m.refills_at, known: true }
+    s.inviting.list.sort_by { a, b => b.made_at.cmp(a.made_at) }
+    let .Invites { tell, made } = why else { return }
+    if !tell { return }
+    if made && s.inviting.list.len() > 0 {
+        let i: MemberInvite = s.inviting.list[0].clone()
+        s.note("Your invite: ${i.to_give()}")
+        s.note("${i.standing(s.zone)}, for one person. ${s.inviting.words()}.")
+        return
+    }
+    s.note("${s.inviting.words()}. /invites new makes one.")
+    for i in s.inviting.list { s.note("${i.code}   ${i.standing(s.zone)}${if i.status == "available" && i.link is .Some(l) { "   $l" } else { "" }}") }
+}
+
+fn on_invites_fault(mut s: State, tell: bool, why: str) { s.inviting.busy = false; s.inviting.trouble = why.clone(); if tell { s.note(why.clone()) } }
+
+/// What to send to a friend: the link, or only the code when there's none.
+pub fn MemberInvite.to_give(i: MemberInvite) -> str { if i.link is .Some(l) && l.len() > 0 { l.clone() } else { i.code.clone() } }
+
+/// "Good until January 31"
+pub fn MemberInvite.standing(i: MemberInvite, zone: i64) -> str {
+    match i.status {
+        "used" => if i.used_by is .Some(who) { "Used by $who" } else { "Used" },
+        "cancelled" => "Cancelled",
+        "expired" => "Expired",
+        _ => if i.until is .Some(at) { "Good until ${month_day(at, zone)}" } else { "Good" },
+    }
+}
+
+/// "2 invites left this month"
+pub fn Inviting.words(i: Inviting) -> str {
+    if i.left == 1 { "1 invite left this month" } else if i.left > 0 { "${i.left} invites left this month" } else { "No invites left this month${if i.refills_at > 0 { ". More on ${month_day(i.refills_at, 0)}" } else { "" }}" }
+}
+
+/// `/invites`. False when `word` isn't that.
+fn invites_command(mut s: State, word: str, rest: str) -> bool {
+    if word != "/invites" { return false }
+    if !s.can_invite { s.note("Members can't make invites on this server."); return true }
+    let parts: Vec<str> = [p.clone() for p in rest.split(" ") if p.len() > 0]
+    if parts.len() == 0 { s.ask_invites(true) }
+    else if std.text.lower(parts[0]) == "new" { s.make_invite(true) }
+    else if std.text.lower(parts[0]) == "cancel" && parts.len() == 2 { s.cancel_invite(parts[1], true) }
+    else { s.note("/invites lists yours, /invites new makes one, and /invites cancel CODE takes one back.") }
+    true
+}

@@ -101,12 +101,13 @@ fn give_up_waiting(mut s: State) {
             .Party { text, .. } => if text.len() > 0 { on_fault(mut s, Refusal { message: MAYBE_LOST }, why) },
             .Say { .. } => on_fault(mut s, Refusal { message: "The connection dropped, so your last line may not have arrived." }, why),
             .Leave { room } => if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) },
-            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } | .Walk { .. } | .Build { .. } | .Offer { .. } | .Account(_) => on_fault(mut s, late, why),
+            .Search { .. } | .Partner { .. } | .Mine { .. } | .Save { .. } | .Rename { .. } | .Info { .. } | .Start { .. } | .Join { .. } | .Tell { .. } | .Block { .. } | .Buzz { .. } | .Status | .Forget | .Oust(_) | .Eject(_) | .Warn { .. } | .Report { .. } | .Walk { .. } | .Build { .. } | .Offer { .. } | .Account(_) | .Icon | .Keep { .. } | .Hunt { .. } | .Reel { .. } | .Invites { .. } => on_fault(mut s, late, why),
             .Past { id } => if s.chat_at(id) is .Some(i) { s.chats[i].past = Past { asked: s.chats[i].past.from > 0, busy: false, ..s.chats[i].past.clone() } },
-            .Quiet | .Hushed | .Plea | .Backup | .Approve(_) | .Listing | .Piece | .Part { .. } | .Load { .. } | .Ticket { .. } | .Policy | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
+            .Glimpse { .. } | .Quiet | .Hushed | .Plea | .Backup | .Approve(_) | .Listing | .Piece | .Part { .. } | .Load { .. } | .Ticket { .. } | .Policy | .Directory | .Avatar { .. } | .Rejoin { .. } | .Missed | .Publish { .. } | .Keys { .. } => (),
         }
     }
     sealed_dropped(mut s)
+    hunt_dropped(mut s)
     s.outbox.clear()
     for i in 0..s.chats.len() { s.chats[i].typers = []; s.chats[i].told = false }
 }
@@ -121,7 +122,7 @@ fn refuse(mut s: State, message: str, why: Pending) {
         if s.find_chat(.Room, room) is .Some(i) { close_chat(mut s, i) }
         return
     }
-    for m in ["typing", "groupChatTyping", "markGroupChatRead", "markRead", "getStats", "setStatus", "move", "ackOffline", "ackEncrypted", "signOff"] { if m == message { return } }
+    for m in ["typing", "groupChatTyping", "markGroupChatRead", "markRead", "getStats", "setStatus", "move", "ackOffline", "ackEncrypted", "signOff", "setActivity", "getGIFPreview", "getGIFMotion"] { if m == message { return } }
     on_fault(mut s, Refusal { message: NOT_CONNECTED, code: "notConnected" }, why)
 }
 

@@ -1,0 +1,222 @@
+/// The window for finding a GIF to send, like the Mac app's Sources/PalscapeClient/GIFViews.swift.
+namespace palscape.window
+
+/// How long after the last letter it looks, and how long the pointer rests on one before it moves.
+priv const TYPED_MS: u64 = 400
+priv const REST_MS: u64 = 250
+/// The most it lists. A window holds 256 pictures.
+priv const MOST_GIFS: u64 = 144
+priv const GAP: f32 = 6.0
+
+pub struct Hunting {
+    open: bool = false,
+    /// The conversation it's for, by its `pal.Chat.id`.
+    id: u64 = 0,
+    query: ui.TextField,
+    /// When something was typed that hasn't been looked for.
+    typed_at: u64 = 0,
+    /// The GIF under the pointer, and since when.
+    over: str = "",
+    over_at: u64 = 0,
+}
+
+pub fn gif_id() -> ui.Id { ui.key("root").child("page").child("bar").child("gif") }
+
+/// Its name among the pictures a window holds.
+pub fn gif_key(slug: str) -> str { "gif:$slug" }
+
+/// The one that should move now, or "".
+pub fn App.moving_gif(a: App) -> str { if a.hunt.over.len() > 0 && a.s.now >= a.hunt.over_at + REST_MS { a.hunt.over.clone() } else { "" } }
+
+priv fn shut_hunt(mut a: App) { a.hunt = Hunting { query: ui.TextField {} } }
+
+/// Opens it for a conversation, with whatever's popular or `words`, unless they've been looked for already.
+pub fn open_hunt(mut a: App, id: u64, words: str = "", looked: bool = false) {
+    let .Some(c) = a.chat_ix(id) else { return }
+    let why: str = a.s.no_pictures(c)
+    if why.len() > 0 { a.s.note_to(c, why); return }
+    a.hunt = Hunting { open: true, id, query: ui.TextField {} }
+    a.hunt.query.set(words)
+    if !looked { a.s.look_for(words) }
+}
+
+/// What's due: a search for what was typed, and the next few pictures. Closes with its conversation.
+pub fn App.tend_hunt(mut a: App) {
+    if !a.hunt.open { return }
+    if !a.s.online || !a.s.can_look() || a.chat_ix(a.hunt.id) is .None { shut_hunt(mut a); return }
+    if a.hunt.typed_at > 0 && a.s.now >= a.hunt.typed_at + TYPED_MS {
+        a.hunt.typed_at = 0
+        let words: str = a.hunt.query.value.trim().clone()
+        if words != a.s.hunt.query || a.s.hunt.trouble.len() > 0 { a.s.look_for(words) }
+    }
+    a.s.glimpses()
+    let slug: str = a.moving_gif()
+    if slug.len() > 0 && a.kept.gifs { a.s.roll(slug) }
+}
+
+/// What messages about GIFs, icons, invites and music do. False when it isn't one.
+pub fn on_more(mut a: App, m: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match m {
+        .Gifs(id) => { open_hunt(mut a, id); cmds.focus(gif_id()) },
+        .ShutGifs => shut_hunt(mut a),
+        .GifEdit(c) => { let was: str = a.hunt.query.value.clone(); let _ = a.hunt.query.apply_change(c); if a.hunt.query.value != was { a.hunt.typed_at = std.num.max(a.s.now, 1) } },
+        .GifSearch => { a.hunt.typed_at = 0; let words: str = a.hunt.query.value.trim().clone(); a.s.look_for(words) },
+        .MoreGifs => a.s.look_further(),
+        .Over(slug) => if a.hunt.over != slug { a.hunt.over = slug.clone(); a.hunt.over_at = a.s.now },
+        .Out(slug) => if a.hunt.over == slug { a.hunt.over = "" },
+        .TakeGif(slug) => {
+            let id: u64 = a.hunt.id
+            shut_hunt(mut a)
+            if a.chat_ix(id) is .Some(c) { a.s.take_gif(c, slug) }
+        },
+        .TakeLink(id) => {
+            let .Some(t) = a.talk_ix(id) else { return true }
+            let .Some(c) = a.chat_ix(id) else { return true }
+            let slug: str = a.s.linked_gif(c, a.talks[t].input.text)
+            if slug.len() > 0 { a.talks[t].input.set(a.book, ""); a.talks[t].spans = []; a.s.drafting(c, ""); a.s.take_gif(c, slug) }
+            cmds.focus(input_id())
+        },
+        .HuntGifs(want) => { a.menu = false; a.s.hunting = want },
+        .ShareMusic(want) => { a.menu = false; a.s.share_music(want) },
+        .PickIcon => a.order(Order { id: MY_ICON, what: .Icon(""), gifs: true }),
+        .DropIcon => if !a.s.dressing.busy { a.s.drop_icon() },
+        .MakeInvite => if !a.s.inviting.busy { a.s.make_invite() },
+        .CopyInvite(code) => for i in a.s.inviting.list { if i.code == code { a.copy = i.to_give(); a.copy_from = .Some(Win.Main); a.gave = code.clone() } },
+        .CancelInvite(code) => if !a.s.inviting.busy { a.s.cancel_invite(code) },
+        _ => return false,
+    }
+    true
+}
+
+// ── the window ──────────────────────────────────────────────────────────────────────────────
+
+/// Which column each GIF goes in, and how tall it is there: always under the shorter one.
+pub fn columns(list: Vec<pal.Gif>, n: u64, wide: f32) -> Vec<Vec<(u64, f32)>> {
+    let out: Vec<Vec<(u64, f32)>> = [[] for _ in 0..n]
+    let tall: Vec<f32> = [0.0 for _ in 0..n]
+    for i in 0..std.num.min(list.len(), MOST_GIFS) {
+        let g = list[i]
+        let h: f32 = if g.width > 0 && g.height > 0 { (wide * g.height.to_f32() / g.width.to_f32()).round() } else { wide }
+        h = std.num.min(std.num.max(h, 40.0), wide * 2.0)
+        let at: u64 = 0
+        for k in 1..n { if tall[k] < tall[at] { at = k } }
+        out[at].push((i, h))
+        tall[at] += h + GAP
+    }
+    out
+}
+
+pub fn gifs(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let f = a.s.hunt
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)) })
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    let words = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, REGULAR, hue(p.look.muted)) })
+    let to: str = if a.chat_ix(a.hunt.id) is .Some(c) { a.s.chats[c].title.clone() } else { "" }
+    v.col("page", ui.Box { h: .Fill }) { mut v =>
+        header(a, p, mut v, "Find a GIF", "To send to $to")
+        v.row("bar", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.all(10.0) }) { mut v =>
+            v.text_field("gif", pal.SEARCH_KLIPY, a.hunt.query, field_spec(p, mut v, a.hunt.query, true), |move c| Msg.GifEdit(move c))
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .GifSearch)
+        }
+        rule(p, mut v, "rule")
+        let say: str = if f.trouble.len() > 0 { f.trouble.clone() } else if f.list.len() > 0 { "" } else if f.done { "No GIFs found." } else if a.s.cut() { "Not connected." } else { "Looking…" }
+        if say.len() > 0 {
+            v.col("none", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.all(20.0), style: page }) { mut v => v.text_box("t", say, .Fill, .Hug, words) }
+        } else {
+            let n: u64 = std.num.max((v.width() / 170.0).to_u64(), 2)
+            let wide: f32 = ((v.width() - 20.0 - GAP * (n - 1).to_f32() - 8.0) / n.to_f32()).floor()
+            let all: Vec<Vec<(u64, f32)>> = columns(f.list, n, wide)
+            // A new search starts at the top.
+            v.scroll("list-${f.query}", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), gap: 10.0, style: page }) { mut v =>
+                v.row("cols", ui.Box { gap: GAP }) { mut v =>
+                    for k in 0..n { v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Hug, gap: GAP }) { mut v => for (i, h) in all[k] { tile(a, p, f.list[i], i, wide, h, mut v) } } }
+                }
+                if f.more && f.list.len() < MOST_GIFS { v.row("more", ui.Box { justify: .Center }) { mut v => push_button(p, mut v, "go", if f.busy { "Looking…" } else { "More" }, !f.busy, false, .MoreGifs) } }
+            }
+        }
+        rule(p, mut v, "rule2")
+        v.row("foot", ui.Box { h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v => v.text("t", pal.BY_KLIPY, caption) }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .ShutGifs)
+}
+
+priv fn tile(a: App, p: Pen, g: pal.Gif, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let over: bool = a.hunt.over == g.slug
+    let frame = v.style(ui.Style { bg: .Some(hue(p.look.side)), radius: 6.0, clip_children: true })
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.faint)))
+    let lit = v.style(ui.Style { border: .Some(hue(p.look.link)), border_w: 2.0, radius: 6.0 })
+    let slug: str = g.slug.clone()
+    let id: ui.ImageId = a.photo_of(p.win, gif_key(slug))
+    v.stack_at("gif", i, ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame }) { mut v =>
+        v.on_click(.TakeGif(slug.clone()))
+        if id.is_none() {
+            v.col("name", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(4.0) }) { mut v => v.text("t", cut(g.title, 10.0, REGULAR, w - 10.0), caption) }
+        } else { v.image("image", ui.Size { w, h }, id) }
+        if over { v.rect("lit", ui.Box { w: .Fixed(w), h: .Fixed(h), style: lit }) }
+    }
+    v.on_input() { move e => match e.kind { .Move => if over { .Pass } else { .Send(.Over(slug.clone())) }, .Leave => .Send(.Out(slug.clone())), _ => .Pass } }
+}
+
+/// Over where you write, while that's only a link to a GIF: it can go as a picture instead.
+pub fn link_strip(a: App, p: Pen, c: u64, t: u64, mut v: ui.View<Msg>) {
+    let id: u64 = a.talks[t].id
+    if a.s.linked_gif(c, a.talks[t].input.text).len() == 0 || a.talks[t].parcel is .Some(_) { return }
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    v.row("link", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0 } }) { mut v =>
+        v.text("t", "That's a link to a GIF.", caption)
+        v.space()
+        push_button(p, mut v, "go", "Send It as a Picture", !a.s.taking(c), false, .TakeLink(id))
+    }
+}
+
+// ── Invite a Friend ─────────────────────────────────────────────────────────────────────────
+
+pub fn friend_sheet(a: App, p: Pen, mut v: ui.View<Msg>) {
+    let wide: f32 = std.num.min(v.width() - 16.0, 330.0)
+    let inside: f32 = wide - 28.0
+    let now = a.s.inviting
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(sheer(0, 0.25)) })
+    let card = v.style(ui.Style {
+        bg: .Some(hue(p.look.window)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 10.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35
+    })
+    let bold = v.style(ui.Style { text_align: .Some(.Center), ..type_style(13.0, BOLD, hue(p.look.ink)) })
+    let caption = v.style(type_style(11.0, REGULAR, hue(p.look.muted)))
+    let red = v.style(type_style(11.0, REGULAR, hue(RED)))
+    let page = v.style(ui.Style { bg: .Some(hue(p.look.page)), border: .Some(hue(p.look.control_line)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let tall: f32 = std.num.min(std.num.max(v.height() - 260.0, 80.0), 230.0)
+    v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Menu(false))
+        v.col("card", ui.Box { w: .Fixed(wide), gap: 9.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            v.text_box("title", "Invite a Friend", .Fill, .Hug, bold)
+            note_of(a, p, mut v, "means", pal.INVITES_ARE, caption, inside)
+            if now.trouble.len() > 0 { note_of(a, p, mut v, "trouble", now.trouble, red, inside) }
+            if now.known { note_of(a, p, mut v, "left", "${now.words()}.", caption, inside) }
+            v.scroll("list", ui.Box { h: .Fixed(tall), pad: ui.Insets.all(6.0), gap: 6.0, style: page }) { mut v =>
+                if now.list.len() == 0 { note_of(a, p, mut v, "none", if now.known { "Invites you make show up here." } else if now.trouble.len() > 0 { "" } else { "Loading…" }, caption, inside - 16.0) }
+                for i in 0..now.list.len() { invite_row(a, p, now.list[i], i, mut v) }
+            }
+            v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                push_button(p, mut v, "make", "Make an Invite", now.known && now.left > 0 && !now.busy, false, .MakeInvite)
+                v.space()
+                push_button(p, mut v, "yes", "Done", true, true, .Menu(false))
+            }
+        }
+    }
+}
+
+priv fn invite_row(a: App, p: Pen, i: pal.MemberInvite, n: u64, mut v: ui.View<Msg>) {
+    let good: bool = i.status == "available"
+    let code = v.style(type_style(12.0, MEDIUM, hue(if good { p.look.ink } else { p.look.faint })))
+    let caption = v.style(type_style(10.0, REGULAR, hue(p.look.muted)))
+    v.col_at("invite", n, ui.Box { gap: 3.0 }) { mut v =>
+        v.text("code", i.code, code)
+        v.text("is", i.standing(a.zone), caption)
+        if good {
+            v.row("do", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                push_button(p, mut v, "copy", if a.gave == i.code { "Copied" } else if i.link is .Some(_) { "Copy Link" } else { "Copy Code" }, true, false, .CopyInvite(i.code.clone()))
+                push_button(p, mut v, "cancel", "Cancel", !a.s.inviting.busy, false, .CancelInvite(i.code.clone()))
+            }
+        }
+        rule(p, mut v, "r")
+    }
+}

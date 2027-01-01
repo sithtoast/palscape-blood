@@ -99,7 +99,7 @@ priv fn details(a: App, p: Pen, is: pal.Profile, mine: bool, wide: f32, mut v: u
     let dot: u32 = if status == "online" { GREEN } else if status == "idle" { YELLOW } else if status == "away" { ORANGE } else { p.look.faint }
     let beside: f32 = wide - 64.0 - 14.0
     v.row("top", ui.Box { gap: 14.0 }) { mut v =>
-        emoji(a, p, mut v, "face", is.avatar, 64.0)
+        face(a, p, mut v, "face", is.avatar, a.icon_in(is), 64.0, true)
         v.col("facts", ui.Box { gap: 4.0 }) { mut v =>
             v.row("on", ui.Box { gap: 5.0 }) { mut v =>
                 v.canvas_static("dot", ui.Size { w: 10.0, h: 17.0 }) { mut c =>

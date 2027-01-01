@@ -8,7 +8,7 @@ priv const CONTROL: u32 = 0xffff_ffff
 priv const NONE: u32 = 0xffff_ffff
 
 /// A sound on its way to the speakers.
-pub struct Voice { priv line: Socket = Socket {}, priv samples: Vec<u8> = [], priv until: u64 = 0, pub over: bool = true }
+pub struct Voice { priv line: pal.Socket = pal.Socket.new(), priv samples: Vec<u8> = [], priv until: u64 = 0, pub over: bool = true }
 
 priv fn be(mut b: Vec<u8>, n: u32) { for sh in [24u32, 16, 8, 0] { b.push((n >> sh & 255).to_u8()) } }
 priv fn tag_u32(mut b: Vec<u8>, n: u32) { b.push('L'); be(mut b, n) }

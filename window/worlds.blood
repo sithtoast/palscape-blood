@@ -289,7 +289,7 @@ priv fn props_form(a: App, p: Pen, mut v: ui.View<Msg>, wide: f32) {
     if a.worn.len() == 0 { note_of(a, p, mut v, "none", "Everyone in a chat room sees what you wear. Pick up to three.", caption, wide) }
     for i in 0..a.worn.len() {
         v.row_at("slot", i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
-            emoji(a, p, mut v, "e", a.worn[i].emoji, 20.0)
+            thing(a, p, mut v, "e", a.worn[i], 20.0)
             country_button(p, mut v, pal.SPOTS[a.worn[i].spot()].0, wide - 60.0, .Spots(i))
             v.button_box("off", "×", .Fixed(18.0), .Fixed(18.0), off, .TakeOff(i))
         }
@@ -324,7 +324,7 @@ pub fn offered(a: App, p: Pen, chat: pal.Chat, wide: f32, mut v: ui.View<Msg>) {
     let o = a.s.offers[at]
     let back = v.style(ui.Style { bg: .Some(sheer(GOLD, 0.2)) })
     v.row("offer", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: back }) { mut v =>
-        emoji(a, p, mut v, "e", o.emoji, 20.0)
+        thing(a, p, mut v, "e", pal.Prop { emoji: o.emoji.clone(), url: .Some(offer_url(o)) }, 20.0)
         line_of(a, p, mut v, "t", cut("${o.from} would like you to wear this", 11.0, REGULAR, wide - 230.0), 11.0, REGULAR, hue(p.look.ink))
         v.space()
         push_button(p, mut v, "no", "No Thanks", true, false, .TakeOffer(o.id, false))
@@ -379,21 +379,21 @@ priv const REACH: f32 = 22.0
 /// An avatar around `x`, `y`, and all it wears. One worn instead of it hides it.
 pub fn figure(a: App, p: Pen, who: pal.Person, x: f32, y: f32, mut v: ui.View<Msg>) {
     let covered: bool = who.props.view_of().any(|o| o.covers == .Some(true))
-    if !covered { placed(a, p, "face", 0, who.avatar, FACE, x, y, mut v) }
+    if !covered { placed(a, p, "face", 0, pal.Prop { emoji: who.avatar.clone() }, FACE, x, y, mut v) }
     worn(a, p, who, x, y, mut v)
 }
 
-/// What someone at `x`, `y` wears. Pictures are shown as the emoji they came with.
+/// What someone at `x`, `y` wears.
 pub fn worn(a: App, p: Pen, who: pal.Person, x: f32, y: f32, mut v: ui.View<Msg>) {
     for i in 0..who.props.len() {
         let o = who.props[i]
         let cover: bool = o.covers == .Some(true)
         let side: f32 = if cover { FACE } else { std.num.min(std.num.max(21.0 * (o.size ?? 1.0).to_f32(), 10.0), 60.0) }
-        placed(a, p, "prop", i, o.emoji, side, x + o.x.to_f32() * REACH, y + o.y.to_f32() * REACH, mut v)
+        placed(a, p, "prop", i, o, side, x + o.x.to_f32() * REACH, y + o.y.to_f32() * REACH, mut v)
     }
 }
 
-priv fn placed(a: App, p: Pen, key: str, i: u64, which: str, side: f32, x: f32, y: f32, mut v: ui.View<Msg>) {
+priv fn placed(a: App, p: Pen, key: str, i: u64, which: pal.Prop, side: f32, x: f32, y: f32, mut v: ui.View<Msg>) {
     let (l, t): (f32, f32) = (std.num.max(x - side / 2.0, 0.0), std.num.max(y - side / 2.0, 0.0))
-    v.col_at(key, i, ui.Box { w: .Fixed(l + side), h: .Fixed(t + side), pad: ui.Insets { left: l, top: t } }) { mut v => emoji(a, p, mut v, "e", which, side) }
+    v.col_at(key, i, ui.Box { w: .Fixed(l + side), h: .Fixed(t + side), pad: ui.Insets { left: l, top: t } }) { mut v => thing(a, p, mut v, "e", which, side) }
 }

@@ -31,6 +31,9 @@ pub struct Settings {
     /// Whether to hear of it when a buddy goes live, and whether GIFs move by themselves.
     @std.Json(rename: "liveAlerts") live: bool = true,
     @std.Json(rename: "playGIFs") gifs: bool = true,
+    /// Whether there's a GIF search, and whether buddies see what we're listening to.
+    @std.Json(rename: "gifSearch") hunting: bool = true,
+    @std.Json(rename: "shareMusic") music: bool = false,
 }
 
 /// The settings in a file's text. A file that's missing or damaged is like a new one.

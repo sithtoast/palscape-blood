@@ -1,0 +1,100 @@
+/// Buddy icons, backdrops and pictures to wear.
+namespace pal
+
+priv fn dressed_up() -> State fails { std.json.Bad } {
+    let s = State.new()
+    s.now = 1790000000000
+    s.sign_on("n00b", "hunter22")
+    feed(mut s, "{\"re\":1,\"welcome\":{\"name\":\"n00b\",\"number\":10002,\"capabilities\":[\"icons\",\"media\",\"worlds\",\"rooms\"]}}")?
+    feed(mut s, "{\"roomState\":{\"room\":{\"name\":\"Attic\",\"scene\":\"lounge\",\"backdropURL\":\"https://p.example/media/b.png?t=1\",\"backdropPending\":true},\"occupants\":[{\"name\":\"n00b\",\"avatar\":\"🐸\"},{\"name\":\"Bob\",\"avatar\":\"🦊\",\"icon\":\"https://p.example/media/i.png\",\"props\":[{\"emoji\":\"🎩\",\"x\":0,\"y\":-0.85,\"media\":\"m1\",\"url\":\"https://p.example/media/m1.png\"}]}]}}")?
+    s.outbox.clear()
+    s
+}
+
+test "a room's backdrop, and the icons of who's there" {
+    let s = dressed_up()?
+    assert s.chats[1].place.backdrop == "https://p.example/media/b.png?t=1" && s.chats[1].place.waits
+    assert s.icon_of(s.chats[1].people[1]) == "https://p.example/media/i.png" && s.icon_of(s.chats[1].people[0]) == ""
+    feed(mut s, "{\"avatarChanged\":{\"room\":\"Attic\",\"name\":\"Bob\",\"avatar\":\"🦊\"}}")?
+    assert s.chats[1].people[1].icon == ""
+    feed(mut s, "{\"roomChanged\":{\"room\":{\"name\":\"Attic\",\"scene\":\"lounge\"}}}")?
+    assert s.chats[1].place.backdrop == "" && !s.chats[1].place.waits
+    feed(mut s, "{\"presence\":{\"buddy\":{\"name\":\"amy\",\"status\":\"online\",\"icon\":\"https://p.example/media/a.png\"}}}")?
+    assert s.buddies[0].icon == .Some("https://p.example/media/a.png")
+}
+
+test "our own icon goes out in parts, and may have to wait" {
+    let s = dressed_up()?
+    s.send_icon([7u8 for _ in 0..PART + 5], true)
+    assert s.dressing.busy && s.outbox.len() == 1 && s.outbox[0].contains("\"uploadPart\":{\"upload\":\"icon-1\",\"index\":0,\"count\":2,\"kind\":\"icon\"")
+    reply(mut s, "\"ok\":{}")?
+    assert s.outbox.len() == 2 && s.outbox[1].contains("\"index\":1,\"count\":2") && s.outbox[1].contains("\"data\":\"BwcHBwc=\"")
+    reply(mut s, "\"mediaUploaded\":{\"media\":{\"id\":\"abc\",\"kind\":\"icon\",\"width\":1,\"height\":1,\"bytes\":5,\"status\":\"pending\"}}")?
+    assert s.outbox[2].contains("\"setIcon\":{\"media\":\"abc\"}") && s.dressing.busy
+    reply(mut s, "\"icon\":{\"media\":{\"id\":\"abc\",\"kind\":\"icon\",\"width\":1,\"height\":1,\"bytes\":5,\"status\":\"pending\",\"previewURL\":\"https://p.example/media/abc.png?t=x\"}}")?
+    assert !s.dressing.busy && s.icon_waits() && s.my_icon() == "https://p.example/media/abc.png?t=x" && last_note(s) == ICON_WAITS
+    feed(mut s, "{\"icon\":{\"media\":{\"id\":\"abc\",\"kind\":\"icon\",\"width\":1,\"height\":1,\"bytes\":5,\"status\":\"approved\",\"url\":\"https://p.example/media/abc.png\"}}}")?
+    assert s.alert.contains("approved") && !s.icon_waits() && s.icon_of(s.chats[1].people[0]) == "https://p.example/media/abc.png"
+    s.submit("/icon off")
+    assert s.outbox[3].contains("\"setIcon\":{\"media\":null}")
+    reply(mut s, "\"icon\":{}")?
+    assert s.icon is .None && last_note(s) == "Your emoji shows again."
+    // Trouble is for the window that asked.
+    s.send_icon([1u8])
+    reply(mut s, "\"error\":{\"code\":\"invalidMedia\",\"message\":\"That isn't a picture.\"}")?
+    assert !s.dressing.busy && s.dressing.trouble == "That isn't a picture."
+    s.send_icon([1u8])
+    assert s.dressing.trouble == "" && s.outbox[s.outbox.len() - 1].contains("icon-3")
+}
+
+test "an icon is the middle of a picture, and a small GIF stays as it is" {
+    let png: Vec<u8> = make_icon(image.png_encode(painted(400, 200))?[..])?
+    let pic: image.Image = image.decode(png[..], image.Caps {})?
+    assert pic.w == 128 && pic.h == 128 && png.len() <= ICON_BYTES
+    // Red goes from the left, green comes from there: the left edge is a quarter in.
+    assert pic.pixels[1] > 50 && pic.pixels[1] < 80
+    assert image.decode(make_icon(image.png_encode(painted(40, 30, 100))?[..])?[..], image.Caps {})?.w == 30
+    assert (try { make_icon("nope")?; false } catch { _ => true })
+}
+
+test "only the server's pictures are asked for" {
+    for (u, plain, is) in [
+        ("https://palscape.chat/media/a.png", false, true), ("https://palscape.chat/media/a.png?t=b", true, true), ("http://localhost:8090/media/a.png", true, true), ("http://localhost:8090/media/a.png", false, false),
+        ("https://palscape.chat/other/a.png", false, false), ("file:///media/a.png", true, false), ("https://a@b/media/c", false, false), ("https://palscape.chat/media/a b", false, false), ("https://x/media/\n", false, false), ("", true, false),
+    ] { assert media_ok(u, plain) == is }
+}
+
+test "what comes is fitted into a square, with round corners for an icon" {
+    for bytes in [image.png_encode(painted(64, 32))?, image.webp_encode(painted(64, 32))?, image.jpeg_encode(painted(64, 32), 90)?, image.gif_encode(painted(16, 8))?] {
+        let g = develop_media(Wish { key: "k", url: "", side: 32 }, bytes)
+        assert g.key == "k" && g.w == 32 && g.h == 32 && g.px.len() == 4096
+        // Clear over and under it, and solid in the middle.
+        assert g.px[3] == 0 && g.px[16 * 32 * 4 + 3] == 255
+    }
+    let r = develop_media(Wish { key: "k", url: "", side: 40, round: true }, image.png_encode(painted(40, 40))?)
+    assert r.px[3] == 0 && r.px[20 * 4 + 3] == 255 && r.px[20 * 40 * 4 + 3] == 255
+    let whole = develop_media(Wish { key: "b", url: "" }, image.png_encode(painted(64, 32))?)
+    assert whole.w == 64 && whole.h == 32
+    assert develop_media(Wish { key: "k", url: "" }, [1u8, 2, 3]).w == 0
+}
+
+test "a backdrop fills the scene" {
+    let p = painted(200, 100)
+    for (w, h, gw, gh) in [(50u64, 50u64, 50u64, 50u64), (100, 20, 100, 20), (400, 400, 100, 100)] {
+        let .Some((iw, ih, px)) = filling(200, 100, p.pixels, w, h) else { assert false; return }
+        assert iw == gw && ih == gh && px.len() == iw * ih * 4
+    }
+    assert filling(0, 0, [], 10, 10) is .None
+}
+
+test "a picture that's offered is kept first, then worn" {
+    let s = dressed_up()?
+    feed(mut s, "{\"propOffered\":{\"room\":\"Attic\",\"from\":\"Bob\",\"emoji\":\"🎩\",\"media\":{\"media\":{\"id\":\"m9\",\"kind\":\"prop\",\"width\":9,\"height\":9,\"bytes\":9,\"status\":\"approved\",\"url\":\"https://p.example/media/m9.png\"},\"emoji\":\"🦄\",\"name\":\"Horn\",\"source\":\"gift\"}}}")?
+    assert s.offers[0].emoji == "🦄"
+    let id: u64 = s.offers[0].id
+    s.take_offer(id, true)
+    assert s.outbox.len() == 1 && s.outbox[0].contains("\"acceptProp\":{\"from\":\"Bob\",\"media\":\"m9\"}") && s.props.len() == 0 && s.offers.len() == 0
+    reply(mut s, "\"wardrobe\":{\"items\":[{\"media\":{\"id\":\"m9\",\"kind\":\"prop\",\"width\":9,\"height\":9,\"bytes\":9,\"status\":\"approved\",\"url\":\"https://p.example/media/m9.png\"},\"emoji\":\"🦄\",\"name\":\"Horn\",\"source\":\"gift\"}]}")?
+    assert s.props.len() == 1 && s.props[0].url == .Some("https://p.example/media/m9.png") && s.chats[1].people[0].props.len() == 1
+    assert s.outbox[1].contains("\"setProps\"") && s.outbox[1].contains("\"media\":\"m9\"") && !s.outbox[1].contains("p.example")
+}
